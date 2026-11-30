@@ -148,6 +148,9 @@ const PAUSE_MAX_MS = 15000;
 const PAD_TEXT_CAP = 20000;
 const FINISH_SLACK_MS = 3000;
 const OVERLAP_LOOKBACK_MS = 250;
+// After a resume that kept a half-finished answer open: how long the candidate has to take up the sentence again before
+// what they said is answered as it stands. A person pressing the key needs a moment to start speaking.
+const HELD_ANSWER_RESUME_MS = 4000;
 const SPLIT_TAIL = '/tail'; // the id of the second part of a segment storeSegment split
 // A recognised segment belongs to an injected line when its middle falls inside the line's playback, give or take these.
 const INJECTED_MATCH_EARLY_MS = 300;
@@ -358,6 +361,9 @@ export function createPracticeCallEngine({
   let paused = false; // hidden pause: silence accounting and the elapsed time the interviewer sees stand still
   let pausedAt = null;
   let pausedTotalMs = 0;
+  // A pause taken mid-answer keeps the answer open (the candidate is looking for words): the helper times it held, so
+  // speech that began inside it is never part of the turn, even when its words arrive after the resume.
+  let heldAnswer = null; // the pauses of the answer still open, [{ fromMs, toMs }] in helper time (toMs null while paused)
   // The wand's quiet pause (wand()): the same stopped clock while its reply is made, with nothing shown for it.
   let quiet = false; // the pause holding now is the wand's own
   let quietWanted = false; // a reply is being written: the pause begins as soon as the call is only waiting on the candidate
@@ -633,6 +639,7 @@ export function createPracticeCallEngine({
     noteAnswer(reply.candidates);
     for (const entry of reply.candidates) addEntry({ ...entry }); // a typed turn's entries include any spoken words it overtook
     turnStartMs = Math.max(turnStartMs, span.endMs + 1);
+    heldAnswer = null;
     if (reply.typed) { dropPendingTyped(); markTurnConsumed(); }
     candidateSpoke = false;
     clearLiveAnswer();
@@ -2031,7 +2038,12 @@ export function createPracticeCallEngine({
   function markTurnConsumed() {
     const helperNow = offset === null ? null : now() - offset;
     if (helperNow !== null) turnStartMs = Math.max(turnStartMs, helperNow);
+    heldAnswer = null; // a new turn starts after it: nothing of the old pause can reach it
   }
+
+  /** The words at helper time ms began inside the pause that held the open answer. */
+  const inHeldPause = ms => heldAnswer !== null && Number.isFinite(ms) && heldAnswer.some(gap => ms >= gap.fromMs && (gap.toMs === null || ms < gap.toMs));
+  const openHeldPause = () => (heldAnswer?.at(-1)?.toMs === null ? heldAnswer.at(-1) : null);
 
   /** Clock time of the latest word end among this turn's candidate segments, else the vad end. */
   function lastWordClock() {
@@ -3415,7 +3427,13 @@ export function createPracticeCallEngine({
   function onTranscript(event) {
     // Their own words during the wand's quiet pause: they are answering, so the call goes on.
     if (quiet && String(event.text ?? '').trim() && (event.startMs >= quietFromMs || (quietVadAt !== null && event.endMs > quietFromMs))) endQuiet({ spoke: true });
-    if (paused && !quiet) return; // dropped: no caption, no stored words, so nothing from the pause reaches a turn
+    if (paused && !quiet) {
+      // The last words of an answer held open by the pause, recognised a moment late: they belong to it.
+      const gap = openHeldPause();
+      if (gap && Number.isFinite(event.startMs) && event.startMs < gap.fromMs && !inHeldPause(event.startMs) && String(event.text ?? '').trim()) { dropSupersededVolatile(event); storeSegment(event); }
+      return; // anything else is dropped: no caption, no stored words, so nothing from the pause reaches a turn
+    }
+    if (inHeldPause(event.startMs)) return; // begun inside the pause that held the answer: late words of the pause
     dropSupersededVolatile(event);
     storeSegment(event);
     emit({ type: 'caption', speaker: 'candidate', text: String(event.text ?? ''), final: !!event.final });
@@ -4238,19 +4256,42 @@ export function createPracticeCallEngine({
       // held instead, with whatever is queued behind it, and plays on the resume.
       if (injecting && !injecting.sent && !injecting.ending) injecting.holding = true;
       else stopInjection();
-      dropCandidateActivity();
-      emit({ type: 'paused', paused: true });
+      dropCandidateActivity({ keepAnswer: true });
+      emit({ type: 'paused', paused: true, ...(openHeldPause() ? { answerKept: true } : {}) });
     } else {
-      pausedTotalMs += now() - pausedAt;
+      const heldMs = now() - pausedAt;
+      pausedTotalMs += heldMs;
       pausedAt = null;
       emit({ type: 'paused', paused: false }); // told first: a wand reply still being written starts its own pause below
-      // Speech that began during the pause can still deliver words after it: they start before this mark.
-      if (!current) { markTurnConsumed(); candidateSpoke = false; clearLiveAnswer(); }
+      const gap = openHeldPause();
+      const keptAnswer = gap !== null && !current && candidateSpoke;
+      if (keptAnswer) {
+        // The answer goes on from where it stood: its clock skips the held time, and speech from inside it stays out.
+        gap.toMs = helperTimelineMs();
+        if (answerSince !== null) answerSince += heldMs;
+      } else if (!current) {
+        // Speech that began during the pause can still deliver words after it: they start before this mark.
+        markTurnConsumed(); candidateSpoke = false; clearLiveAnswer();
+      }
       if (padDirty) { padEditedAt = now(); padDirtySince = padEditedAt; schedulePadProgress(); }
       if (injecting?.holding) releaseHeld(injecting);
       else if (!injecting && injectQueue.length) startInject(); // anything sent during the pause that is not playing yet
-      else if (voicedHeld) { voicedHeld = false; deliverVoiced(); } else armSilence();
+      else if (voicedHeld) { voicedHeld = false; deliverVoiced(); }
+      else if (keptAnswer) armHeldAnswerEnd();
+      else armSilence();
     }
+  }
+
+  /**
+   * Just resumed with the answer still open: the pause is not the end of the turn, nor a silence. The candidate gets
+   * HELD_ANSWER_RESUME_MS to take the sentence up again (their speech disarms this, and its own end is then the turn end
+   * as usual); if they do not, the answer is replied to as it stands, all of it, from before the pause too.
+   */
+  function armHeldAnswerEnd() {
+    if (phase !== 'listening' || speaking || current) return;
+    disarm('silence');
+    arm('spec', Math.max(0, HELD_ANSWER_RESUME_MS - (th.commitMs - th.speculateMs)), onSpeculate);
+    arm('commit', HELD_ANSWER_RESUME_MS, onCommitDue);
   }
   /**
    * The wand (Suggest a reply) is making a reply: the call stands still meanwhile, as in a pause but with nothing shown
@@ -4329,7 +4370,12 @@ export function createPracticeCallEngine({
    * A pause stops the candidate's voice from steering the call: end any overlap (a reply the overlap had
    * paused plays on), forget unanswered speech and its timers. A reply already being spoken finishes.
    */
-  function dropCandidateActivity() {
+  function dropCandidateActivity({ keepAnswer = false } = {}) {
+    // Paused mid-answer (they have spoken this turn and no reply is on air yet): the answer stays open to be finished
+    // after the resume. A reply only being prepared is dropped; one already committed goes on as before.
+    const keep = keepAnswer && candidateSpoke && !said && !injecting && !injectQueue.length && !cancelling
+      && (!current || (!current.committed && !current.typed)) && tokens(candidateText()).length > 0;
+    if (keep && current) discardPending(true, 'paused');
     speaking = false;
     if (overlapWait) { unschedule(overlapWait.timer); overlapWait = null; }
     const record = overlapRecord;
@@ -4343,7 +4389,15 @@ export function createPracticeCallEngine({
     disarm('commit');
     dropLiveLook(false, 'paused'); // a look at speech from before the pause is never spoken
     cancelWatch();
-    if (!current) { candidateSpoke = false; audioHint = false; markTurnConsumed(); clearLiveAnswer(); }
+    if (keep) {
+      audioHint = false;
+      // The answer stays (answerSince, the words, candidateSpoke); only its looks stop until the candidate speaks again.
+      liveLookAt = null;
+      disarm('liveLook');
+      watch.again = false;
+      disarm('watch');
+      heldAnswer = [...(heldAnswer ?? []), { fromMs: helperTimelineMs(), toMs: null }];
+    } else if (!current) { candidateSpoke = false; audioHint = false; markTurnConsumed(); clearLiveAnswer(); }
     // The speech the quiet look and the early check-in were about is forgotten too.
     disarm('quietRelook');
     quietHint = null;

@@ -1304,6 +1304,78 @@ test('speech from a pause never reaches the first turn after resume, even when i
   assert(!sent.includes('secret pause words'), sent);
 });
 
+test('a pause mid-answer keeps the answer: words before and after it reach the interviewer as one candidate line', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  await speak(rig, 'I would start by', 'a');
+  await rig.clock.advance(200); // before the speculation point: no reply is being made
+  rig.engine.setPaused(true);
+  assert.equal(rig.of('paused').at(-1).answerKept, true, 'the pause says the answer is kept');
+  // Muttering while paused, its final arriving only after the resume: never part of the answer.
+  rig.h.vad(true);
+  rig.h.transcript('um what was the word', 'p1', rig.clock.now(), false, rig.clock.now() + 300);
+  await rig.clock.advance(30000);
+  rig.h.vad(false);
+  assert.equal(rig.sessions.opener.calls.length, 0, 'nothing is answered while paused');
+  rig.engine.setPaused(false);
+  rig.h.transcript('um what was the word', 'p1', rig.clock.now() - 29700, true, rig.clock.now() - 29400);
+  await rig.clock.advance(1000); // looking for the words again: the resume is not the end of the turn
+  assert.equal(rig.sessions.opener.calls.length, 0, 'the resume does not end the turn');
+  await speak(rig, 'splitting the jobs onto one queue', 'b');
+  await rig.clock.advance(600);
+  assert.equal(rig.sessions.opener.calls.length, 1);
+  const message = rig.sessions.opener.calls[0].message;
+  assert.match(message, /Candidate: 'I would start by splitting the jobs onto one queue'/u, message);
+  assert(!message.includes('what was the word'), 'speech from inside the pause stays out');
+});
+
+test('a pause mid-answer drops a reply still being prepared and keeps the answer for after the resume', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  await speculate(rig, 'The main problem was', 'a'); // a reply is being prepared, nothing is on air
+  assert.equal(rig.sessions.opener.calls.length, 1);
+  rig.engine.setPaused(true);
+  assert.equal(rig.of('paused').at(-1).answerKept, true);
+  assert.equal(rig.of('discarded').at(-1)?.reason, 'paused', 'the prepared reply is dropped');
+  await rig.clock.advance(10000);
+  rig.engine.setPaused(false);
+  await speak(rig, 'the retries piling up', 'b');
+  await rig.clock.advance(600);
+  assert.equal(rig.sessions.opener.calls.length, 2);
+  assert.match(rig.sessions.opener.calls[1].message, /Candidate: 'The main problem was the retries piling up'/u);
+});
+
+test('a kept answer nobody takes up again is answered as it stands a few seconds after the resume', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  await speak(rig, 'We cut the latency in half', 'a');
+  await rig.clock.advance(200);
+  rig.engine.setPaused(true);
+  await rig.clock.advance(60000);
+  rig.engine.setPaused(false);
+  await rig.clock.advance(3000);
+  assert.equal(rig.sessions.opener.calls.length, 0, 'the candidate gets time to go on');
+  assert.equal(rig.sessions.main.calls.length, 1, 'and no silence check-in');
+  await rig.clock.advance(1000);
+  assert.equal(rig.sessions.opener.calls.length, 1, 'then the answer goes as it stands');
+  assert.match(rig.sessions.opener.calls[0].message, /We cut the latency in half/u);
+});
+
+test('a pause between answers keeps nothing: the next answer is sent alone, as before', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  rig.engine.setPaused(true);
+  assert.equal(rig.of('paused').at(-1).answerKept, undefined, 'no answer was going on');
+  await rig.clock.advance(5000);
+  rig.engine.setPaused(false);
+  await rig.clock.advance(4000);
+  assert.equal(rig.sessions.opener.calls.length, 0, 'the resume starts no turn');
+  await speak(rig, 'a fresh answer', 'b');
+  await rig.clock.advance(600);
+  assert.equal(rig.sessions.opener.calls.length, 1);
+  assert.match(rig.sessions.opener.calls[0].message, /Candidate: 'a fresh answer'/u);
+});
+
 test('typed is refused while paused and works after the shortcut resumes', async () => {
   const rig = makeRig({ autoOpener: true });
   await greet(rig);
@@ -7619,7 +7691,10 @@ test('watcher: a result that arrives after the answer is over is dropped; a paus
   paused.engine.setPaused(false);
   paused.h.vad(false);
   await paused.clock.advance(5000);
-  assert.equal(watchCalls(paused).length, 1);
+  // Paused mid-answer, the answer is kept (2026-11-30): after the resume it is watched again at the breath, and the
+  // interviewer gets it whole.
+  assert.equal(watchCalls(paused).length, 2, 'one breath check on the kept answer after the resume');
+  assert.match(paused.sessions.opener.calls.at(-1)?.message ?? '', /move every job onto one queue/u);
 });
 
 test('watcher: no checks while a reply is being made or played, nor after hang-up', async () => {
