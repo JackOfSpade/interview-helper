@@ -14,7 +14,6 @@ const BUSY = 'An example answer is already being written.';
 const TOO_OLD = 'Example answers need a call made after this update.';
 const FAILED = 'Could not write an example answer. Try again.';
 const VOICE_FAILED = 'The answer could not be spoken.';
-const NO_VOICE = 'This call did not keep its voices, so the answer is text only.';
 
 /** The screen shown at or before the question, in the shape the wand gives (without a picture's pixels). */
 function screenAt(screens, atMs) {
@@ -44,7 +43,9 @@ export function transcriptForExample(transcript, questionTurnIndex) {
  * host: { deps, store, resolve, clock, dbg, warn, userDataPath,
  *   target() -> { callId, replay, busy },
  *   loadParts(startArgs) -> { brief, candidateName, application, pool },
- *   buildVoice({ ids, key, tier, context }) -> the candidate voice (or null) }
+ *   buildVoice({ ids, key, tier, gender, context }) -> the candidate voice (or null); gender pins it, null follows the setting,
+ *   settingGender() -> 'female' | 'male' | null (the app setting now),
+ *   drawFallbackVoice({ gender, key, exclude }) -> { voiceId, name, ... } or null: a random library voice for a call that kept none }
  */
 export function createExampleAnswers(host) {
   const { deps, store, resolve, clock, dbg, warn, userDataPath } = host;
@@ -59,12 +60,28 @@ export function createExampleAnswers(host) {
     return null;
   }
 
-  /** The text spoken in the candidate's voice and saved as a WAV: { audioUrl } or { audioUrl: null, voiceError? }. */
+  /** The gender for a call without kept voices: what it kept, else what its log heard last, else the setting, else male. */
+  async function fallbackGender(callId, record) {
+    if (record?.candidateVoiceGender === 'female' || record?.candidateVoiceGender === 'male') return record.candidateVoiceGender;
+    let logged = null;
+    try { logged = await store.readVoicedGender?.(callId); } catch { logged = null; }
+    if (logged === 'female' || logged === 'male') return logged;
+    let set = null;
+    try { set = host.settingGender?.(); } catch { set = null; }
+    return set === 'female' || set === 'male' ? set : 'male';
+  }
+
+  /** The voice ids of the call's interviewers (lead and panel): the fallback never sounds like one. */
+  function interviewerVoiceIds(record) {
+    const ids = [record?.persona?.voiceId, ...(Array.isArray(record?.panel) ? record.panel.map(item => item?.voiceId) : [])];
+    return ids.filter(id => typeof id === 'string' && id);
+  }
+
+  /** The text spoken in the candidate's voice and saved as a WAV: { audioUrl, voice, voiceNote? } or { audioUrl: null, voiceError? }. */
   async function speak({ callId, number, text, record, transcript, brief }) {
-    const ids = record?.candidateVoiceIds;
+    let ids = record?.candidateVoiceIds;
     if (deps.candidateVoices !== true) return { audioUrl: null };
-    // A call recorded before the voices were kept has nothing to speak with: the text still stands.
-    if (!ids || typeof ids !== 'object' || !Object.keys(ids).length) return { audioUrl: null, voiceError: NO_VOICE };
+    const kept = !!ids && typeof ids === 'object' && !Array.isArray(ids) && Object.keys(ids).length > 0;
     let key = null;
     try { key = await (await resolve('readKey'))(); } catch { key = null; }
     if (typeof key !== 'string' || !key) return { audioUrl: null, voiceError: VOICE_FAILED };
@@ -74,7 +91,28 @@ export function createExampleAnswers(host) {
         const reported = await (await resolve('subscriptionTier'))({ fetch: deps.fetch ?? globalThis.fetch, key });
         if (typeof reported === 'string' && reported) tier = reported;
       } catch { /* the account rate falls back to the free tier */ }
-      const voice = await host.buildVoice({ ids, key, tier, context: () => ({ transcript, brief }) });
+      // The gender the call's candidate voice was heard in, so the example sounds like the recording; a call that kept
+      // none follows the app setting.
+      let gender = null;
+      let fallback = null;
+      if (kept) {
+        const heard = record?.candidateVoiceGender;
+        gender = (heard === 'female' || heard === 'male') && ids[heard] ? heard : null;
+      } else {
+        // A call that kept no voices: a random library voice of the right gender, the same one for every example.
+        gender = await fallbackGender(callId, record);
+        let saved = null;
+        try { saved = await store.readExampleVoice?.(callId); } catch { saved = null; }
+        if (saved && saved.gender === gender && saved.voiceId) fallback = saved;
+        else {
+          const drawn = await host.drawFallbackVoice({ gender, key, exclude: interviewerVoiceIds(record) });
+          if (!drawn || typeof drawn.voiceId !== 'string' || !drawn.voiceId) throw new Error('no fallback voice');
+          fallback = { gender, voiceId: drawn.voiceId, name: String(drawn.name ?? '') };
+          await store.writeExampleVoice(callId, fallback);
+        }
+        ids = { [gender]: { voiceId: fallback.voiceId, name: fallback.name } };
+      }
+      const voice = await host.buildVoice({ ids, key, tier, gender, context: () => ({ transcript, brief }) });
       if (!voice || typeof voice.open !== 'function') throw new Error('no candidate voice');
       const stream = voice.open({ utteranceId: `example-${number}`, text, signal: new AbortController().signal });
       const chunks = [];
@@ -84,7 +122,11 @@ export function createExampleAnswers(host) {
       if (!pcm.length || !(stream.sampleRate > 0)) throw new Error('the voice sent no audio');
       const name = `example-${number}.wav`;
       await store.writeExampleAudio(callId, name, Buffer.concat([wavHeader(pcm.length, stream.sampleRate), pcm]));
-      return { audioUrl: `practice-call://${callId}/examples/${name}` };
+      return {
+        audioUrl: `practice-call://${callId}/examples/${name}`,
+        voice: { source: fallback ? 'fallback' : 'call', gender, name: fallback ? fallback.name : '' },
+        ...(fallback ? { voiceNote: `This call did not keep its candidate voice, so another ${gender} voice reads this answer.` } : {}),
+      };
     } catch (error) {
       warn(`[PracticeCall] example answer not spoken: ${error?.code || error?.message || error}`);
       return { audioUrl: null, voiceError: VOICE_FAILED };
@@ -101,6 +143,7 @@ export function createExampleAnswers(host) {
     const started = clock.now();
     let outcome = { error: FAILED };
     let voiced = false;
+    let heardVoice = null;
     let chars = 0;
     try {
       const record = await store.readRecord(callId);
@@ -112,7 +155,7 @@ export function createExampleAnswers(host) {
       const examples = await store.readExamples(callId);
       const stored = examples[String(questionTurnIndex)];
       if (!fresh && stored && typeof stored.text === 'string' && stored.text) {
-        outcome = { example: { questionTurnIndex, text: stored.text, audioUrl: stored.audioUrl ?? null, createdAt: stored.createdAt } };
+        outcome = { example: { questionTurnIndex, text: stored.text, audioUrl: stored.audioUrl ?? null, createdAt: stored.createdAt, ...(typeof stored.voiceNote === 'string' && stored.voiceNote ? { voiceNote: stored.voiceNote } : {}) } };
         return outcome;
       }
       const startArgs = await startArgsOf(callId, record);
@@ -140,9 +183,11 @@ export function createExampleAnswers(host) {
       chars = text.length;
       const spoken = await speak({ callId, number: questionTurnIndex, text, record, transcript, brief: parts.brief });
       voiced = !!spoken.audioUrl;
+      heardVoice = spoken.voice ?? null;
       const createdAt = Date.now();
-      await store.writeExamples(callId, { ...examples, [questionTurnIndex]: { text, audioUrl: spoken.audioUrl, createdAt } });
-      outcome = { example: { questionTurnIndex, text, audioUrl: spoken.audioUrl, createdAt, ...(spoken.voiceError ? { voiceError: spoken.voiceError } : {}) } };
+      const note = spoken.voiceNote ? { voiceNote: spoken.voiceNote } : {};
+      await store.writeExamples(callId, { ...examples, [questionTurnIndex]: { text, audioUrl: spoken.audioUrl, createdAt, ...note } });
+      outcome = { example: { questionTurnIndex, text, audioUrl: spoken.audioUrl, createdAt, ...note, ...(spoken.voiceError ? { voiceError: spoken.voiceError } : {}) } };
       return outcome;
     } catch (error) {
       warn(`[PracticeCall] example answer failed: ${error?.code || error?.name || 'error'}`);
@@ -152,6 +197,7 @@ export function createExampleAnswers(host) {
       writing = false;
       dbg('example-answer', {
         ms: Math.round(clock.now() - started), questionTurnIndex, chars, voiced, fresh: fresh === true,
+        ...(heardVoice ? { voice: heardVoice } : {}),
         ...(outcome.error ? { error: outcome.code || outcome.error } : {}),
         ...(outcome.example ? { text: outcome.example.text } : {}),
       });

@@ -344,6 +344,29 @@ saved as `examples/example-<n>.wav`; the text, audio URL and time are kept in
 `examples.json` (a repeat makes no AI call; `fresh` rewrites). A voice failure
 keeps the text. The audio is served as `practice-call://<callId>/examples/example-<n>.wav`.
 Off unless `draftText` is passed in; `exampleAnswer.js` holds the orchestration.
+The example sounds like the candidate voice in that call's recording (owner's
+request, 2026-11-30): it uses the call's own drawn voices and the gender they
+were heard in. `call.json` keeps `candidateVoiceGender`, the gender of the last
+line said in the AI voice (the setting can change mid-call), or the setting at
+the end when no line was said; `buildCandidateVoice` takes it as `gender` and
+then ignores the app setting. A call that kept no gender follows the setting.
+
+A call that kept no voices (`candidateVoiceIds` missing or empty) is no longer
+text only: its example is spoken in a random library voice of the right gender,
+the same voice for every example of that call. The gender is, first that
+applies: `candidateVoiceGender`; the gender of the last `candidate-voice-line`
+event of type `candidate-voice` in the call's `debug.jsonl`
+(`callStore.readVoicedGender`); the app setting; `male`. The voice is drawn
+through the service's `drawCandidateVoices` (the host's `drawFallbackVoice`),
+never one of the call's interviewer voices (`persona.voiceId` and
+`panel[].voiceId`), and kept in `example-voice.json` in the call folder
+(`{ gender, voiceId, name }`); it is reused while its gender matches the chosen
+one and drawn again when it does not. The returned example and its
+`examples.json` entry carry `voiceNote` ("This call did not keep its candidate
+voice, so another female|male voice reads this answer."), which the replay shows
+as a muted note next to the audio; calls that kept voices get no note. When the
+draw fails the text stays with `voiceError` "The answer could not be spoken."
+New calls draw their voices as before.
 
 **Suggested replies are written to be heard (2026-11-21).** Since a sent message is spoken, Suggest a reply now writes what the candidate would say out loud: no note-style labels with a colon ("Short version: …" becomes "The short version is that …"), no paragraph breaks, numbers said the way people say them. Its conversation view no longer marks a spoken message as typed, and `cleanDraft` joins any paragraph breaks into one flowing reply. Measured 2026-11-21 (26 real prompts × 2 runs per arm, Sonnet low, two blind judges; `docs/ai-model-selection.md`): note-style labels 14 of 52 replies before, 1 after; unit symbols 17 to 1; quality 5.88 to 6.42 (paired +0.55, se 0.19, both judges the same way); latency and cost unchanged. The prompt alone still left paragraph breaks in 39 of 52 replies, hence the code join; 29% of replies still run past 250 words.
 

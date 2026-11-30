@@ -570,6 +570,13 @@ export default [
         assert(!withVoiceError.includes('data-example-audio'), 'no audio element without an audioUrl');
         // The call recording's own audio element is the only one left.
         assert((withVoiceError.match(/<audio/g) || []).length === 1, 'only the call recording audio remains');
+        assert(!withVoiceError.includes('data-example-voice-note-fallback'), 'no fallback voice note without a voiceNote');
+        const note = 'This call did not keep its candidate voice, so another female voice reads this answer.';
+        const spokenFallback = { ...stored, voiceNote: note };
+        const withVoiceNote = at({ ...REPLAY_FEEDBACK, examples: { 2: spokenFallback } }, { exampleAnswer: async () => ({ error: 'x' }) });
+        assert(/<p[^>]*data-example-voice-note-fallback="true"[^>]*>This call did not keep its candidate voice, so another female voice reads this answer\.<\/p>/.test(withVoiceNote), 'the fallback voice note shows as its own note');
+        assert(/<audio[^>]*src="file:\/\/\/tmp\/example-2\.wav"/.test(withVoiceNote), 'the audio shows next to the note');
+        assert(!withVoiceNote.includes('data-example-voice-note="true"'), 'a voice note is not a voice error');
       } finally { await bundle.dispose(); }
     },
   },

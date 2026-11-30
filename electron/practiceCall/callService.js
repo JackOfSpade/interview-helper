@@ -15,6 +15,8 @@ import { DEFAULT_CALL_THRESHOLDS } from '../interviewPracticeCallEngine.js';
 import { padLanguageNames, padLanguageKey } from '../../src/practice-call/padLanguages.js';
 
 const execFile = promisify(execFileCb);
+// The candidate voice's genders (candidateVoice.js CANDIDATE_VOICE_GENDERS; that module is loaded lazily, so they are named here).
+const CANDIDATE_GENDERS = Object.freeze(['female', 'male']);
 const CALL_CHANNELS = Object.freeze({ start: 'practice-call:start', openReplay: 'practice-call:open-replay', list: 'practice-call:list', listSaved: 'practice-call:list-saved', removeSaved: 'practice-call:remove-saved' });
 const PHASES = Object.freeze(['consent', 'downloading', 'precheck', 'ringing', 'missed', 'calling', 'connecting', 'in-call', 'ended', 'analyzing', 'replay', 'error']);
 const CLASSIFIER_INSTRUCTIONS = 'You classify one candidate utterance. Reply with exactly one word: acknowledgement if it only acknowledges, agrees or fills a pause, or interruption if it starts a new thought, question or correction. No punctuation, no explanation. Every later message is one utterance to classify. Reply only READY now.';
@@ -2814,6 +2816,13 @@ export function createPracticeCallService(deps = {}) {
     return snapshot();
   }
 
+  /** The candidate-voice gender the app setting names now, or null when it names none. */
+  function settingGender() {
+    let value;
+    try { value = typeof deps.candidateVoiceGender === 'function' ? deps.candidateVoiceGender() : undefined; } catch { value = undefined; }
+    return CANDIDATE_GENDERS.includes(value) ? value : null;
+  }
+
   /** One discarded line on the candidate's voice (the gender in use, else each), so its first real line is not the slow one. Never fails the call. */
   async function warmCandidateVoice(self) {
     const ids = self.candidateVoiceIds;
@@ -2831,18 +2840,25 @@ export function createPracticeCallService(deps = {}) {
     }
   }
 
-  /** The candidate voice from the drawn voice ids, the key and the tier: one construction for the call and for a replay's example answer. */
-  async function buildCandidateVoice({ ids, key, tier, context }) {
+  /**
+   * The candidate voice from the drawn voice ids, the key and the tier: one construction for the call and for a replay's
+   * example answer. `gender` pins the voice (a replay speaks in the gender its call was heard in); without it the app
+   * setting is read for every line. `onLine` sees each line's event (the call notes which gender it was said in).
+   */
+  async function buildCandidateVoice({ ids, key, tier, context, gender = null, onLine = null }) {
     const voiceFactory = await resolve('voiceFactory');
     const createCandidateVoice = await resolve('candidateVoice');
     const factories = {};
-    for (const [gender, voice] of Object.entries(ids)) factories[gender] = voiceFactory({ key, voiceId: voice.voiceId, tier });
+    for (const [name, voice] of Object.entries(ids)) factories[name] = voiceFactory({ key, voiceId: voice.voiceId, tier });
     return createCandidateVoice({
       factories, clock,
-      gender: () => (typeof deps.candidateVoiceGender === 'function' ? deps.candidateVoiceGender() : undefined),
+      gender: () => gender ?? (typeof deps.candidateVoiceGender === 'function' ? deps.candidateVoiceGender() : undefined),
       tagText: typeof deps.candidateTagText === 'function' ? deps.candidateTagText : null,
       context,
-      onEvent: event => dbg('candidate-voice-line', event),
+      onEvent: event => {
+        dbg('candidate-voice-line', event);
+        try { onLine?.(event); } catch { /* noting is best effort */ }
+      },
     });
   }
 
@@ -2855,7 +2871,12 @@ export function createPracticeCallService(deps = {}) {
     const ids = self.candidateVoiceIds;
     if (!ids || !self.key) return null;
     try {
-      const voice = await buildCandidateVoice({ ids, key: self.key, tier: self.tier, context: () => ({ transcript: self.engine?.state?.().transcript ?? [], brief: self.brief }) });
+      const voice = await buildCandidateVoice({
+        ids, key: self.key, tier: self.tier, context: () => ({ transcript: self.engine?.state?.().transcript ?? [], brief: self.brief }),
+        // The gender each line was actually said in (the setting can change mid-call): the last one is kept in call.json,
+        // so a replay's example answer sounds like the candidate voice heard in the recording.
+        onLine: event => { if (event?.type === 'candidate-voice' && CANDIDATE_GENDERS.includes(event.gender)) self.candidateVoiceGenderUsed = event.gender; },
+      });
       // The engine names each line it speaks; the sent messages it was made from say whether Suggest a reply wrote it.
       if (!voice || typeof voice.open !== 'function') return voice;
       return {
@@ -3048,6 +3069,8 @@ export function createPracticeCallService(deps = {}) {
         ...(self.repeat ? { repeatOf: self.repeat.id } : {}),
         // What a later replay needs to write an example answer the way the wand would have, and speak it in the candidate's voice.
         startArgs: { ...self.args }, candidateVoiceIds: self.candidateVoiceIds ?? null,
+        // The gender the candidate voice was heard in on this call (the last line's); with no line spoken, the setting now.
+        candidateVoiceGender: self.candidateVoiceIds ? (self.candidateVoiceGenderUsed ?? settingGender()) : null,
         ...(unprepared ? { unpreparedQuestion: unprepared } : {}),
         askedQuestions: asked, askedQuestionIds: askedIds, answeredQuestions: answered,
         steering: self.steering || null, transcript: onCallClock(stampInjectedLines(engineState.transcript || [], [...(self.injectSpans?.values() ?? [])]
@@ -3573,6 +3596,15 @@ export function createPracticeCallService(deps = {}) {
       };
     },
     buildVoice: buildCandidateVoice,
+    settingGender,
+    // A random library voice of `gender` for a call that kept none, never one of `exclude` (the call's interviewers).
+    async drawFallbackVoice({ gender, key, exclude = [] }) {
+      const pool = await openVoicePool();
+      const fetchImpl = deps.fetch ?? globalThis.fetch;
+      const builtIn = await builtInVoicesOf({ pool, fetchImpl, key });
+      const drawn = await drawCandidateVoices({ pool, fetchImpl, key, random: deps.random ?? Math.random, builtIn, genders: [gender], taken: exclude });
+      return drawn?.[gender] ?? null;
+    },
   });
 
   return Object.freeze({

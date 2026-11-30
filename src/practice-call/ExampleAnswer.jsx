@@ -83,6 +83,7 @@ export default function ExampleAnswer({ questionTurnIndex, api, example = null, 
         className="select-text whitespace-pre-line text-base leading-relaxed text-white/90">{shown.text}</p>
       {audioUrl && <audio ref={audioRef} src={audioUrl} controls preload={playOnArrival ? 'auto' : 'none'} autoPlay={playOnArrival} aria-label="Example answer audio" data-example-audio="true"
         onPlay={() => onPauseMain?.()} className="w-full" />}
+      {typeof shown.voiceNote === 'string' && shown.voiceNote && <p data-example-voice-note-fallback="true" className="text-sm text-white/55">{shown.voiceNote}</p>}
       {shown.voiceError && <p data-example-voice-note="true" className="text-sm text-white/55">{shown.voiceError}</p>}
       <button type="button" onClick={() => request(true)} disabled={busy} aria-busy={busy ? 'true' : undefined} data-example-fresh="true"
         aria-label={busy ? 'Writing a new example answer' : 'Write a new example answer'} className={buttonClass}>

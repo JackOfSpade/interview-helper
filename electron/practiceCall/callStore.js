@@ -407,6 +407,33 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     async writeExamples(callId, examples) {
       return writeJson(callId, 'examples.json', examples);
     },
+    /** The fallback voice kept for the call's example answers ({ gender, voiceId, name }), or null. */
+    async readExampleVoice(callId) {
+      const value = await readJson(callId, 'example-voice.json');
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if ((value.gender !== 'female' && value.gender !== 'male') || typeof value.voiceId !== 'string' || !value.voiceId) return null;
+      return { gender: value.gender, voiceId: value.voiceId, name: typeof value.name === 'string' ? value.name : '' };
+    },
+    async writeExampleVoice(callId, voice) {
+      return writeJson(callId, 'example-voice.json', voice);
+    },
+    /** The gender of the last candidate voice the call's debug log heard ('female' | 'male'), or null. */
+    async readVoicedGender(callId) {
+      const file = await fileOf(callId, DEBUG_FILE);
+      const entry = file ? await lstatOrNull(fs, file) : null;
+      if (!entry || !entry.isFile() || entry.isSymbolicLink()) return null;
+      let text;
+      try { text = await fs.readFile(file, 'utf8'); } catch { return null; }
+      let gender = null;
+      for (const line of text.split('\n')) {
+        if (!line.includes('candidate-voice-line')) continue;
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event?.event !== 'candidate-voice-line' || event.data?.type !== 'candidate-voice') continue;
+        if (event.data.gender === 'female' || event.data.gender === 'male') gender = event.data.gender;
+      }
+      return gender;
+    },
     /** The first `start` event of the call's debug log (its args), for a call recorded before call.json kept them. */
     async readStartEvent(callId) {
       const file = await fileOf(callId, DEBUG_FILE);

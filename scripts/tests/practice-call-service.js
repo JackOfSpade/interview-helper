@@ -6271,3 +6271,23 @@ test('the service hands the engine, the answer timings and the tone notes the cl
   assert.deepEqual(finals.map(event => event.endMs), [9500, 15000], 'only the segment with no word of its own is clamped');
   assert.deepEqual(noted.map(item => item.endMs), [9500, 15000], 'the tone notes read the same ends');
 });
+
+test('call.json keeps what a replay example answer needs: the start request, the drawn voices and the gender the voice was heard in', async () => {
+  const run = async lines => {
+    let onLine = null;
+    const { service, deps } = await liveCall({ deps: {
+      candidateVoices: true, candidateVoiceGender: () => 'male',
+      candidateVoice: options => { onLine = options.onEvent; return { open() { throw new Error('not opened here'); } }; },
+    } });
+    await service.start(ARGS);
+    await service.answer();
+    for (const gender of lines) onLine({ type: 'candidate-voice', gender, tagged: false, tags: 0 });
+    await service.hangUp({ feedback: false });
+    return deps.store.readRecord('call-1');
+  };
+  const spoken = await run(['male', 'female']);
+  assert.deepEqual(spoken.startArgs, { ...ARGS });
+  assert(spoken.candidateVoiceIds?.female && spoken.candidateVoiceIds?.male, 'both drawn voices are kept');
+  assert.equal(spoken.candidateVoiceGender, 'female', 'the gender of the last line said, not the setting at the end');
+  assert.equal((await run([])).candidateVoiceGender, 'male', 'no line said: the setting');
+});
