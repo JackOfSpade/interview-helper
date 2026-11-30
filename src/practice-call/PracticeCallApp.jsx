@@ -133,7 +133,12 @@ export default function PracticeCallApp() {
       }} />;
       case 'ended':
       case 'analyzing': return <EndedScreen state={state} onChooseFeedback={wants => invoke('chooseFeedback', wants)} />;
-      case 'replay': return <Replay replay={replay} api={{ deleteRecording: () => invoke('deleteRecording'), ...(typeof readApi()?.retryAnalysis === 'function' ? { retryAnalysis: () => invoke('retryAnalysis') } : {}) }} />;
+      case 'replay': return <Replay replay={replay} api={{
+        deleteRecording: () => invoke('deleteRecording'),
+        ...(typeof readApi()?.retryAnalysis === 'function' ? { retryAnalysis: () => invoke('retryAnalysis') } : {}),
+        // "Hear a good answer": the button shows only when the bridge has it (missing from this list in the build of 2026-11-30).
+        ...(typeof readApi()?.exampleAnswer === 'function' ? { exampleAnswer: (questionTurnIndex, options) => invoke('exampleAnswer', questionTurnIndex, options) } : {}),
+      }} />;
       case 'error': return <ErrorScreen error={state.error} onClose={() => invoke('close')} onOpenMicrophoneSettings={() => invoke('openMicrophoneSettings')} />;
       default: return <ErrorScreen error={state.error || { code: 'unknown-phase', message: 'Something went wrong with this window. Close it and start the call again.' }} onClose={() => invoke('close')} />;
     }

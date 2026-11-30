@@ -1327,6 +1327,48 @@ export default [
     },
   },
   {
+    // The replay window hands the screen an allow-list of the bridge, not the bridge itself: "Hear a good answer" was
+    // missing from that list in the build of 2026-11-30, so the button never showed although the screen and the
+    // service both had it. This mounts the whole window, so a function left off the list fails here.
+    name: 'practice call render: the replay window passes exampleAnswer through, so "Hear a good answer" shows and asks the bridge',
+    async run() {
+      const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
+      await withDom(async window => {
+        const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
+        try {
+          const asked = [];
+          window.practiceCallAPI = {
+            getState: async () => ({ phase: 'replay', callId: REPLAY_FEEDBACK.callId }),
+            onState: () => () => {},
+            onEvent: () => () => {},
+            getReplay: async () => REPLAY_FEEDBACK,
+            onReplayUpdated: () => () => {},
+            exampleAnswer: async (index, options) => {
+              asked.push({ index, options });
+              return { example: { questionTurnIndex: index, text: 'I rebuilt onboarding and cut drop-off by a third.', audioUrl: null, createdAt: 1 } };
+            },
+          };
+          const root = bundle.module.createRoot(window.document.getElementById('root'));
+          const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
+          const byLabel = label => window.document.querySelector(`[aria-label="${label}"]`);
+          try {
+            await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
+            await act(() => new Promise(resolve => setTimeout(resolve, 5)));
+            await act(() => byLabel('Next part').click());
+            const button = byLabel('Hear a good answer to this question');
+            assert(button, 'the button shows in the replay window for a part with a question');
+            await act(() => button.click());
+            await act(() => new Promise(resolve => setTimeout(resolve, 5)));
+            assert(asked.length === 1, `one request reaches the bridge (got ${asked.length})`);
+            assert(Number.isInteger(asked[0].index), 'it names the question by its transcript index');
+            assert(JSON.stringify(asked[0].options) === JSON.stringify({ fresh: false }), `a first request is not fresh (got ${JSON.stringify(asked[0].options)})`);
+            assert(byLabel('Example answer transcript')?.textContent.includes('cut drop-off by a third'), 'the answer the bridge wrote is shown');
+          } finally { await act(() => root.unmount()); }
+        } finally { await bundle.dispose(); }
+      });
+    },
+  },
+  {
     name: 'practice call render: an unsent chat answer survives closing the panel and typing is re-reported every 3 s while the box has text and focus',
     async run() {
       const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
