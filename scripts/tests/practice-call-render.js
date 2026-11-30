@@ -541,6 +541,39 @@ export const presentingTests = [
 
 export default [
   {
+    name: 'practice call render: the replay offers "Hear a good answer" only for a part with a question index and an exampleAnswer api, and shows stored examples',
+    async run() {
+      const bundle = await loadServerBundle();
+      try {
+        const { React, renderToStaticMarkup, Replay } = bundle.module;
+        const at = (replay, api) => renderToStaticMarkup(React.createElement(Replay, { replay, api, initialPositionMs: 140_000 }));
+        const withApi = at(REPLAY_FEEDBACK, { exampleAnswer: async () => ({ error: 'x' }) });
+        assert(withApi.includes('data-example-button="true"') && withApi.includes('>Hear a good answer<'), 'the button shows for a part with a questionTurnIndex when api.exampleAnswer exists');
+        assert(!withApi.includes('data-example-result') && !withApi.includes('Write a new one'), 'nothing is fetched or shown on render');
+        const without = at(REPLAY_FEEDBACK, {});
+        assert(!without.includes('data-example-answer') && !without.includes('Hear a good answer'), 'no button without api.exampleAnswer');
+        const notAFunction = at(REPLAY_FEEDBACK, { exampleAnswer: 'yes' });
+        assert(!notAFunction.includes('Hear a good answer'), 'api.exampleAnswer must be a function');
+        const noIndex = renderToStaticMarkup(React.createElement(Replay, { replay: REPLAY_FEEDBACK, api: { exampleAnswer: async () => ({}) }, initialPositionMs: 500_000 }));
+        assert(!noIndex.includes('Hear a good answer'), 'a part without a questionTurnIndex has no button');
+
+        const stored = { questionTurnIndex: 2, text: 'I cut first-run drop-off by a third.', audioUrl: 'file:///tmp/example-2.wav', createdAt: '2025-01-01T00:00:00Z' };
+        const withStored = at({ ...REPLAY_FEEDBACK, examples: { 2: stored } }, { exampleAnswer: async () => ({ error: 'x' }) });
+        assert(withStored.includes('I cut first-run drop-off by a third.') && withStored.includes('aria-label="Example answer transcript"'), 'the stored transcript shows');
+        assert(withStored.includes('data-example-copy="true"') && withStored.includes('>Copy<'), 'the Copy button shows');
+        assert(/<audio[^>]*src="file:\/\/\/tmp\/example-2\.wav"[^>]*data-example-audio="true"|<audio[^>]*data-example-audio="true"[^>]*src="file:\/\/\/tmp\/example-2\.wav"/.test(withStored), 'the example audio plays its audioUrl');
+        assert(withStored.includes('Write a new one') && !withStored.includes('data-example-button="true"'), 'a stored example offers Write a new one instead of the first button');
+
+        const mute = { questionTurnIndex: 2, text: 'Text without a voice.', audioUrl: null, createdAt: 'x', voiceError: 'The voice is unavailable right now.' };
+        const withVoiceError = at({ ...REPLAY_FEEDBACK, examples: { 2: mute } }, { exampleAnswer: async () => ({ error: 'x' }) });
+        assert(withVoiceError.includes('Text without a voice.') && withVoiceError.includes('data-example-voice-note="true"') && withVoiceError.includes('The voice is unavailable right now.'), 'the voice error note and the text show');
+        assert(!withVoiceError.includes('data-example-audio'), 'no audio element without an audioUrl');
+        // The call recording's own audio element is the only one left.
+        assert((withVoiceError.match(/<audio/g) || []).length === 1, 'only the call recording audio remains');
+      } finally { await bundle.dispose(); }
+    },
+  },
+  {
     name: 'practice call render: consent gives the one-time download size, with no model names, before asking to agree',
     async run() {
       const bundle = await loadServerBundle();

@@ -168,6 +168,50 @@ export function cleanDraft(text) {
   return value;
 }
 
+/**
+ * The career text and the listing text a suggested reply is written from, read through the service's loaders
+ * (`resolve(name)` gives a loader). A typed job has no career snapshot: its documents sit in the application's résumé slot
+ * and are the career text. A source that cannot be read is empty, never an error. Shared by the in-call wand and the
+ * replay's example answer, so both read the same things the same way.
+ */
+export async function loadDraftSources({ resolve, userDataPath, warn = () => {}, application, args, brief } = {}) {
+  const read = async (name, loaderArgs) => {
+    try {
+      const loader = await resolve(name);
+      const text = await loader({ ...loaderArgs, userDataPath });
+      return typeof text === 'string' ? text : '';
+    } catch (error) {
+      warn(`[PracticeCall] ${name} unavailable for a suggestion: ${error?.code || error?.name || 'error'}`);
+      return '';
+    }
+  };
+  const typedJob = application?.source === 'career-documents';
+  const [careerText, listingText] = await Promise.all([
+    typedJob ? Promise.resolve(application.resume) : read('loadCareerDocuments', { snapshotId: args?.snapshotId }),
+    read('loadListing', { artifactId: brief?.inputs?.applicationArtifactId ?? args?.bundleArtifactId }),
+  ]);
+  return { careerText, listingText };
+}
+
+/**
+ * The context `draftCandidateAnswer` (and the work draft) is called with, from its parts: the one place the wand's
+ * context is put together. For a typed job the career documents are passed once, as career text, so the application is blanked.
+ */
+export function draftContext({ brief, sources, application, candidateName, transcript, pad, participants, screen, timing, pool } = {}) {
+  return {
+    brief, listingText: sources?.listingText, careerText: sources?.careerText,
+    application: application?.source === 'career-documents' ? { resume: '', coverLetter: '' } : application,
+    candidateName, transcript, pad,
+    // Who said what: the interviewers introduced themselves, so the reply can tell them apart and use their names.
+    participants, screen, timing, pool,
+  };
+}
+
+/** The plan's prepared questions with their answers (the topic cards are left out), as the draft's pool. */
+export function poolForDraft(plan) {
+  return (plan || []).filter(card => !card.topic).map(card => ({ question: card.question, answer: card.answer }));
+}
+
 /** One text call. Returns the reply text; throws when the call fails or says nothing. */
 export async function draftCandidateAnswer({ callText, signal, ...context } = {}) {
   if (typeof callText !== 'function') throw new Error('No text call is available to draft an answer.');

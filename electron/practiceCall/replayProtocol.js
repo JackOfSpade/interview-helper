@@ -4,6 +4,8 @@ import { Readable } from 'node:stream';
 
 const SCHEME = 'practice-call:';
 const AUDIO_NAME = 'call.m4a';
+const EXAMPLE_NAME = /^example-\d{1,5}\.wav$/u;
+const EXAMPLE_MAX_BYTES = 20 * 1024 * 1024;
 const VISUAL_TYPES = Object.freeze({ jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml' });
 
 function notFound() {
@@ -39,6 +41,40 @@ function parseRange(header, size) {
  */
 export function createReplayHandler({ store, createReadStream = nodeCreateReadStream } = {}) {
   if (!store || typeof store.audioPath !== 'function') throw new TypeError('Replay protocol requires a call store.');
+  // A plain file as a body, with range support: GET and HEAD only.
+  function serveWithRanges(request, file, entry, contentType) {
+    const headers = { 'content-type': contentType, 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'content-length': String(entry.size) } });
+    if (request.method && request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+    // A zero-byte recording is a valid, empty body: a read stream with end -1 throws.
+    if (entry.size === 0) return new Response(null, { status: 200, headers: { ...headers, 'content-length': '0' } });
+    const range = parseRange(request.headers?.get?.('range'), entry.size);
+    if (range?.invalid) return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${entry.size}` } });
+    const start = range ? range.start : 0;
+    const end = range ? range.end : entry.size - 1;
+    const length = end - start + 1;
+    const stream = createReadStream(file, { start, end });
+    const body = Readable.toWeb(stream);
+    return new Response(body, {
+      status: range ? 206 : 200,
+      headers: { ...headers, 'content-length': String(length), ...(range ? { 'content-range': `bytes ${start}-${end}/${entry.size}` } : {}) },
+    });
+  }
+  // A spoken example answer: one plain `example-<n>.wav` in the call's examples folder, never a symlink.
+  async function example(url, request) {
+    if (typeof store.examplePath !== 'function') return notFound();
+    const name = url.pathname.slice('/examples/'.length);
+    if (!EXAMPLE_NAME.test(name) || !url.hostname) return notFound();
+    let file;
+    let entry;
+    try {
+      file = await store.examplePath(url.hostname, name);
+      if (!file) return notFound();
+      entry = await lstat(file);
+    } catch { return notFound(); }
+    if (!entry.isFile() || entry.isSymbolicLink() || entry.size > EXAMPLE_MAX_BYTES) return notFound();
+    return serveWithRanges(request, file, entry, 'audio/wav');
+  }
   // A shared screen's picture or diagram: one plain file in the call's visuals folder, never a symlink.
   // An SVG is served with a policy that lets nothing in it load or run.
   async function visual(url, request) {
@@ -73,6 +109,7 @@ export function createReplayHandler({ store, createReadStream = nodeCreateReadSt
     }
     if (url.protocol !== SCHEME || url.username || url.password) return notFound();
     if (url.pathname.startsWith('/visuals/') && !url.search) return visual(url, request);
+    if (url.pathname.startsWith('/examples/') && !url.search) return example(url, request);
     if (url.pathname !== `/${AUDIO_NAME}` || url.search) return notFound();
     const callId = url.hostname;
     if (!callId) return notFound();
@@ -88,22 +125,7 @@ export function createReplayHandler({ store, createReadStream = nodeCreateReadSt
       return notFound();
     }
     if (!entry.isFile() || entry.isSymbolicLink()) return notFound();
-    const headers = { 'content-type': 'audio/mp4', 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
-    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'content-length': String(entry.size) } });
-    if (request.method && request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
-    // A zero-byte recording is a valid, empty body: a read stream with end -1 throws.
-    if (entry.size === 0) return new Response(null, { status: 200, headers: { ...headers, 'content-length': '0' } });
-    const range = parseRange(request.headers?.get?.('range'), entry.size);
-    if (range?.invalid) return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${entry.size}` } });
-    const start = range ? range.start : 0;
-    const end = range ? range.end : entry.size - 1;
-    const length = end - start + 1;
-    const stream = createReadStream(file, { start, end });
-    const body = Readable.toWeb(stream);
-    return new Response(body, {
-      status: range ? 206 : 200,
-      headers: { ...headers, 'content-length': String(length), ...(range ? { 'content-range': `bytes ${start}-${end}/${entry.size}` } : {}) },
-    });
+    return serveWithRanges(request, file, entry, 'audio/mp4');
   };
 }
 

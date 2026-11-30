@@ -332,6 +332,19 @@ stays enabled while paused and a reply already being written finishes and lands
 in the box (2026-11-20). The service refuses it unless the app
 passes `draftText` in (`main.js`), so the unit suites never call Claude.
 
+**Hear a good answer (replay example answer).** On a question in the replay the
+person can ask for the answer a strong candidate would give. It reuses the wand's
+draft exactly: `draftAnswer.js` `loadDraftSources` and `draftContext` build the
+context for both, and `draftCandidateAnswer`/`cleanDraft` write and tidy it, so
+there is no second prompt. The transcript passed ends before the first candidate
+entry after the question. `call.json` keeps `startArgs` and `candidateVoiceIds`
+for this (an older call falls back to the `start` event in its `debug.jsonl`,
+else the answer is unavailable). The text is spoken in the candidate's voice and
+saved as `examples/example-<n>.wav`; the text, audio URL and time are kept in
+`examples.json` (a repeat makes no AI call; `fresh` rewrites). A voice failure
+keeps the text. The audio is served as `practice-call://<callId>/examples/example-<n>.wav`.
+Off unless `draftText` is passed in; `exampleAnswer.js` holds the orchestration.
+
 **Suggested replies are written to be heard (2026-11-21).** Since a sent message is spoken, Suggest a reply now writes what the candidate would say out loud: no note-style labels with a colon ("Short version: …" becomes "The short version is that …"), no paragraph breaks, numbers said the way people say them. Its conversation view no longer marks a spoken message as typed, and `cleanDraft` joins any paragraph breaks into one flowing reply. Measured 2026-11-21 (26 real prompts × 2 runs per arm, Sonnet low, two blind judges; `docs/ai-model-selection.md`): note-style labels 14 of 52 replies before, 1 after; unit symbols 17 to 1; quality 5.88 to 6.42 (paired +0.55, se 0.19, both judges the same way); latency and cost unchanged. The prompt alone still left paragraph breaks in 39 of 52 replies, hence the code join; 29% of replies still run past 250 words.
 
 **The wand works coding exercises (2026-11-21).** With the coding pad open, the wand no longer only talks about the code: it drafts the work as steps (`draftCandidateWork`, stage `practice-call-draft-work`, Opus low, passed in from `main.js` as `draftWorkText`), each a line said out loud and the whole pad after it. The window says each line in the candidate's voice and types the code into the pad key by key, after the line or, when the step chose to (`typeWhileSpeaking`, the model's call per step), while the line is being said, through the pad's own edits (`padTyping.js`, the `typerRef` on `CodingPad`), so the interviewers see it exactly as typing. The steps follow the usual advice for live coding: restate and state assumptions, give the approach, narrate intent before each piece (never read code aloud), test the example by hand, then say plainly that it is done (the interviewers treat the code as final only then). When an interviewer starts speaking it gives way exactly as a spoken answer does (owner's request, 2026-11-21): the engine announces each start (`floor`, with the reaction time it draws, 0.3 to 0.9 s), a voice line is cut at a word boundary as before, and typing stops after that same reaction time at the end of the word being typed, even mid-piece; when it is talking and typing at once, both stop together. What was typed stays in the pad. The wand is always a go button, never a stop button: pressed while a line is being said it does nothing (2026-11-24); pressed while it types silently, that run ends where it is and a fresh draft starts from the pad as it stands, which is also how it answers an interviewer and carries on after giving way.

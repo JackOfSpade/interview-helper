@@ -21,6 +21,7 @@ function checkId(value) {
   return value;
 }
 
+const EXAMPLE_NAME = /^example-\d{1,5}\.wav$/u;
 const VISUAL_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,40}\.(?:jpg|png|webp|svg)$/u;
 
 async function lstatOrNull(fs, target) {
@@ -368,6 +369,58 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
       if (typeof name !== 'string' || !VISUAL_NAME.test(name) || name.includes('..')) return null;
       const dir = await dirOf(callId);
       return dir ? path.join(dir, 'visuals', name) : null;
+    },
+    /** The spoken example answer of one question: only a plain `example-<n>.wav` name in the call's examples folder. */
+    async examplePath(callId, name) {
+      if (typeof name !== 'string' || !EXAMPLE_NAME.test(name)) return null;
+      const dir = await dirOf(callId);
+      return dir ? path.join(dir, 'examples', name) : null;
+    },
+    /** Saves a spoken example answer (a whole WAV file) under examples/, through a temp file renamed into place. */
+    async writeExampleAudio(callId, name, bytes) {
+      if (typeof name !== 'string' || !EXAMPLE_NAME.test(name)) throw storeError('INVALID_NAME', 'invalid example name');
+      const dir = await ensure(callId);
+      const folder = path.join(dir, 'examples');
+      if (!(await assertRealDirectory(fs, folder))) {
+        try { await fs.mkdir(folder, { mode: 0o700 }); } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+        await assertRealDirectory(fs, folder);
+      }
+      const file = path.join(folder, name);
+      const entry = await lstatOrNull(fs, file);
+      if (entry?.isSymbolicLink()) throw storeError('SYMLINK', 'symbolic links are not followed');
+      tempSeq += 1;
+      const temp = path.join(folder, `.${name}.${process.pid}.${tempSeq}.tmp`);
+      try {
+        await fs.writeFile(temp, bytes, { mode: 0o600 });
+        await fs.rename(temp, file);
+      } catch (error) {
+        try { await fs.unlink(temp); } catch { /* temp never existed */ }
+        throw error;
+      }
+      return file;
+    },
+    /** The example answers written for the call's questions, by question turn index ({} when none). */
+    async readExamples(callId) {
+      const value = await readJson(callId, 'examples.json');
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    },
+    async writeExamples(callId, examples) {
+      return writeJson(callId, 'examples.json', examples);
+    },
+    /** The first `start` event of the call's debug log (its args), for a call recorded before call.json kept them. */
+    async readStartEvent(callId) {
+      const file = await fileOf(callId, DEBUG_FILE);
+      const entry = file ? await lstatOrNull(fs, file) : null;
+      if (!entry || !entry.isFile() || entry.isSymbolicLink()) return null;
+      let text;
+      try { text = await fs.readFile(file, 'utf8'); } catch { return null; }
+      for (const line of text.split('\n')) {
+        if (!line.includes('"start"')) continue;
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event && event.event === 'start' && event.data?.args && typeof event.data.args === 'object' && !Array.isArray(event.data.args)) return event.data;
+      }
+      return null;
     },
     async hasAudio(callId) {
       const file = await fileOf(callId, 'call.m4a');

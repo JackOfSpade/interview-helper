@@ -48,6 +48,8 @@ const practiceCallAPI = Object.freeze({
   setPadLanguage: name => invoke('set-pad-language', typeof name === 'string' ? name.slice(0, 40) : ''),
   draftAnswer: () => invoke('draft-answer'),
   getPreparedCards: () => invoke('get-prepared-cards'),
+  // The replay's "Hear a good answer": the answer a strong candidate would give to the question asked at this transcript index.
+  exampleAnswer: (questionTurnIndex, options) => invoke('example-answer', Number.isInteger(questionTurnIndex) ? questionTurnIndex : fail('exampleAnswer expects a transcript index'), { fresh: options?.fresh === true }),
   getReplay: () => invoke('get-replay'),
   // Runs a failed feedback review again for the replay's call.
   retryAnalysis: () => invoke('retry-analysis'),

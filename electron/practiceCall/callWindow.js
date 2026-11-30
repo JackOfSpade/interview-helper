@@ -201,6 +201,10 @@ export function createPracticeCallController(deps = {}) {
     async [WINDOW_PREFIX + 'update-pad'](text, sheet) { return service.updatePad(text, sheet); },
     async [WINDOW_PREFIX + 'set-pad-language'](name) { return typeof service.setPadLanguage === 'function' ? service.setPadLanguage(name) : service.getState(); },
     async [WINDOW_PREFIX + 'draft-answer']() { return typeof service.draftAnswer === 'function' ? service.draftAnswer() : { error: 'Suggestions are not available.' }; },
+    // The replay's "Hear a good answer": the answer a strong candidate would give to one question, spoken and kept.
+    async [WINDOW_PREFIX + 'example-answer'](questionTurnIndex, options) {
+      return typeof service.exampleAnswer === 'function' ? service.exampleAnswer(questionTurnIndex, { fresh: options?.fresh === true }) : { error: 'Example answers are not available.' };
+    },
     async [WINDOW_PREFIX + 'get-prepared-cards']() { return service.getPreparedCards(); },
     async [WINDOW_PREFIX + 'get-replay']() { return service.getReplay(current?.callId ?? service.getState().callId); },
     async [WINDOW_PREFIX + 'retry-analysis']() { return typeof service.retryAnalysis === 'function' ? service.retryAnalysis(current?.callId ?? service.getState().callId) : { error: 'The feedback review is not available.' }; },

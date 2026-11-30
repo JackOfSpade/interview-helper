@@ -8,6 +8,8 @@ import { PRACTICE_AUDIO_MESSAGES } from '../interviewPracticeAudio.js';
 import { logNote, logWarn } from './logNote.js';
 import { createCallDebugLog } from './callDebugLog.js';
 import { RECORDINGS_KEPT } from './callStore.js';
+import { loadDraftSources, draftContext, poolForDraft } from './draftAnswer.js';
+import { createExampleAnswers } from './exampleAnswer.js';
 import { createSavedInterviewStore, isSavedInterviewId } from './savedInterviews.js';
 import { DEFAULT_CALL_THRESHOLDS } from '../interviewPracticeCallEngine.js';
 import { padLanguageNames, padLanguageKey } from '../../src/practice-call/padLanguages.js';
@@ -1041,7 +1043,8 @@ export function createPracticeCallService(deps = {}) {
     } catch { return nodeId; }
   }
 
-  async function loadPlan(args) {
+  /** The brief (checked against the request), the candidate's name, the application and the ordered cards: what a call and its replay's example answers both start from. */
+  async function loadPlanParts(args) {
     const validate = await resolve('validateArgs');
     validate(args);
     const loadBrief = await resolve('loadBrief');
@@ -1091,7 +1094,11 @@ export function createPracticeCallService(deps = {}) {
       return loaded;
     })();
     const [cards, saved] = await Promise.all([loadCards({ userDataPath, nodeId: args.nodeId }), Promise.resolve(registryStatus(args.nodeId))]);
-    const ordered = orderCards(cards, saved?.order);
+    return { brief, candidateName: await candidateName, application: await application, cards: orderCards(cards, saved?.order) };
+  }
+
+  async function loadPlan(args) {
+    const { brief, candidateName, application, cards: ordered } = await loadPlanParts(args);
     if (!ordered.length) throw new Error('No prepared questions yet. Run Prepare on this interview first.');
     // Technical topics of this posting: subjects, not questions. The interviewer makes up its own
     // question on a topic each call, so a topic joins the pool as an entry with no prepared answer.
@@ -1132,8 +1139,8 @@ export function createPracticeCallService(deps = {}) {
       ],
       countsKey,
       earlierOwnQuestions,
-      candidateName: await candidateName,
-      application: await application,
+      candidateName,
+      application,
     };
   }
 
@@ -2824,6 +2831,21 @@ export function createPracticeCallService(deps = {}) {
     }
   }
 
+  /** The candidate voice from the drawn voice ids, the key and the tier: one construction for the call and for a replay's example answer. */
+  async function buildCandidateVoice({ ids, key, tier, context }) {
+    const voiceFactory = await resolve('voiceFactory');
+    const createCandidateVoice = await resolve('candidateVoice');
+    const factories = {};
+    for (const [gender, voice] of Object.entries(ids)) factories[gender] = voiceFactory({ key, voiceId: voice.voiceId, tier });
+    return createCandidateVoice({
+      factories, clock,
+      gender: () => (typeof deps.candidateVoiceGender === 'function' ? deps.candidateVoiceGender() : undefined),
+      tagText: typeof deps.candidateTagText === 'function' ? deps.candidateTagText : null,
+      context,
+      onEvent: event => dbg('candidate-voice-line', event),
+    });
+  }
+
   /**
    * The candidate's voice for the engine, or null (no voices drawn: sent messages stay typed). The voice is plain,
    * with no room treatment: it is the candidate's own side of the line. Tags come from `candidateTagText`, which the
@@ -2833,17 +2855,7 @@ export function createPracticeCallService(deps = {}) {
     const ids = self.candidateVoiceIds;
     if (!ids || !self.key) return null;
     try {
-      const voiceFactory = await resolve('voiceFactory');
-      const createCandidateVoice = await resolve('candidateVoice');
-      const factories = {};
-      for (const [gender, voice] of Object.entries(ids)) factories[gender] = voiceFactory({ key: self.key, voiceId: voice.voiceId, tier: self.tier });
-      const voice = createCandidateVoice({
-        factories, clock,
-        gender: () => (typeof deps.candidateVoiceGender === 'function' ? deps.candidateVoiceGender() : undefined),
-        tagText: typeof deps.candidateTagText === 'function' ? deps.candidateTagText : null,
-        context: () => ({ transcript: self.engine?.state?.().transcript ?? [], brief: self.brief }),
-        onEvent: event => dbg('candidate-voice-line', event),
-      });
+      const voice = await buildCandidateVoice({ ids, key: self.key, tier: self.tier, context: () => ({ transcript: self.engine?.state?.().transcript ?? [], brief: self.brief }) });
       // The engine names each line it speaks; the sent messages it was made from say whether Suggest a reply wrote it.
       if (!voice || typeof voice.open !== 'function') return voice;
       return {
@@ -3034,6 +3046,8 @@ export function createPracticeCallService(deps = {}) {
         // What the planning step decided and which drawn voices it used, so a setup that went wrong can be read back.
         ...(self.setup ? { setup: self.setup } : {}),
         ...(self.repeat ? { repeatOf: self.repeat.id } : {}),
+        // What a later replay needs to write an example answer the way the wand would have, and speak it in the candidate's voice.
+        startArgs: { ...self.args }, candidateVoiceIds: self.candidateVoiceIds ?? null,
         ...(unprepared ? { unpreparedQuestion: unprepared } : {}),
         askedQuestions: asked, askedQuestionIds: askedIds, answeredQuestions: answered,
         steering: self.steering || null, transcript: onCallClock(stampInjectedLines(engineState.transcript || [], [...(self.injectSpans?.values() ?? [])]
@@ -3463,6 +3477,8 @@ export function createPracticeCallService(deps = {}) {
       chapters: Array.isArray(analysis?.chapters) ? analysis.chapters : [],
       screens: Array.isArray(record.screens) ? record.screens : [],
       pad: record.pad && typeof record.pad === 'object' ? record.pad : { lang: '', snapshots: [] },
+      // The example answers written so far, by question turn index ({} when none).
+      examples: typeof store.readExamples === 'function' ? await store.readExamples(callId).catch(() => ({})) : {},
       feedback: analysis?.feedback ?? null,
       analysis: { status, ...(rerun?.stage ? { stage: rerun.stage } : {}), ...(analysis?.error && !rerun ? { error: analysis.error } : {}), ...(analysis?.tooShort ? { tooShort: true } : {}), ...(analysis?.metrics?.typedOnly === true ? { metrics: { typedOnly: true } } : {}) },
     };
@@ -3545,9 +3561,24 @@ export function createPracticeCallService(deps = {}) {
     }
   }
 
+  // The replay's example answers: written by the wand's own draft, from the same loaders (see exampleAnswer.js).
+  const examples = createExampleAnswers({
+    deps, store, resolve, clock, dbg, warn, userDataPath,
+    target: () => ({ callId: state.callId, replay: state.phase === 'replay', busy: !!(starting || finishing || (call && !call.finished)) }),
+    async loadParts(startArgs) {
+      const { brief, candidateName, application, cards } = await loadPlanParts(startArgs);
+      return {
+        rawBrief: brief, brief: promptBrief(brief), candidateName, application,
+        pool: poolForDraft(cards.map(card => ({ id: card.id, question: card.question, answer: preparedAnswerText(card) }))),
+      };
+    },
+    buildVoice: buildCandidateVoice,
+  });
+
   return Object.freeze({
     channels: CALL_CHANNELS,
     start,
+    exampleAnswer: (questionTurnIndex, options) => examples.exampleAnswer(questionTurnIndex, { fresh: options?.fresh === true }),
     // Run after every call by itself; exposed so it can be run (and waited for) on its own.
     tidyLeftoverAudio: () => tidyLeftoverAudio(call?.callId ?? null),
     whenTidied: () => tidying,
@@ -3715,24 +3746,7 @@ export function createPracticeCallService(deps = {}) {
       wand('writing');
       try {
         // The career text and the listing are read once per call, on the first suggestion.
-        self.draftSources ??= (async () => {
-          const read = async (name, args) => {
-            try {
-              const loader = await resolve(name);
-              const text = await loader({ ...args, userDataPath });
-              return typeof text === 'string' ? text : '';
-            } catch (error) {
-              warn(`[PracticeCall] ${name} unavailable for a suggestion: ${error?.code || error?.name || 'error'}`);
-              return '';
-            }
-          };
-          const typedJob = self.application?.source === 'career-documents';
-          const [careerText, listingText] = await Promise.all([
-            typedJob ? Promise.resolve(self.application.resume) : read('loadCareerDocuments', { snapshotId: self.args?.snapshotId }),
-            read('loadListing', { artifactId: self.brief?.inputs?.applicationArtifactId ?? self.args?.bundleArtifactId }),
-          ]);
-          return { careerText, listingText };
-        })();
+        self.draftSources ??= loadDraftSources({ resolve, userDataPath, warn, application: self.application, args: self.args, brief: self.brief });
         const sources = await self.draftSources;
         // An interviewer line already on its way (a check-in being made, or being said) is heard before the reply is
         // written, as a person would wait for it: the reply answers it, and is never said over it. The wand's quiet pause
@@ -3749,18 +3763,18 @@ export function createPracticeCallService(deps = {}) {
         const sheetNo = self.padSheetNo || 0;
         const draft = await resolve(working ? 'draftWork' : 'draftAnswer');
         const engineState = self.engine?.state?.() || { transcript: [] };
-        // For a typed job the career documents sit in the résumé slot; they are passed once, as career text.
-        const application = self.application?.source === 'career-documents' ? { resume: '', coverLetter: '' } : self.application;
+        // The context is put together by the same function the replay's example answer uses (draftContext).
         const result = await draft({
           callText: working ? deps.draftWorkText : deps.draftText, signal: abort.signal,
-          brief: self.promptBrief || promptBrief(self.brief), listingText: sources.listingText, careerText: sources.careerText,
-          application, candidateName: self.candidateName, transcript: engineState.transcript, pad: state.pad,
-          // Who said what: the interviewers introduced themselves, so the reply can tell them apart and use their names.
-          participants: (state.participants || []).map(item => ({ id: item.id, name: item.name })),
-          // What is on the shared screen now; when nothing is, the last screen shown (the question may still be about it).
-          screen: sharedScreenForDraft(self),
-          timing: draftTimingOf(self, engineState),
-          pool: (self.plan || []).filter(card => !card.topic).map(card => ({ question: card.question, answer: card.answer })),
+          ...draftContext({
+            brief: self.promptBrief || promptBrief(self.brief), sources, application: self.application,
+            candidateName: self.candidateName, transcript: engineState.transcript, pad: state.pad,
+            participants: (state.participants || []).map(item => ({ id: item.id, name: item.name })),
+            // What is on the shared screen now; when nothing is, the last screen shown (the question may still be about it).
+            screen: sharedScreenForDraft(self),
+            timing: draftTimingOf(self, engineState),
+            pool: poolForDraft(self.plan),
+          }),
         });
         if (working) {
           dbg('draft-answer', { ms: Math.round(clock.now() - started), work: true, steps: result.length, chars: result.reduce((sum, step) => sum + step.say.length + (step.code?.length ?? 0), 0), plan: result.map((step, at) => ({ step: at + 1, order: step.order || (step.together === true ? 'during' : 'before'), say: step.say, code: step.code === null ? null : (step.code.match(/[\s\S]{1,1900}/gu) ?? ['']) })) }); // the debug log caps a string at 2000 characters, so a step's code goes in pieces to be joined

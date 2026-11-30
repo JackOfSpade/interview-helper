@@ -8,6 +8,7 @@ import {
   partJumpTarget, playerKeyAction, positionToMs, scoreBand, skipPausedMs, timelineBlocks, timelineTicks, activeTimeMs,
 } from './replayModel.js';
 import SharedScreen from './SharedScreen.jsx';
+import ExampleAnswer from './ExampleAnswer.jsx';
 import CodingPad from './CodingPad.jsx';
 import { padLangAt, padSnapshotAt, screenAt } from './screenMarkup.js';
 import { describeDeliveryValue, humanizeKey } from './callModel.js';
@@ -268,6 +269,9 @@ export default function Replay({ replay, api, initialPositionMs = 0, initialShow
   // A failed review run again from the notice: whether the request is out, and why it was refused.
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(null);
+  // Example answers fetched here, by the question's transcript index; they outlive moving between parts.
+  const [fetchedExamples, setFetchedExamples] = useState({});
+  const storeExample = useCallback((index, example) => setFetchedExamples(prev => ({ ...prev, [String(index)]: example })), []);
   const audioRef = useRef(null);
   const pendingSeekRef = useRef(null);
   const audioUrl = !deleted && replay?.audioUrl ? replay.audioUrl : null;
@@ -325,6 +329,12 @@ export default function Replay({ replay, api, initialPositionMs = 0, initialShow
       setPlaying(true);
     } catch { setPlaying(false); }
   }, [audioUrl, durationMs, playing, positionMs, seek]);
+  // Playing an example answer pauses the call recording.
+  const pauseMain = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) { try { audio.pause?.(); } catch { /* detached */ } }
+    setPlaying(false);
+  }, []);
   const jumpPart = useCallback(direction => seekActive(partJumpTarget(model.chapters, activePos, direction, activeMs)), [model.chapters, activePos, activeMs, seekActive]);
   const retryAnalysis = async () => {
     if (typeof api?.retryAnalysis !== 'function' || retrying) return;
@@ -466,7 +476,12 @@ export default function Replay({ replay, api, initialPositionMs = 0, initialShow
           {chapter.synthetic ? null : <PartChips chapter={chapter} part={part} onJump={audioUrl ? seekActive : undefined} />}
           <h2 data-focus-title="true" className="text-3xl font-normal leading-tight text-white min-[1000px]:text-4xl">{partTitle}</h2>
           <div className={`grid gap-6 ${showScreen || showPad ? 'min-[1000px]:grid-cols-2' : 'max-w-3xl'}`}>
-            <div className="min-w-0"><PartFeedback chapter={chapter} hasFeedback={hasFeedback} /></div>
+            <div className="min-w-0 space-y-4">
+              <PartFeedback chapter={chapter} hasFeedback={hasFeedback} />
+              {Number.isInteger(chapter.questionTurnIndex) && typeof api?.exampleAnswer === 'function' && <ExampleAnswer key={chapter.questionTurnIndex} questionTurnIndex={chapter.questionTurnIndex} api={api}
+                example={fetchedExamples[String(chapter.questionTurnIndex)] ?? replay?.examples?.[String(chapter.questionTurnIndex)] ?? null}
+                onExample={storeExample} mainPlaying={playing} onPauseMain={pauseMain} />}
+            </div>
             {(showScreen || showPad) && <div data-replay-share="true" className="min-w-0 space-y-3">
               {showScreen && <SharedScreen title={shownScreen.title} content={shownScreen.content} visual={shownScreen.visual ?? null} presenterName={replaySpeakerName(replay, shownScreen.speakerId)} className="h-72" onEnlarge={() => setScreenEnlarged(true)} />}
               {showPad && <CodingPad readOnly lang={padLangAt(replay?.pad, positionMs) || replay?.pad?.chosen || ''} value={shownPad.text} className="h-60" />}
