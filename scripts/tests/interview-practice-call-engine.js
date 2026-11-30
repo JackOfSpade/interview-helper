@@ -1345,6 +1345,73 @@ test('a pause mid-answer drops a reply still being prepared and keeps the answer
   assert.match(rig.sessions.opener.calls[1].message, /Candidate: 'The main problem was the retries piling up'/u);
 });
 
+test('a pause mid-answer of only early-start volatile results keeps the answer, and its final arriving in the pause is kept', async () => {
+  const rig = makeRig();
+  // The recogniser's volatile results start at the end of its last final: before the greeting ended, i.e. before the turn.
+  const early = rig.clock.now() - 2000;
+  await greet(rig);
+  await rig.clock.advance(500);
+  const answerStart = rig.clock.now();
+  const volatile = text => rig.h.transcript(text, String(early), early, false, rig.clock.now());
+  rig.h.vad(true);
+  volatile('I would start');
+  await rig.clock.advance(400);
+  rig.h.vad(false);
+  await rig.clock.advance(300);
+  rig.h.vad(true);
+  volatile('I would start by splitting');
+  await rig.clock.advance(400);
+  rig.h.vad(false);
+  await rig.clock.advance(200);
+  rig.engine.setPaused(true);
+  assert.equal(rig.of('paused').at(-1).answerKept, true, 'the volatile words count as the answer');
+  // The final for that speech: it begins at the real start of the speech, before the pause.
+  rig.h.transcript('I would start by splitting the jobs', 'f1', answerStart, true, answerStart + 1200);
+  await rig.clock.advance(10000);
+  rig.engine.setPaused(false);
+  await rig.clock.advance(1000);
+  assert.equal(rig.sessions.opener.calls.length, 0, 'the resume does not end the turn');
+  await speak(rig, 'the retries piling up', 'b');
+  await rig.clock.advance(600);
+  assert.equal(rig.sessions.opener.calls.length, 1);
+  const message = rig.sessions.opener.calls[0].message;
+  assert.match(message, /Candidate: 'I would start by splitting the jobs the retries piling up'/u, message);
+  assert.equal(message.split('splitting').length - 1, 1, 'the volatile text is not kept beside its final');
+  assert.equal(message.split('retries').length - 1, 1);
+});
+
+test('a volatile result wholly before the turn start stays out of the next answer and is not clamped', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  const now = rig.clock.now();
+  rig.h.transcript('old words from before', 'old', now - 3000, false, now - 2000);
+  await rig.clock.advance(300);
+  await speak(rig, 'a fresh answer', 'b');
+  await rig.clock.advance(600);
+  assert.equal(rig.sessions.opener.calls.length, 1);
+  const message = rig.sessions.opener.calls[0].message;
+  assert.match(message, /Candidate: 'a fresh answer'/u, message);
+  assert(!message.includes('old words'), message);
+  assert.equal(rig.of('volatile-clamped').length, 0, 'nothing started inside the turn was clamped');
+});
+
+test('a volatile result that straddles the turn start is clamped once per turn however often it is refreshed', async () => {
+  const rig = makeRig();
+  const early = rig.clock.now() - 2000;
+  await greet(rig);
+  await rig.clock.advance(500);
+  rig.h.vad(true);
+  for (const text of ['one', 'one two', 'one two three']) {
+    rig.h.transcript(text, String(early), early, false, rig.clock.now());
+    await rig.clock.advance(200);
+  }
+  const clamped = rig.of('volatile-clamped');
+  assert.equal(clamped.length, 1);
+  assert.equal(clamped[0].startMs, early - HELPER_OFFSET, 'the original start is reported');
+  assert(clamped[0].turnStartMs > clamped[0].startMs && clamped[0].turnStartMs < clamped[0].endMs, JSON.stringify(clamped[0]));
+  assert.equal(clamped[0].endMs, rig.clock.now() - 600 - HELPER_OFFSET, 'the end of the first volatile result');
+});
+
 test('a kept answer nobody takes up again is answered as it stands a few seconds after the resume', async () => {
   const rig = makeRig();
   await greet(rig);
@@ -7223,6 +7290,20 @@ test('watcher: the first check comes at cutInFirstMs into the answer and carries
   assert(sent.answerMs >= 3000 && sent.answerMs < 3300, String(sent.answerMs));
   assert(sent.elapsedMs >= 3000);
   assert.equal(mainCalls(rig).length, calls, 'the main session is not asked yet: the timed looks are replaced');
+});
+
+test('watcher: an answer of only early-start volatile results gets its first check at cutInFirstMs, before any final', async () => {
+  const rig = watchRig();
+  const early = rig.clock.now() - 2000;
+  await greet(rig);
+  rig.h.vad(true);
+  const text = 'So the first thing we did was move every job onto one queue';
+  rig.h.transcript(text, String(early), early, false, rig.clock.now() + 500);
+  await rig.clock.advance(2900);
+  assert.equal(watchCalls(rig).length, 0, 'no check before cutInFirstMs');
+  await rig.clock.advance(200);
+  assert.equal(watchCalls(rig).length, 1, 'the volatile words are enough for the first check');
+  assert.equal(watchSent(rig).answerText, text);
 });
 
 test('watcher: with the pad open it sees the code, sent again only when it changed since its last look', async () => {

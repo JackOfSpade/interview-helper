@@ -330,6 +330,7 @@ export function createPracticeCallEngine({
   let offset = null; // clock ms minus helper ms (max seen in the first OFFSET_WINDOW_MS of events, then frozen)
   let offsetSince = null;
   let turnStartMs = -Infinity;
+  let volatileClampedTurn = null; // the turn start a 'volatile-clamped' event was last sent for: one per turn
   let speechSplit = null; // where a new answer begins inside a sentence the recogniser is still hearing (splitSpeech)
   let pendingTyped = []; // sent messages not yet committed: { text, generated } (generated: written by Suggest a reply)
   let padText = ''; // the candidate's current pad text (capped)
@@ -3341,6 +3342,17 @@ export function createPracticeCallEngine({
   /** Keep a recognised segment, as two when the words of it past the split belong to the new answer. */
   function storeSegment(event) {
     const item = { text: String(event.text ?? ''), startMs: event.startMs, endMs: event.endMs, final: !!event.final };
+    // A volatile result's range starts at the end of the last finalized result, usually before the interviewer's reply:
+    // counted from the turn start, so its words are part of the answer before the first final arrives.
+    // A sentence the recogniser began inside a cut-off entry is divided by speechSplit below, from its own start: it is not clamped.
+    const splitHandles = !!speechSplit && item.startMs < speechSplit.atMs && item.startMs >= speechSplit.fromMs;
+    if (!item.final && !splitHandles && Number.isFinite(turnStartMs) && item.startMs < turnStartMs && item.endMs > turnStartMs) {
+      item.startMs = turnStartMs;
+      if (volatileClampedTurn !== turnStartMs) {
+        volatileClampedTurn = turnStartMs;
+        emit({ type: 'volatile-clamped', startMs: event.startMs, turnStartMs, endMs: event.endMs });
+      }
+    }
     const split = speechSplit;
     const tailId = `${event.segmentId}${SPLIT_TAIL}`;
     segments.delete(tailId);
