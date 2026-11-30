@@ -118,7 +118,7 @@ function trimLists(raw, trimmed) {
 /**
  * Validate the review reply: feedback plus turn-index anchors inside the transcript; `picked` (see pickedCards)
  * holds planned to the picked cards. Over-length model text is trimmed rather than rejected (`trimmed` lists what
- * was cut); every remaining violation is collected into the one error, so the correction can name them all.
+ * was cut, as are chapters repeating an interviewer turn that already has one); every remaining violation is collected into the one error, so the correction can name them all.
  */
 export function checkReview(raw, transcript, picked = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'the review reply was not a JSON object', trimmed: [] };
@@ -145,13 +145,14 @@ export function checkReview(raw, transcript, picked = null) {
   const chapters = [];
   if (!Array.isArray(lists.chapters)) problems.push('chapters must be an array');
   const seen = new Set();
-  for (const entry of lists.chapters ?? []) {
+  for (const [position, entry] of (lists.chapters ?? []).entries()) {
     const index = entry?.questionTurnIndex;
     if (!Number.isInteger(index) || index < 0 || index >= transcript.length) { problems.push(`chapters: ${JSON.stringify(index)} is not a transcript turn index`); continue; }
     if (transcript[index]?.speaker !== 'interviewer') { problems.push(`chapters: turn ${index} is not an interviewer turn`); continue; }
-    if (seen.has(index)) { problems.push(`chapters: turn ${index} is listed twice`); continue; }
     const title = typeof entry.title === 'string' ? entry.title.trim() : '';
     if (!title) { problems.push(`chapters: turn ${index} needs a title`); continue; }
+    // A reviewer may split one interviewer turn into several chapters; the first valid one stands, the rest are cut, not rejected (a rejection costs a whole second review call).
+    if (seen.has(index)) { trimmed.push({ path: `chapters[${position}]`, dropped: 'repeated turn', turn: index }); continue; }
     seen.add(index);
     chapters.push({ questionTurnIndex: index, title });
   }

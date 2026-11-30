@@ -129,8 +129,12 @@ contextBridge.exposeInMainWorld('interviewAppAPI', Object.freeze({
   chooseCareerFiles: () => ipcRenderer.invoke('interview-app:choose-career-files'),
   chooseAppliedJobsFolder: () => ipcRenderer.invoke('interview-app:choose-applied-jobs-folder'),
   resolveInterviewTypedJob: (args) => {
-    const { nodeId, text, runId } = args || {};
-    return ipcRenderer.invoke('resolve-interview-typed-job', { nodeId, text, ...(typeof runId === 'string' ? { runId } : {}) });
+    const { nodeId, text, runId, generate } = args || {};
+    return ipcRenderer.invoke('resolve-interview-typed-job', { nodeId, text, ...(typeof runId === 'string' ? { runId } : {}), ...(generate === true ? { generate: true } : {}) });
+  },
+  summarizeInterviewListing: (args) => {
+    const { nodeId, artifactId } = args || {};
+    return ipcRenderer.invoke('summarize-interview-listing', { nodeId, artifactId });
   },
   cancelInterviewBrief: (args) => {
     const { nodeId, runId } = args || {};

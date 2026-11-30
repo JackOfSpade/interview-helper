@@ -151,6 +151,46 @@ export default [
     },
   },
   {
+    name: 'interview preparation: the typed job handler passes the make-up-a-listing choice to the resolver',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-typed-generate-'));
+      try {
+        const seen = [];
+        const handlers = new Map();
+        registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => handlers.set(channel, handler), aiTransport: { ...syntheticAiTransport, withActivity: () => syntheticAiTransport },
+          typedJob: { resolveTypedJob: async ({ generate }) => { seen.push(generate); throw Object.assign(new Error('x'), { code: 'typed-job-unclear', userMessage: 'stop' }); } }, readTypedPage: async () => ({ ok: false }), logWarning: () => {} });
+        for (const args of [{ nodeId: 'node-1', text: 'Acme' }, { nodeId: 'node-1', text: 'Acme', generate: true }, { nodeId: 'node-1', text: 'Acme', generate: false }]) {
+          await handlers.get('resolve-interview-typed-job')({}, args).catch(() => {});
+        }
+        strict.deepEqual(seen, [false, true, false]);
+      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+    },
+  },
+  {
+    name: 'interview preparation: the listing summary is written once per listing, then read from disk',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-listing-summary-'));
+      try {
+        const { bundle } = await publishTypedJobBundle({ result: { kind: 'generated', job: { title: 'Platform Engineer', company: 'Acme', location: 'Toronto' }, organization: 'Acme', listingText: 'Platform Engineer at Acme. Build the deploy platform in Go.', jobUrl: 'https://careers.example.test/', notes: [] }, userDataPath: root });
+        const asked = [];
+        let fail = false;
+        const handlers = new Map();
+        registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => handlers.set(channel, handler), aiTransport: syntheticAiTransport, logWarning: () => {},
+          summarizeJobListing: async ({ job, listingText }) => { asked.push([job.title, listingText]); if (fail) throw new Error('secret /Users/x'); return { summary: 'Build the deploy platform at Acme.', keyPoints: ['Go'] }; } });
+        const summarize = artifactId => handlers.get('summarize-interview-listing')({}, { nodeId: 'node-1', artifactId });
+        strict.deepEqual(await summarize(bundle.artifactId), { summary: { summary: 'Build the deploy platform at Acme.', keyPoints: ['Go'] } });
+        strict.deepEqual(asked, [['Platform Engineer', 'Platform Engineer at Acme. Build the deploy platform in Go.']], 'the AI gets the job and its listing');
+        fail = true;
+        strict.deepEqual(await summarize(bundle.artifactId), { summary: { summary: 'Build the deploy platform at Acme.', keyPoints: ['Go'] } }, 'the saved summary is read back without another call');
+        strict.equal(asked.length, 1);
+        strict.deepEqual(await summarize('f'.repeat(64)), { summary: null }, 'an unknown application has no summary');
+        await fs.promises.rm(path.join(root, 'interview-listing-summaries'), { recursive: true });
+        await strict.rejects(summarize(bundle.artifactId), error => /could not be written/u.test(error.message) && !/secret|Users/u.test(error.message), 'a failure is reported without internals');
+        strict.throws(() => validateInterviewPreparationLoadArgs({ nodeId: 'node-1', artifactId: 'x' }), TypeError);
+      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+    },
+  },
+  {
     name: 'interview preparation: Cancel ends one typed job run, reports it as cancelled and leaves its live stages behind',
     run: async () => {
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-typed-cancel-'));
@@ -179,6 +219,9 @@ export default [
         strict.equal(standaloneClaudeActivity.view('interview-typed:run-1'), null, 'the activity entry is removed');
         strict.deepEqual(await cancel({ nodeId: 'node-1', runId: 'run-1' }), { cancelled: false }, 'a finished run is no longer there');
         validateTypedJobArgs({ nodeId: 'node-1', text: 'a', runId: 'typed-0b1c-2d' });
+        validateTypedJobArgs({ nodeId: 'node-1', text: 'a', runId: 'typed-0b1c-2d', generate: true });
+        validateTypedJobArgs({ nodeId: 'node-1', text: 'a', generate: false });
+        strict.throws(() => validateTypedJobArgs({ nodeId: 'node-1', text: 'a', generate: 'yes' }), TypeError);
         for (const bad of [{ nodeId: 'node-1', text: 'a', runId: '' }, { nodeId: 'node-1', text: 'a', runId: '../x' }, { nodeId: 'node-1', text: 'a', runId: 'x'.repeat(65) }, { nodeId: 'node-1', text: 'a', runId: 5 }]) {
           strict.throws(() => validateTypedJobArgs(bad), TypeError);
         }

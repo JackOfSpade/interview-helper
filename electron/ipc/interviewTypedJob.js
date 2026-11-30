@@ -148,8 +148,11 @@ ${wrapUntrustedText('typed-job-page', pageText)}`;
 }
 
 const RESULT_LINE = 'RESULT:';
+const POSTING_STEP = `4. Check whether a currently open posting for this role, or a close match of it, exists on the organisation's own careers page or the applicant system it links to. If one exists, give its URL. The posting may be written in any language, such as the language of the country it hires in: search in that language too, and a posting for the same role in another language counts. A posting that is closed, expired or by a different organisation does not count. When the target has "specifics", a posting whose work does not really involve them does not count either: leave the URL empty rather than give the nearest thing.`;
+// The person asked for a made-up listing: no posting is looked for, and none is used even if one is given.
+const SKIP_POSTING_STEP = '4. Do not look for an open posting for this role: a stand-in listing will be written instead. Leave openPostingUrl empty.';
 
-export function researchPrompt({ company, role, location, description = '', specifics = '' }) {
+export function researchPrompt({ company, role, location, description = '', specifics = '', lookForPosting = true }) {
   const target = JSON.stringify({ company, role, location: location || '', ...(specifics ? { specifics } : {}) });
   // A vague description was turned into a first guess: web research confirms the pick or replaces it with a better real fit.
   const pick = description
@@ -167,7 +170,7 @@ Do all of the following, with source URLs:
 1. Identify which organisation this is and state it plainly (its legal or trading name and its official website). Use the role and the location to tell same-name companies apart. If a same-name company cannot be ruled out, say so and set identityUncertain to true in the final line.
 2. Give its background: what it does, its products or customers, its size and recent strategy where sources say so.
 3. Give its official site URL and its careers page URL (https only).
-4. Check whether a currently open posting for this role, or a close match of it, exists on the organisation's own careers page or the applicant system it links to. If one exists, give its URL. The posting may be written in any language, such as the language of the country it hires in: search in that language too, and a posting for the same role in another language counts. A posting that is closed, expired or by a different organisation does not count. When the target has "specifics", a posting whose work does not really involve them does not count either: leave the URL empty rather than give the nearest thing.
+${lookForPosting ? POSTING_STEP : SKIP_POSTING_STEP}
 5. Describe how this company really writes its job postings: structure and sections, tone, the typical requirements for this kind of role at this company, the locations it hires in, and pay when it publishes pay.
 Do not make anything up. Say plainly when a fact could not be found. Write the whole report in English, whatever language the sources are in.
 End with one final line, exactly in this form, with a single JSON object on it:
@@ -273,7 +276,9 @@ function postingLanguage(value) {
 }
 const translationNote = language => `The posting is written in ${language}. Its text is stored as an English translation, so the questions and the interviewers work in English.`;
 
-export async function resolveTypedJob({ text, callText, readPage, signal, onStatus, logger } = {}) {
+// `generate`: the person asked for a made-up listing. A company and role then skips the search for a real
+// posting and always gets a stand-in; a typed link is a posting the person chose, so it is read as usual.
+export async function resolveTypedJob({ text, callText, readPage, signal, onStatus, logger, generate = false } = {}) {
   if (typeof callText !== 'function' || typeof readPage !== 'function') throw new TypeError('resolveTypedJob needs callText and readPage');
   const typed = typeof text === 'string' ? text.replace(/\r\n?/g, '\n').trim() : '';
   if (!typed) throw typedJobError('typed-job-unclear');
@@ -314,10 +319,11 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
   const inferred = intake.inferred === true || !company || !role;
   const specifics = cleanField(intake.specifics, 300);
 
-  notify(onStatus, inferred ? 'Searching for the real company and role that best fit your description' : `Researching ${company} and looking for an open ${role} posting`);
+  const lookForPosting = generate !== true;
+  notify(onStatus, inferred ? 'Searching for the real company and role that best fit your description' : lookForPosting ? `Researching ${company} and looking for an open ${role} posting` : `Researching ${company} for a made-up ${role} listing`);
   let researchText;
   try {
-    researchText = await runCall(callText, { prompt: researchPrompt({ company, role, location, description: inferred ? typed : '', specifics }), claudeStage: TYPED_JOB_STAGES.research, task: TYPED_JOB_STAGES.research }, signal);
+    researchText = await runCall(callText, { prompt: researchPrompt({ company, role, location, description: inferred ? typed : '', specifics, lookForPosting }), claudeStage: TYPED_JOB_STAGES.research, task: TYPED_JOB_STAGES.research }, signal);
   } catch (error) {
     if (isAbort(error, signal)) throw error;
     if (error?.code === 'PARALLEL_SEARCH_EXHAUSTED') throw typedJobError('typed-job-search-unavailable', undefined, error);
@@ -342,7 +348,7 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
   const withInferred = notes => (inferredNote ? [inferredNote, ...notes] : notes);
 
   const notes = [];
-  const openUrl = httpsUrlString(result.openPostingUrl);
+  const openUrl = lookForPosting ? httpsUrlString(result.openPostingUrl) : '';
   if (openUrl) {
     notify(onStatus, 'Reading the posting found for this role');
     const page = await readPosting({ readPage, url: openUrl, signal });
@@ -363,7 +369,7 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
     notes.push('A posting that looked like a match was checked and did not hold up, so it is not used.');
   }
 
-  notify(onStatus, openUrl ? 'That posting did not hold up. Writing a realistic listing' : 'No open posting found. Writing a realistic listing');
+  notify(onStatus, !lookForPosting ? 'Writing a made-up listing, as you asked' : openUrl ? 'That posting did not hold up. Writing a realistic listing' : 'No open posting found. Writing a realistic listing');
   let generated;
   try {
     generated = await structured(callText, {
@@ -378,7 +384,9 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
   }
   const listingText = cleanBlock(generated?.listingText, TYPED_JOB_LISTING_MAX_CHARS);
   if (listingText.length < TYPED_JOB_MIN_LISTING_CHARS) throw typedJobError('typed-job-generation-failed');
-  notes.unshift(`No open posting for this role was found at ${organization}, so this listing is generated from what is realistic for the company. It is a stand-in, not the employer's text.`);
+  notes.unshift(lookForPosting
+    ? `No open posting that matches this role was found at ${organization}, so this listing is generated from what is realistic for the company. It is a stand-in, not the employer's text.`
+    : `You asked for a made-up listing, so no real posting was looked for. This listing is generated from what is realistic for ${organization}; it is a stand-in, not the employer's text.`);
   log('typed job: listing generated');
   return {
     kind: 'generated',

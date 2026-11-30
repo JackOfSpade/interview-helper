@@ -30,6 +30,7 @@ import { applicationFolderJobUrl, createApplicationFolderRegistry, listApplicati
 import { standaloneClaudeActivity } from './claudeTaskActivity.js';
 import { createInterviewClaudeTransport } from './interviewClaudeTransport.js';
 import { INTERVIEW_DISCLOSURE_RESEARCH_INSTRUCTION, mapInterviewDisclosures } from './interviewQaDisclosures.js';
+import { readSavedListingSummary, saveListingSummary, summarizeListing } from './interviewListingSummary.js';
 import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
@@ -804,9 +805,12 @@ const MAX_TYPED_JOB_CHARS = 2000;
 const TYPED_JOB_RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const typedJobRunIdValid = value => typeof value === 'string' && TYPED_JOB_RUN_ID.test(value);
 export function validateTypedJobArgs(args) {
-  strictKeys(args, plainObject(args) && Object.hasOwn(args, 'runId') ? ['nodeId', 'text', 'runId'] : ['nodeId', 'text'], 'Interview preparation requires a valid request.');
+  // runId and generate (always write a stand-in listing) are optional.
+  const keys = plainObject(args) ? ['nodeId', 'text', ...['runId', 'generate'].filter(key => Object.hasOwn(args, key))] : ['nodeId', 'text'];
+  strictKeys(args, keys, 'Interview preparation requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || typeof args.text !== 'string' || !args.text.trim() || args.text.length > MAX_TYPED_JOB_CHARS
-    || (Object.hasOwn(args, 'runId') && !typedJobRunIdValid(args.runId))) throw new TypeError('Interview preparation requires a valid request.');
+    || (Object.hasOwn(args, 'runId') && !typedJobRunIdValid(args.runId))
+    || (Object.hasOwn(args, 'generate') && typeof args.generate !== 'boolean')) throw new TypeError('Interview preparation requires a valid request.');
 }
 export function validateInterviewPrepareCancelArgs(args) {
   strictKeys(args, ['nodeId', 'runId'], 'Interview preparation requires a valid request.');
@@ -1521,6 +1525,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   writeTopics = generateInterviewTopics,
   questionCounts = null,
   publishTypedBundle = publishTypedJobBundle,
+  summarizeJobListing = summarizeListing,
   logWarning = message => console.warn(message) } = {}) {
   if (!appInstance || typeof appInstance.getPath !== 'function' || typeof registerHandler !== 'function') throw new TypeError('Interview preparation IPC registration is unavailable.');
   // Searchable Applied Jobs list: tokens only; a selection resolves inside main
@@ -1574,7 +1579,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
         return claudeStage === 'typed-job-research' || (claudeStage === 'typed-job-listing' && !schema) ? raw.callRaw(prompt, options) : raw.callText(prompt, options);
       };
       const readPage = readTypedPage || await defaultTypedReadPage(typed);
-      const result = await typed.resolveTypedJob({ text: args.text, callText, readPage, signal, onStatus, logger: { warn: logWarning } });
+      const result = await typed.resolveTypedJob({ text: args.text, callText, readPage, signal, onStatus, logger: { warn: logWarning }, generate: args.generate === true });
       throwIfAborted(signal);
       onStatus('Saving the job');
       const { bundle, jobUrl } = await publishTypedBundle({ result, userDataPath, signal });
@@ -1605,6 +1610,31 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     run?.abort();
     return { cancelled: Boolean(run) };
   }, { validateArgs: validateTypedJobCancelArgs });
+  // A short summary of the selected job's listing, written once per listing and then read from disk.
+  // Two windows asking for the same listing at once share one AI call.
+  const listingSummaryRuns = new Map();
+  registerHandler('summarize-interview-listing', async (_event, args, signal) => {
+    validateInterviewPreparationLoadArgs(args); throwIfAborted(signal);
+    const userDataPath = appInstance.getPath('userData');
+    const bundle = await loadPrivateInterviewPreparationBundle({ artifactId: args.artifactId, userDataPath });
+    const listingText = typeof bundle?.listingText === 'string' ? bundle.listingText : '';
+    if (!listingText.trim()) return { summary: null };
+    const saved = await readSavedListingSummary({ userDataPath, artifactId: args.artifactId, listingText });
+    if (saved) return { summary: saved };
+    let run = listingSummaryRuns.get(args.artifactId);
+    if (!run) {
+      run = (async () => {
+        const summary = await summarizeJobListing({ job: bundle.job, listingText, callText: (prompt, options) => aiTransport.callText(prompt, options), signal });
+        try { await saveListingSummary({ userDataPath, artifactId: args.artifactId, listingText, summary }); } catch (error) { logWarning(`[Interview] listing summary not saved: ${String(error?.message || error).slice(0, 200)}`); }
+        return summary;
+      })().finally(() => listingSummaryRuns.delete(args.artifactId));
+      listingSummaryRuns.set(args.artifactId, run);
+    }
+    try { return { summary: await run }; } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error('The listing summary could not be written. Try again.');
+    }
+  }, { validateArgs: validateInterviewPreparationLoadArgs });
   registerHandler('load-interview-preparation-bundle', async (_event, args) => {
     validateInterviewPreparationLoadArgs(args); const bundle = await loadBundle({ artifactId: args.artifactId, userDataPath: appInstance.getPath('userData') });
     return { bundle };

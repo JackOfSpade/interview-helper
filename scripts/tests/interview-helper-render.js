@@ -189,8 +189,8 @@ function within(root, label) {
 function typedReply(kind, extra = {}) {
   return { bundle: { artifactId: BUNDLE_ID, displayName: kind === 'generated' ? 'Acme · Engineer (generated listing)' : 'Acme · Engineer', applicationArtifactDigest: BUNDLE_DIGEST, integritySummary: 'Typed source.', listingSource: kind === 'link' ? 'given' : kind, verification: { status: kind === 'generated' ? 'typed-generated' : 'typed-posting' } }, jobUrl: JOB_URL, kind, notes: kind === 'generated' ? ['No open posting for this role was found, so this listing is generated.'] : [], ...extra };
 }
-async function mountTyped(bundle, window, resolve, { initialData = {}, updates = [], extra = {} } = {}) {
-  window.interviewAppAPI = { resolveInterviewTypedJob: resolve };
+async function mountTyped(bundle, window, resolve, { initialData = {}, updates = [], extra = {}, appApi = {} } = {}) {
+  window.interviewAppAPI = { resolveInterviewTypedJob: resolve, ...appApi };
   window.electronAPI = {
     loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
     loadInterviewApplicationBundle: async () => publicBundle(),
@@ -340,6 +340,53 @@ const TYPED_JOB_TESTS = [
           assert(!window.document.querySelector('[data-testid="typed-job-generated"]'), 'the generated warning must go');
           assert(typedBox(window).value === 'Engineer at Acme', 'the typed text itself stays in the box');
         } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+    },
+  },
+  {
+    name: 'interview helper render: the make-up-a-listing box is saved and sent with the typed job',
+    async run() {
+      await withDomBundledProbe(async (bundle, window) => {
+        const updates = []; const seen = [];
+        const root = await mountTyped(bundle, window, async args => { seen.push(args); return typedReply('generated'); }, { updates, initialData: { interviewHelperTypedJobGenerate: true } });
+        try {
+          await settle(bundle);
+          const box = window.document.querySelector('input[aria-label="Make up a listing instead of using a real posting"]');
+          assert(box && box.checked, 'the saved choice is shown');
+          await submitTyped(bundle, window, 'Python engineer at Acme');
+          assert(seen.length === 1 && seen[0].generate === true, 'the choice goes with the request');
+          await bundle.module.act(async () => { box.click(); await flush(); });
+          assert(updates.some(patch => patch.interviewHelperTypedJobGenerate === false), 'unticking it is saved');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+      await withDomBundledProbe(async (bundle, window) => {
+        const seen = [];
+        const root = await mountTyped(bundle, window, async args => { seen.push(args); return typedReply('found'); });
+        try {
+          await settle(bundle);
+          await submitTyped(bundle, window, 'Python engineer at Acme');
+          assert(seen.length === 1 && !('generate' in seen[0]), 'unticked, nothing extra is sent');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+    },
+  },
+  {
+    name: 'interview helper render: the selected job shows a short listing summary, with Try again after a failure',
+    async run() {
+      await withDomBundledProbe(async (bundle, window) => {
+        let fail = true; const asked = [];
+        const summarizeInterviewListing = async args => { asked.push(args); if (fail) throw new Error('down'); return { summary: { summary: 'Build widget schedulers for Acme.', keyPoints: ['Five years of widgets', 'Springfield'] } }; };
+        const again = await mountTyped(bundle, window, async () => typedReply('link'), { appApi: { summarizeInterviewListing }, initialData: { interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme · Engineer', digest: BUNDLE_DIGEST } } });
+        try {
+          await settle(bundle, 6);
+          const panel = () => window.document.querySelector('[data-testid="listing-summary"]');
+          assert(asked.length >= 1 && asked.at(-1).artifactId === BUNDLE_ID, 'the summary is asked for the selected application');
+          assert(panel() && panel().textContent.includes('could not be written'), 'a failure offers Try again');
+          fail = false;
+          await bundle.module.act(async () => { within(panel(), 'Try again').click(); await flush(); });
+          await settle(bundle, 4);
+          assert(panel().textContent.includes('Build widget schedulers for Acme.') && panel().textContent.includes('Five years of widgets'), 'the summary and its points are shown');
+        } finally { await bundle.module.act(async () => again.unmount()); }
       });
     },
   },

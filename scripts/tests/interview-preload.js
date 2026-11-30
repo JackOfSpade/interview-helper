@@ -79,7 +79,7 @@ const tests = [
     name: 'interview preload: the standalone app bridge reaches only its own saved-state and chooser channels',
     run: async () => {
       const { api, appApi, invocations } = loadPreloadBridge();
-      assert.deepEqual(Object.keys(appApi).sort(), ['cancelInterviewBrief', 'cancelInterviewTypedJob', 'chooseAppliedJobsFolder', 'chooseCareerFiles', 'convertCareerFiles', 'copyBugReport', 'getPracticeVoice', 'getTextSize', 'loadState', 'loadStateFromFile', 'onFileCommand', 'onInterviewQaChanged', 'onOpenSettings', 'onSaveStateNow', 'onTextSizeChanged', 'resolveInterviewTypedJob', 'revealConvertedCareerFile', 'saveBugReport', 'saveState', 'saveStateToFile', 'setPracticeVoice', 'setTextSize', 'stateSavedNow']);
+      assert.deepEqual(Object.keys(appApi).sort(), ['cancelInterviewBrief', 'cancelInterviewTypedJob', 'chooseAppliedJobsFolder', 'chooseCareerFiles', 'convertCareerFiles', 'copyBugReport', 'getPracticeVoice', 'getTextSize', 'loadState', 'loadStateFromFile', 'onFileCommand', 'onInterviewQaChanged', 'onOpenSettings', 'onSaveStateNow', 'onTextSizeChanged', 'resolveInterviewTypedJob', 'revealConvertedCareerFile', 'saveBugReport', 'saveState', 'saveStateToFile', 'setPracticeVoice', 'setTextSize', 'stateSavedNow', 'summarizeInterviewListing']);
       await appApi.loadState(); await appApi.saveState({ sessions: [] }); await appApi.chooseCareerFiles(); await appApi.chooseAppliedJobsFolder();
       await appApi.resolveInterviewTypedJob({ nodeId: 'interview-node', text: 'Engineer at Acme', extra: 'dropped' });
       await appApi.convertCareerFiles({ nodeId: 'interview-node', filePaths: ['/a/resume.pdf'], extra: 'dropped' });
@@ -94,6 +94,14 @@ const tests = [
         ['resolve-interview-typed-job', { nodeId: 'interview-node', text: 'Engineer at Acme', runId: 'run-1' }],
         ['cancel-interview-typed-job', { nodeId: 'interview-node', runId: 'run-1' }],
       ], 'a run id is forwarded when given, and Cancel names that run only');
+      await appApi.resolveInterviewTypedJob({ nodeId: 'interview-node', text: 'Engineer at Acme', generate: true });
+      await appApi.resolveInterviewTypedJob({ nodeId: 'interview-node', text: 'Engineer at Acme', generate: 'yes' });
+      await appApi.summarizeInterviewListing({ nodeId: 'interview-node', artifactId: 'a'.repeat(64), extra: 'dropped' });
+      assert.deepEqual(invocations.slice(-3).map(({ channel, args }) => [channel, { ...args[0] }]), [
+        ['resolve-interview-typed-job', { nodeId: 'interview-node', text: 'Engineer at Acme', generate: true }],
+        ['resolve-interview-typed-job', { nodeId: 'interview-node', text: 'Engineer at Acme' }],
+        ['summarize-interview-listing', { nodeId: 'interview-node', artifactId: 'a'.repeat(64) }],
+      ], 'only a true make-up-a-listing choice is forwarded, and the summary names one application');
       await appApi.cancelInterviewBrief({ nodeId: 'interview-node', runId: 'interview-helper:prepare:abc', extra: 'dropped' });
       assert.deepEqual([invocations.at(-1).channel, { ...invocations.at(-1).args[0] }], ['cancel-interview-brief', { nodeId: 'interview-node', runId: 'interview-helper:prepare:abc' }], 'cancelling a Prepare names that run only');
       await appApi.copyBugReport({ description: 'It froze', renderer: { events: [] }, path: '/etc/passwd' });

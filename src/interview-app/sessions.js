@@ -18,6 +18,7 @@ export function emptyInterviewData() {
     interviewHelperTypedJob: null,
     interviewHelperTypedJobKind: null,
     interviewHelperTypedJobNotes: null,
+    interviewHelperTypedJobGenerate: false,
     interviewHelperPreparation: null,
     interviewHelperPreparationRecordId: null,
     interviewHelperPreparationInputBinding: null,

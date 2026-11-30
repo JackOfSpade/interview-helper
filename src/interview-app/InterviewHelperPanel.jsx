@@ -177,6 +177,24 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
   const manualAiOperationRef = useRef(null);
   const persist = useCallback(patch => !data.locked && onPatch(patch), [data.locked, onPatch]);
   const persistedBundle = useMemo(() => projectBundle(data.interviewHelperApplicationBundle), [data.interviewHelperApplicationBundle]);
+  // A short summary of the selected job's listing, so the job can be recalled at a glance before a call.
+  // Main writes it once per listing and keeps it; this only asks for it and shows it.
+  const [listingSummary, setListingSummary] = useState({ artifactId: null, status: 'idle', summary: null });
+  const [listingSummaryAttempt, setListingSummaryAttempt] = useState(0);
+  const summaryArtifactId = bundleLoadStatus === 'ready' ? persistedBundle?.artifactId || null : null;
+  useEffect(() => {
+    if (!summaryArtifactId || typeof window.interviewAppAPI?.summarizeInterviewListing !== 'function') { setListingSummary({ artifactId: null, status: 'idle', summary: null }); return undefined; }
+    let current = true;
+    setListingSummary({ artifactId: summaryArtifactId, status: 'loading', summary: null });
+    Promise.resolve(window.interviewAppAPI.summarizeInterviewListing({ nodeId: id, artifactId: summaryArtifactId })).then(reply => {
+      if (!current) return;
+      if (reply?.success === false) throw new Error(reply.error || 'failed');
+      const text = boundedText(reply?.summary?.summary, 600);
+      const points = (Array.isArray(reply?.summary?.keyPoints) ? reply.summary.keyPoints : []).map(point => boundedText(point, 160)).filter(Boolean).slice(0, 5);
+      setListingSummary({ artifactId: summaryArtifactId, status: text ? 'ready' : 'none', summary: text ? { text, points } : null });
+    }).catch(() => { if (current) setListingSummary({ artifactId: summaryArtifactId, status: 'error', summary: null }); });
+    return () => { current = false; };
+  }, [id, summaryArtifactId, listingSummaryAttempt]);
   const displayedCareerFilenames = useMemo(() => (Array.isArray(data.interviewHelperCareerFilenames) ? data.interviewHelperCareerFilenames : [])
     .map(filename => safeFilename(filename)).filter(Boolean), [data.interviewHelperCareerFilenames]);
   const importReceipt = data.interviewHelperCareerCompilation;
@@ -424,6 +442,8 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
       return false;
     }
   }, [adoptBundleReply, data.locked, id, typedBusy]);
+  // Always write a made-up stand-in listing for a company and role, never a real posting (a link is still read).
+  const generateListing = data.interviewHelperTypedJobGenerate === true;
   const useTypedJob = useCallback(async () => {
     const text = typedText.trim();
     if (data.locked || typedBusy || !text || text.length > TYPED_JOB_MAX || typeof window.interviewAppAPI?.resolveInterviewTypedJob !== 'function') return false;
@@ -432,7 +452,7 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
     typedRunRef.current = runId; setTypedRunId(runId);
     setTypedBusy(true); setTypedError(null); setBundlePickerError(null);
     try {
-      const reply = await window.interviewAppAPI.resolveInterviewTypedJob({ nodeId: id, text, runId });
+      const reply = await window.interviewAppAPI.resolveInterviewTypedJob({ nodeId: id, text, runId, ...(generateListing ? { generate: true } : {}) });
       if (token !== bundleOperationRef.current) return false;
       // Cancelled by the person: back to the box as it was, with no error.
       if (reply?.cancelled && reply?.success !== false) return false;
@@ -447,7 +467,7 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
       if (typedRunRef.current === runId) { typedRunRef.current = null; setTypedRunId(null); }
       if (token === bundleOperationRef.current) setTypedBusy(false);
     }
-  }, [adoptBundleReply, data.locked, id, typedBusy, typedText]);
+  }, [adoptBundleReply, data.locked, generateListing, id, typedBusy, typedText]);
   // End the run in flight. The box unlocks at once; a reply that still arrives is stale and ignored.
   const cancelTypedJob = useCallback(() => {
     const runId = typedRunRef.current;
@@ -666,17 +686,24 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
         <label className="block space-y-1"><span className="text-[10px] font-semibold uppercase text-white/45">Or type a job link, or a company and role</span>
           <textarea className="nodrag w-full rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/30 disabled:opacity-50" rows={3} maxLength={TYPED_JOB_MAX} value={typedText} disabled={data.locked || typedBusy} placeholder="https://… or: Product Manager at Acme, Toronto" aria-label="Job link, or company and role"
             onChange={event => { const next = event.target.value.slice(0, TYPED_JOB_MAX); setTypedText(next); setTypedError(null); persist({ interviewHelperTypedJob: next }); }} /></label>
+        <label className="flex items-start gap-1.5 text-[11px] text-white/70"><input type="checkbox" className="mt-0.5" checked={generateListing} disabled={data.locked || typedBusy} aria-label="Make up a listing instead of using a real posting" onChange={event => persist({ interviewHelperTypedJobGenerate: event.target.checked })} /><span>Make up a listing, don't use a real posting<span className="block text-white/45">For a company and role only; a link is always read as given.</span></span></label>
         <button type="button" className="rounded-md bg-violet-500/20 px-2 py-1 text-xs text-violet-100 disabled:opacity-50" onClick={useTypedJob} disabled={data.locked || typedBusy || !typedText.trim() || !window.interviewAppAPI?.resolveInterviewTypedJob}>{typedBusy ? 'Finding the job…' : 'Use this job'}</button>
         {typedBusy && typedRunId && <button type="button" className="ml-2 rounded-md border border-white/15 px-2 py-1 text-xs text-white/70 hover:bg-white/10" onClick={cancelTypedJob}>Cancel</button>}
         {typedBusy && <p role="status" className="text-[11px] text-white/60">{typedStage}… This can take a minute.</p>}
         {typedError && <div role="alert" data-testid="typed-job-error" className="rounded-md border border-amber-400/40 bg-amber-500/10 p-2 text-[11px] text-amber-100"><p className="font-semibold">This job was not used.</p><p>{typedError}</p>{persistedBundle?.label && <p className="mt-1 text-amber-100/70">Still selected: {persistedBundle.label}</p>}</div>}
-        {typedKind === 'generated' && <p role="status" data-testid="typed-job-generated" className="rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-[11px] text-amber-100">Generated listing: no open posting was found, so this job description was written by AI as a realistic stand-in. It is not the employer's text.</p>}
+        {typedKind === 'generated' && <p role="status" data-testid="typed-job-generated" className="rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-[11px] text-amber-100">Generated listing: this job description was written by AI as a realistic stand-in. It is not the employer's text.</p>}
         {shownTypedNotes.map((note, index) => <p key={index} role="status" className="text-[11px] text-white/60">{note}</p>)}
         {data.interviewHelperApplicationBundle && <p className="text-[11px] text-white/60">{persistedBundle?.label || 'Selected application bundle'}{persistedBundle?.integritySummary ? ` · ${persistedBundle.integritySummary}` : ''}{bundleLoadStatus === 'loading' ? ' · checking…' : ''}</p>}
         {bundlePickerError && <p role="alert" className="text-[11px] text-red-200">{bundlePickerError}</p>}{bundleLoadStatus === 'error' && <p role="alert" className="text-[11px] text-red-200">The selected application bundle is unavailable, changed, or cannot be checked in this app version. Replace it to prepare.</p>}
         {persistedBundle && !canonicalInterviewJobUrl(data.interviewHelperJobUrl) && <p role="status" className="text-[11px] text-amber-100">This application has no job posting link, so preparation cannot research it. Regenerate the application, then choose it again.</p>}
         {/* Which listing Prepare will use, for whatever is selected now. */}
         <p role="status" aria-label="Job listing source" data-listing-source={listingSourceShown || 'none'} className={`rounded-md border px-2 py-1 text-[11px] ${listingSourceShown === 'generated' ? 'border-amber-400/25 bg-amber-500/10 text-amber-100' : listingSourceShown ? 'border-emerald-400/20 bg-emerald-500/5 text-emerald-200' : 'border-white/10 text-white/50'}`}>{LISTING_SOURCE_TEXT[listingSourceShown || 'none']}</p>
+        {listingSummary.artifactId && listingSummary.artifactId === summaryArtifactId && listingSummary.status !== 'none' && <div role="status" aria-label="Job listing summary" data-testid="listing-summary" className="rounded-md border border-white/10 bg-white/5 p-2 text-[11px] text-white/75">
+          <p className="text-[10px] font-semibold uppercase text-white/45">The job at a glance</p>
+          {listingSummary.status === 'loading' && <p className="text-white/55">Summarising the listing…</p>}
+          {listingSummary.status === 'error' && <p className="text-amber-100">The listing summary could not be written. <button type="button" className="underline" onClick={() => setListingSummaryAttempt(value => value + 1)}>Try again</button></p>}
+          {listingSummary.status === 'ready' && <><p>{listingSummary.summary.text}</p>{listingSummary.summary.points.length > 0 && <ul className="mt-1 list-disc space-y-0.5 pl-4">{listingSummary.summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul>}</>}
+        </div>}
       </section>
       <section className="break-inside-avoid space-y-2 border-t border-white/10 pt-3" aria-label="3. Interview preparation"><p className="text-[11px] font-medium text-violet-200">3. Interview preparation</p><p className="text-[11px] text-white/60">Prepare researches the job, then writes answer cards from your career data. Read and edit the cards in the Q&A panel before the interview.</p>{candidatePrepBrief && !prepBrief && preparationVerificationStatus === 'loading' && <p role="status" className="text-[11px] text-white/55">Checking saved brief…</p>}{candidatePrepBrief && !prepBrief && preparationVerificationStatus === 'error' && <p role="alert" className="text-[11px] text-amber-100">Saved brief could not be verified; prepare again.</p>}<button type="button" className="w-full rounded-md bg-violet-500/20 px-2 py-1.5 text-xs text-violet-100 disabled:opacity-50" onClick={prepare} disabled={!canPrepare || locallyPreparing}>{locallyPreparing ? 'Preparing…' : preparationStatus === 'preparing' || (preparationStatus === 'failed' && data.interviewHelperPreparationRunId) ? 'Resume preparation' : prepBrief ? 'Prepare again' : 'Prepare interview brief'}</button><p className="text-[11px] text-white/60">Writes Q&A only for a tab with no cards. A tab that has cards is never changed; delete every card in it to have it written again.</p>{preparationStatus === 'failed' && <p role="alert" className="text-[11px] text-red-200">{preparationError}</p>}{prepareNotice && preparationStatus !== 'failed' && <p role="status" className="text-[11px] text-amber-100">{prepareNotice}</p>}</section>
       {prepBrief && <section className="break-inside-avoid space-y-2 rounded-lg border border-emerald-400/20 bg-emerald-500/5 p-2" aria-label="Interview preparation ready"><p className="text-xs font-medium text-emerald-100"><BriefcaseBusiness size={13} className="mr-1 inline" />{answerCardCount ? `${answerCardCount} prepared answers ready` : 'Research ready'}{prepBrief.role?.title ? ` · ${prepBrief.role.title}${prepBrief.role.company ? ` at ${prepBrief.role.company}` : ''}` : ''}</p>{!answerCardCount && <p className="text-[11px] text-white/70">Research is prepared. Your answers are in the Q&amp;A tabs; to have Prepare write a tab again, delete every card in it first.</p>}<p className="text-[11px] text-amber-100">Confirm this career source matches the application you submitted. This bundle is a captured copy; replace it after editing the documents.</p>{[['Researched themes', prepBrief.roleThemes], ['Likely questions', prepBrief.likelyQuestions], ['Submitted wording — reference, not career evidence', prepBrief.applicationPositioning], ['Source warnings', prepBrief.warnings]].map(([label, items]) => <div key={label}><p className="text-[10px] font-semibold uppercase text-white/45">{label}</p><p className="text-[11px] text-white/70">{items.slice(0, 3).map(briefItemText).filter(Boolean).join(' · ') || 'None'}</p></div>)}</section>}

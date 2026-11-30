@@ -245,6 +245,11 @@ export default [
     assert.match(checkReview({ ...review, moments: [{ turnIndex: 2, label: 'x', kind: 'rant' }] }, transcript).error, /kind must be one of/u);
     assert.match(checkReview(null, transcript).error, /not a JSON object/u);
     assert.deepEqual(checkReview(review, transcript).review.chapters, [{ questionTurnIndex: 4, title: 'Motivation' }, { questionTurnIndex: 2, title: 'Background' }]);
+    const repeated = checkReview({ ...review, chapters: [{ questionTurnIndex: 4, title: 'Your questions' }, { questionTurnIndex: 2, title: 'Background' }, { questionTurnIndex: 4, title: 'On-site or hybrid?' }, { questionTurnIndex: 4, title: 'Vacation?' }] }, transcript);
+    assert.equal(repeated.error, undefined, 'a repeated interviewer turn is not a rejection');
+    assert.deepEqual(repeated.review.chapters, [{ questionTurnIndex: 4, title: 'Your questions' }, { questionTurnIndex: 2, title: 'Background' }], 'the first title for the turn is kept, in order');
+    assert.deepEqual(repeated.trimmed, [{ path: 'chapters[2]', dropped: 'repeated turn', turn: 4 }, { path: 'chapters[3]', dropped: 'repeated turn', turn: 4 }]);
+    assert.match(checkReview({ ...review, chapters: [{ questionTurnIndex: 4, title: 'Your questions' }, { questionTurnIndex: 1, title: 'Candidate turn' }, { questionTurnIndex: 4, title: 'Again' }] }, transcript).error, /not an interviewer turn/u, 'a candidate-turn chapter is still an error beside a repeat');
     const prompt = buildReviewPrompt({ callRecord: { ...callRecord, toneSamples: [] }, plan: { cards: [] }, metrics: {}, wordsByTurn: { 3: [{ text: 'um' }] } });
     assert.match(prompt, /never against an easier bar because of the candidate's background/u, 'the review holds the role\'s real bar');
     assert.match(prompt, /Never fault the interviewer for asking about something the candidate has not done/u);

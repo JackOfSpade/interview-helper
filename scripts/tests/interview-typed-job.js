@@ -164,6 +164,8 @@ export default [
         assert.equal(out.jobUrl, 'https://acme.example.test/careers', name);
         assert.ok(calls.some(c => c.claudeStage === 'typed-job-listing'), name);
         assert.ok(out.notes.length >= 2, name);
+        assert.ok(out.notes.some(note => note.startsWith('No open posting that matches this role was found at ')), `${name}: new note wording`);
+        if (name !== 'unreadable') assert.ok(out.notes.includes('A posting that looked like a match was checked and did not hold up, so it is not used.'), `${name}: the did-not-hold-up note follows a page that was read and judged`);
       }
     },
   },
@@ -210,6 +212,38 @@ export default [
       });
       const out = await resolveTypedJob({ text: 'Acme Widget Engineer', callText, readPage: pageReader({}) });
       assert.deepEqual(out.job, { title: 'Widget Engineer', company: 'Acme Widgets Inc', location: 'Unknown' });
+    },
+  },
+  {
+    name: 'typed job: asked to make one up, a company and role skips the posting search and always gets a generated listing',
+    async run() {
+      const postingUrl = 'https://acme.example.test/careers/42';
+      const { callText, calls } = fakeCall({
+        'typed-job-intake': intakeTarget(),
+        // Even a research reply that names a posting is not followed.
+        'typed-job-research': research({ openPostingUrl: postingUrl }),
+        'typed-job-listing': { title: 'Widget Engineer', location: 'Springfield', listingText: LISTING },
+      });
+      const read = [];
+      const statuses = [];
+      const out = await resolveTypedJob({ text: 'Widget Engineer at Acme', callText, readPage: async url => { read.push(url); return okPage(url); }, generate: true, onStatus: message => statuses.push(message) });
+      assert.equal(out.kind, 'generated');
+      assert.deepEqual(read, [], 'no page is read');
+      assert.deepEqual(calls.map(c => c.claudeStage), ['typed-job-intake', 'typed-job-research', 'typed-job-listing'], 'no posting judge');
+      const researchCall = calls[1].prompt;
+      assert.match(researchCall, /Do not look for an open posting/);
+      assert.ok(!researchCall.includes('Check whether a currently open posting'), 'the posting search step is left out');
+      assert.match(researchCall, /Describe how this company really writes its job postings/, 'the company research that keeps the listing realistic stays');
+      assert.match(out.notes[0], /You asked for a made-up listing/);
+      assert.ok(statuses.some(message => /made-up/.test(message)));
+      // Without the option the same research leads to the posting.
+      const normal = fakeCall({ 'typed-job-intake': intakeTarget(), 'typed-job-research': research({ openPostingUrl: postingUrl }), 'typed-job-posting': posting() });
+      assert.equal((await resolveTypedJob({ text: 'Widget Engineer at Acme', callText: normal.callText, readPage: async url => okPage(url) })).kind, 'found');
+      assert.match(normal.calls[1].prompt, /Check whether a currently open posting/);
+      // A typed link is a posting the person chose: it is read even when a made-up listing was asked for.
+      const url = 'https://jobs.example.test/o/1';
+      const link = fakeCall({ 'typed-job-intake': { kind: 'link', url, company: '', role: '', location: '', ask: '' }, 'typed-job-posting': posting() });
+      assert.equal((await resolveTypedJob({ text: url, callText: link.callText, readPage: async u => okPage(u), generate: true })).kind, 'link');
     },
   },
   {

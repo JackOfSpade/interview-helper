@@ -87,6 +87,8 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   'typed-job-research': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'high' }),
   // typed-job-listing: realistic stand-in posting written from research alone; like qa-write, where cheaper settings invented specifics.
   'typed-job-listing': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'medium' }), // [routed]
+  // listing-summary: a two-or-three-sentence summary and up to five key points of a job listing, shown before a practice call (one call per listing, saved; electron/ipc/interviewListingSummary.js). Sonnet low, chosen by analogy with qa-technical-topics (extraction from supplied text), not measured.
+  'listing-summary': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
   // career-file-to-text: Claude reads one dropped image (or document) and copies its text out verbatim, in reading order, with [unreadable] for a part it cannot read (electron/ipc/interviewCareerFileConversion.js). 2026-11-20: on 3 rendered résumé images (one column, two columns, rotated and blurred) x 2 runs, Haiku high copied every word exactly, as Sonnet low and medium did, at about a fifteenth of the cost; Haiku medium dropped a word once. Synthetic images only; re-check on a real photo or scan (docs/ai-model-selection.md).
   'career-file-to-text': Object.freeze({ model: CLAUDE_HAIKU_MODEL, effort: 'high' }),
 });
