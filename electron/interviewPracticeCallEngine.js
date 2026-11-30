@@ -270,16 +270,27 @@ function heardChars(reply, positionMs) {
 }
 
 /** The sentence being spoken at a playback position, judged from word counts. */
-function sentenceAt(reply, positionMs) {
-  if (!reply.parts.length) return '';
+function sentenceIndexAt(reply, positionMs) {
+  if (!reply.parts.length) return -1;
   const index = reply.words.findIndex(word => word.endMs > positionMs);
-  if (index < 0) return reply.parts[reply.parts.length - 1];
+  if (index < 0) return reply.parts.length - 1;
   let seen = 0;
-  for (const part of reply.parts) {
-    seen += tokens(part).length;
-    if (index < seen) return part;
+  for (let at = 0; at < reply.parts.length; at += 1) {
+    seen += tokens(reply.parts[at]).length;
+    if (index < seen) return at;
   }
-  return reply.parts[reply.parts.length - 1];
+  return reply.parts.length - 1;
+}
+
+function sentenceAt(reply, positionMs) {
+  const at = sentenceIndexAt(reply, positionMs);
+  return at < 0 ? '' : reply.parts[at];
+}
+
+/** The sentence heard just before the one being spoken ('' when there is none). */
+function sentenceBefore(reply, positionMs) {
+  const at = sentenceIndexAt(reply, positionMs);
+  return at > 0 ? reply.parts[at - 1] : '';
 }
 
 /** "just now", "about 3 minutes ago": how long ago the missed ring was, the way a person would put it. */
@@ -2382,11 +2393,23 @@ export function createPracticeCallEngine({
           settleFloor(reply);
         } else { removeEntry(reply.entry); reply.entry = null; }
       }
+      forgetUnheardWait(reply);
       emit({ type: 'interrupted', heardText: reply.heardText });
     }
     const next = reply.afterCancel;
     reply.afterCancel = null;
     if (next) next();
+  }
+
+  /**
+   * The <wait> is written last and is meant for after the whole reply. Cut off before its end, the interviewer never
+   * gave the candidate what the wait was for, so it no longer sets the silence: in call-mx3sy1k6-oqnls6 a 120 s wait
+   * for "have a read" outlived the cut before those words.
+   */
+  function forgetUnheardWait(reply) {
+    if (reply.wait === null || reply.checkIn || !unheardFor(reply)) return;
+    patienceS = null;
+    floorOpen = false;
   }
 
   function onPlayback(event) {
@@ -2658,14 +2681,24 @@ export function createPracticeCallEngine({
     else record.boundaryTimer = schedule(delay, pause);
   }
 
-  function stopFromOverlap(record, afterCancel = null) {
+  /**
+   * Stop the reply for a paused overlap that turned out to be an interruption. The candidate has often stopped speaking
+   * by then (the vad end is what asked for the verdict), so no later vad end will end their turn: once the stop lands,
+   * their words are answered the usual way, or, with none, the silence check is armed. In call-mx3sy1k6-oqnls6
+   * (2026-11-30) "That's okay." stopped the interviewer mid-instructions and nothing answered it for 20 s.
+   */
+  function stopFromOverlap(record) {
     const reply = record.reply;
     if (overlap === record) overlap = null;
     endOverlapRecord(record);
     if (!reply || current !== reply) return;
     turnStartMs = record.startMs;
     candidateSpoke = true;
-    stopPlayback(reply, afterCancel);
+    stopPlayback(reply, () => {
+      if (speaking || phase !== 'listening' || current) return;
+      if (candidateText()) scheduleTurnEnd(record.endMs ?? helperTimelineMs());
+      else armSilence();
+    });
   }
 
   /** Put a paused utterance back on air and forget the overlap that paused it. */
@@ -2692,16 +2725,15 @@ export function createPracticeCallEngine({
       return;
     }
     // No decision in time: the pause counts as an interruption, and the call must not go quiet afterwards.
-    stopFromOverlap(record, () => {
-      if (speaking || phase !== 'listening' || current) return;
-      if (candidateText()) scheduleTurnEnd(record.endMs ?? helperTimelineMs());
-      else armSilence();
-    });
+    stopFromOverlap(record);
   }
 
   function classify(record, reply, text) {
     const sentence = stripAudioTags(sentenceAt(reply, reply.positionMs));
-    const message = `Interviewer sentence being spoken: '${sentence}'\nCandidate's words: '${text}'\n`
+    // The words often answer the sentence before ("give me a second" heard, "That's okay." said over the next one):
+    // in call-mx3sy1k6-oqnls6, judged against the current sentence alone, that was taken for an interruption.
+    const before = stripAudioTags(sentenceBefore(reply, reply.positionMs));
+    const message = `${before ? `Interviewer sentence just before: '${before}'\n` : ''}Interviewer sentence being spoken: '${sentence}'\nCandidate's words: '${text}'\n`
       + 'Reply with exactly one word: acknowledgement or interruption.';
     const controller = new AbortController();
     classifierControllers.add(controller);
@@ -2736,10 +2768,7 @@ export function createPracticeCallEngine({
   /** The classifier answered for an overlap that was paused at a word boundary. */
   function pausedVerdict(record, reply, verdict, text) {
     if (!record.active) return;
-    if (verdict === 'interruption') {
-      endOverlapRecord(record);
-      return stopPlayback(reply);
-    }
+    if (verdict === 'interruption') return stopFromOverlap(record);
     const pausedMs = record.pausedAt === null ? 0 : now() - record.pausedAt;
     if (pausedMs > th.maxResumePauseMs) return cancelAfterPause(record, reply, text);
     unschedule(record.maxPausedTimer);

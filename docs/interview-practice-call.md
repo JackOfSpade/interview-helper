@@ -277,7 +277,7 @@ The owner listened to rendered turns (`scripts/practice-probes/turn-audio.mjs`: 
 | Commit | At the commit threshold (1.2 s) playback may begin. Resumed speech before this discards both replies, and the next message says the reply was not spoken. |
 | Playing | Reply streams from ElevenLabs through the helper's playback. |
 | Clear interruption | Overlap of more than 2 words or more than about 0.7 s stops the voice immediately. |
-| Ambiguous overlap | Shorter overlap asks the classifier session. If it says interruption, the voice stops at the next word boundary. Otherwise it is an acknowledgement and speech continues. |
+| Ambiguous overlap | Shorter overlap asks the classifier session (with the sentence being spoken and the one before it). If it says interruption, the voice stops at the next word boundary and the candidate's words are answered as a turn, even when they had already stopped speaking. Otherwise it is an acknowledgement and speech continues. |
 | Acknowledgement | Mid-sentence "right" or "gotcha": no stop and no reply. |
 | End of call | The interviewer says a farewell, then emits `<end-call/>`; the app ends the call. |
 | Hang-up | The candidate ends the call from any state. |

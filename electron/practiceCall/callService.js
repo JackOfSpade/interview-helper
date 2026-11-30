@@ -19,7 +19,7 @@ const execFile = promisify(execFileCb);
 const CANDIDATE_GENDERS = Object.freeze(['female', 'male']);
 const CALL_CHANNELS = Object.freeze({ start: 'practice-call:start', openReplay: 'practice-call:open-replay', list: 'practice-call:list', listSaved: 'practice-call:list-saved', removeSaved: 'practice-call:remove-saved' });
 const PHASES = Object.freeze(['consent', 'downloading', 'precheck', 'ringing', 'missed', 'calling', 'connecting', 'in-call', 'ended', 'analyzing', 'replay', 'error']);
-const CLASSIFIER_INSTRUCTIONS = 'You classify one candidate utterance. Reply with exactly one word: acknowledgement if it only acknowledges, agrees or fills a pause, or interruption if it starts a new thought, question or correction. No punctuation, no explanation. Every later message is one utterance to classify. Reply only READY now.';
+const CLASSIFIER_INSTRUCTIONS = 'You classify one candidate utterance. Reply with exactly one word: acknowledgement if it only acknowledges, agrees, fills a pause or briefly answers what the interviewer just said without asking for the floor, or interruption if it starts a new thought, question or correction. No punctuation, no explanation. Every later message is one utterance to classify. Reply only READY now.';
 // Shown on the setup card. It names no vendor or tool: the call window reads as a real call.
 const USAGE_LIMIT_MESSAGE = 'Your feedback after this call may take longer than usual.';
 const MODELS = Object.freeze(['smartTurn', 'tone']);

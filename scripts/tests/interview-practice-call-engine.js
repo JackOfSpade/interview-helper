@@ -4755,6 +4755,52 @@ test('pause-then-decide: an interruption classifier answer while paused cancels'
   assert.equal(cancelsOf(rig, 'utt2'), 1);
 });
 
+test('pause-then-decide: an interruption verdict after the candidate stopped answers their words (call-mx3sy1k6-oqnls6)', async () => {
+  const rig = makeRig({ ear: makeEar({ floorBid: () => ({ decision: 'pause' }) }) });
+  await greet(rig);
+  await toPlaying(rig);
+  rig.h.playback('utt2', 'position', 1000); // inside 'Tell me about the design.'
+  await floorBidOverlap(rig, "that's okay");
+  await rig.clock.advance(200);
+  assert.equal(rig.opsOf('pause').length, 1);
+  rig.h.vad(false); // they stopped before the verdict: no later vad end will end their turn
+  await flush();
+  const asked = rig.sessions.classifier.calls[0].message;
+  assert(asked.includes("Interviewer sentence just before: 'Right, got it.'"), asked);
+  assert(asked.includes("Interviewer sentence being spoken: 'Tell me about the design.'"), asked);
+  const openers = rig.sessions.opener.calls.length;
+  rig.sessions.classifier.answer('interruption');
+  await flush();
+  assert.equal(cancelsOf(rig, 'utt2'), 1);
+  rig.h.playback('utt2', 'cancelled', 1300);
+  await flush();
+  await rig.clock.advance(1300);
+  assert.equal(rig.sessions.opener.calls.length, openers + 1, 'the words that stopped the interviewer are answered');
+  assert(rig.sessions.opener.calls.at(-1).message.includes("that's okay"), rig.sessions.opener.calls.at(-1).message);
+});
+
+test('wait tag: a reply cut off before its end no longer sets the silence wait', async () => {
+  const rig = makeRig({ createParser: patienceParser });
+  await greet(rig);
+  await toPlaying(rig, { main: 'Tell me about the design. What was hard?<wait s="120"/>' });
+  rig.h.playback('utt2', 'position', 400);
+  await shortOverlap(rig, 'right');
+  rig.sessions.classifier.answer('interruption');
+  await flush();
+  await rig.clock.advance(300); // the stop waits for the end of the word
+  assert.equal(cancelsOf(rig, 'utt2'), 1);
+  rig.h.playback('utt2', 'cancelled', 880);
+  await rig.clock.advance(700);
+  rig.sessions.opener.answer('<pass/>');
+  await flush();
+  rig.sessions.main.answer('<pass/>', { chunks: ['<pass/>'] });
+  await flush();
+  assert.equal(rig.engine.state().phase, 'listening');
+  const calls = rig.sessions.main.calls.length;
+  await rig.clock.advance(21000);
+  assert.equal(rig.sessions.main.calls.length, calls + 1, 'the usual silence check, not the 120 s wait for words never heard');
+});
+
 test('pause-then-decide: a clear interruption while paused cancels from the paused position', async () => {
   const rig = makeRig({ ear: makeEar({ floorBid: () => ({ decision: 'pause' }) }) });
   await greet(rig);
