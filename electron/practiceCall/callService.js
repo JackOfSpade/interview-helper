@@ -54,6 +54,22 @@ const VOICE_DESCRIPTION_MAX = 300;
 const LEAVE_MIN_MS = 1000;
 const LEAVE_STEP_MS = 100;
 const LEAVE_STEPS = 21;
+// A recording of a call everyone has left ends this long after the last interviewer went, like a meeting that closes.
+const LEFT_TAIL_MS = 1500;
+
+/**
+ * The entries of a list that sit on the recording's clock, cut at `cutMs`: one that starts at or after the cut
+ * is dropped, and one that runs past it ends at it. An entry with no start time is kept as it is.
+ */
+function entriesCutAt(entries, cutMs) {
+  if (!Array.isArray(entries) || !Number.isFinite(cutMs)) return entries;
+  const kept = [];
+  for (const entry of entries) {
+    if (Number.isFinite(entry?.startMs) && entry.startMs >= cutMs) continue;
+    kept.push(Number.isFinite(entry?.endMs) && entry.endMs > cutMs ? { ...entry, endMs: cutMs } : entry);
+  }
+  return kept;
+}
 
 function practiceAudioMessage(code) {
   return PRACTICE_AUDIO_MESSAGES[code] || PRACTICE_AUDIO_MESSAGES['capture-failed'];
@@ -93,6 +109,7 @@ const DEFAULTS = Object.freeze({
   mixdown: lazily(() => moduleExport(() => import('./audio/mixdown.js'), ['mixTracks'])),
   trackFactory: lazily(() => moduleExport(() => import('./audio/trackWriter.js'), ['createInterviewerTrack'])),
   trimStart: lazily(() => moduleExport(() => import('./audio/trimWav.js'), ['trimWavStart'])),
+  trimEnd: lazily(() => moduleExport(() => import('./audio/trimWav.js'), ['trimWavEnd'])),
   planCall: lazily(() => moduleExport(() => import('./callPlanner.js'), ['planCall'])),
   earFactory: lazily(() => moduleExport(() => import('./ear.js'), ['createPracticeEar'])),
   usageLimit: lazily(() => moduleExport(() => import('../ipc/claudePause.js'), ['claudeUsageLimit'])),
@@ -690,6 +707,19 @@ export function createPracticeCallService(deps = {}) {
     const colleague = (self?.panel || []).find(entry => entry.id === id);
     if (colleague?.name) return colleague.name;
     return id === 'A' ? self?.persona?.name || '' : '';
+  }
+  /**
+   * How much of [startMs, endMs] (recording clock) falls in paused time: the finished pauses, and the one
+   * still open, which runs to now.
+   */
+  function pausedOverlapMs(self, startMs, endMs) {
+    let total = 0;
+    for (const span of self?.pauseSpans || []) {
+      if (!Number.isFinite(span.startMs)) continue;
+      const spanEnd = Number.isFinite(span.endMs) ? span.endMs : (self.pausedSince ? callMs(self) : span.startMs);
+      total += Math.max(0, Math.min(spanEnd, endMs) - Math.max(span.startMs, startMs));
+    }
+    return Math.round(total);
   }
   // Record times sit on the recording's clock like the transcript, which begins before the answer.
   const callMs = self => Math.max(0, Math.round(clock.now() - (self?.startedAt || clock.now()) + (self?.recordingLeadMs || 0)));
@@ -1418,15 +1448,22 @@ export function createPracticeCallService(deps = {}) {
       // A segment of the voice's own cut line that stayed open past the cut ends at the cut: the entry, the answer timings and the tone notes all read it.
       const clampedEnd = clampedEndOfCutSegment(event, self.injectSpans?.values());
       if (clampedEnd !== null) { dbg('transcript-clamped', { segmentId: event.segmentId, fromMs: event.endMs, toMs: clampedEnd }); event = { ...event, endMs: clampedEnd }; }
-      self.timings.answers.push({ startMs: event.startMs, endMs: event.endMs });
-      try {
-        // Speech that overlaps an injected AI-voice line is that voice, not the candidate's microphone: it feeds the
-        // voiced baseline, so the mic baseline (and the tone notes built on it) never compares a synthetic voice with a person.
-        const voiced = [...(self.injectSpans?.values() ?? [])].some(span => Number.isFinite(span.startMs) && span.startMs <= event.endMs && (Number.isFinite(span.endMs) ? span.endMs : Infinity) >= event.startMs);
-        const work = Promise.resolve(self.ear?.noteSpeech({ startMs: event.startMs, endMs: event.endMs, wordCount: wordCountOf(event.text), ...(voiced ? { voiced: true } : {}) })).catch(() => {});
-        (self.noteWork ||= new Set()).add(work);
-        work.finally(() => self.noteWork?.delete(work));
-      } catch { /* tone is best effort */ }
+      // Speech mostly inside a pause (muttering while reading) is kept out of the transcript by the engine, so it stays out
+      // of the answer timings and the voice baseline too.
+      const pausedMs = pausedOverlapMs(self, event.startMs, event.endMs);
+      if (pausedMs * 2 > event.endMs - event.startMs) {
+        dbg('paused-speech-skipped', { startMs: event.startMs, endMs: event.endMs, pausedMs });
+      } else {
+        self.timings.answers.push({ startMs: event.startMs, endMs: event.endMs });
+        try {
+          // Speech that overlaps an injected AI-voice line is that voice, not the candidate's microphone: it feeds the
+          // voiced baseline, so the mic baseline (and the tone notes built on it) never compares a synthetic voice with a person.
+          const voiced = [...(self.injectSpans?.values() ?? [])].some(span => Number.isFinite(span.startMs) && span.startMs <= event.endMs && (Number.isFinite(span.endMs) ? span.endMs : Infinity) >= event.startMs);
+          const work = Promise.resolve(self.ear?.noteSpeech({ startMs: event.startMs, endMs: event.endMs, wordCount: wordCountOf(event.text), ...(voiced ? { voiced: true } : {}) })).catch(() => {});
+          (self.noteWork ||= new Set()).add(work);
+          work.finally(() => self.noteWork?.delete(work));
+        } catch { /* tone is best effort */ }
+      }
     }
     if (event?.type === 'recording' && event.state === 'closed') self.recordingClosed?.();
     if (event?.type === 'error') {
@@ -3008,12 +3045,21 @@ export function createPracticeCallService(deps = {}) {
       } catch { /* bounded wait */ }
       if (recordingWait !== undefined) clock.clearTimeout?.(recordingWait);
       await settleNotes(self);
-      const durationMs = Math.max(0, Math.round(clock.now() - self.startedAt));
+      const wallDurationMs = Math.max(0, Math.round(clock.now() - self.startedAt));
+      let durationMs = wallDurationMs;
       const interviewerPath = path.join(self.dir, 'interviewer.wav');
       let finalizeError = null;
       // Playback times sit on the helper timeline, which began before the call was answered.
       const leadMs = Math.max(0, Math.round(self.recordingLeadMs || 0));
-      try { await self.track.finalize(interviewerPath, { durationMs: durationMs + leadMs, fs: audioFs }); } catch (error) { finalizeError = error; }
+      // A call every interviewer has left ends there: the recording keeps a short tail after the last departure and
+      // not the empty room until the candidate hung up. The cut is on the recording's clock, the departure time is not.
+      let cutMs = null;
+      if (Number.isFinite(self.interviewerLeftAtMs) && self.interviewerLeftAtMs + LEFT_TAIL_MS < wallDurationMs) {
+        durationMs = Math.max(0, Math.round(self.interviewerLeftAtMs + LEFT_TAIL_MS));
+        cutMs = leadMs + durationMs;
+      }
+      // The interviewer track is written whole, like the candidate's: the end trim below cuts both alike, or neither.
+      try { await self.track.finalize(interviewerPath, { durationMs: wallDurationMs + leadMs, fs: audioFs }); } catch (error) { finalizeError = error; }
       let candidateProsody = [];
       let voiceBaseline = null;
       let voicedBaseline = null;
@@ -3026,6 +3072,18 @@ export function createPracticeCallService(deps = {}) {
       // and moving every time back by it puts the recording, the transcript and the chapters on
       // the call's own clock. If the tracks cannot be cut, everything stays on the recording's
       // clock and the record says how long the lead is.
+      // The end is cut first, while both files are still on the recording's clock. If it cannot be cut the tracks stay
+      // whole and nothing else is clamped, so the record still matches the audio.
+      if (cutMs !== null && !finalizeError) {
+        try {
+          const trimEnd = await resolve('trimEnd');
+          await trimEnd({ paths: [self.candidatePath, interviewerPath], endMs: cutMs, fs: audioFs });
+        } catch (error) {
+          warn(`[PracticeCall] recording end not trimmed: ${error?.message || error}`);
+          cutMs = null;
+          durationMs = wallDurationMs;
+        }
+      }
       let trimmedMs = 0;
       if (leadMs > 0 && !finalizeError) {
         try {
@@ -3039,7 +3097,16 @@ export function createPracticeCallService(deps = {}) {
       // The pad as it stands at hang-up, and the screen still shown, close on the call's own timeline.
       // The engine's elapsed time leaves paused time out, but the recording kept running through a
       // pause, so the end of the call on the audio timeline is elapsed plus paused.
-      const endOnTimelineMs = leadMs + ((engineState.elapsedMs + (Number(engineState.pausedMs) || 0)) || durationMs);
+      const hangUpOnTimelineMs = leadMs + ((engineState.elapsedMs + (Number(engineState.pausedMs) || 0)) || durationMs);
+      const endOnTimelineMs = cutMs !== null ? Math.min(hangUpOnTimelineMs, cutMs) : hangUpOnTimelineMs;
+      // What the cut dropped from the transcript and the answer timings, counted for the log.
+      let droppedEntries = 0;
+      const cutList = list => {
+        if (cutMs === null) return list;
+        const kept = entriesCutAt(list, cutMs);
+        droppedEntries += (Array.isArray(list) ? list.length : 0) - (Array.isArray(kept) ? kept.length : 0);
+        return kept;
+      };
       closeScreenEntry(self, endOnTimelineMs);
       if (!self.padRecord?.snapshots.at(-1)?.closed) snapshotPad(self, undefined, endOnTimelineMs); // a closed pad already holds its last text
       const onCallClock = value => shiftTimes(value, trimmedMs);
@@ -3054,7 +3121,7 @@ export function createPracticeCallService(deps = {}) {
         callId: self.callId, nodeId: self.args.nodeId, startedAt: self.startedAt, endedAt: Date.now(), durationMs,
         pausedMs: self.pausedMs || 0,
         // Each pause on the call's own timeline (the same clock as the transcript), for the replay's active length.
-        pauseSpans: pauseSpansOf(self, endOnTimelineMs, trimmedMs),
+        pauseSpans: pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs),
         ...(Number.isFinite(self.interviewerLeftAtMs) ? { interviewerLeftAtMs: self.interviewerLeftAtMs } : {}),
         ...(self.endedBySilence ? { endedBy: 'silence' } : {}),
         persona: self.persona ? { ...self.persona, ...(Number.isFinite(self.leftAt?.A) ? { leftAtMs: self.leftAt.A } : {}) } : null,
@@ -3073,18 +3140,19 @@ export function createPracticeCallService(deps = {}) {
         candidateVoiceGender: self.candidateVoiceIds ? (self.candidateVoiceGenderUsed ?? settingGender()) : null,
         ...(unprepared ? { unpreparedQuestion: unprepared } : {}),
         askedQuestions: asked, askedQuestionIds: askedIds, answeredQuestions: answered,
-        steering: self.steering || null, transcript: onCallClock(stampInjectedLines(engineState.transcript || [], [...(self.injectSpans?.values() ?? [])]
+        steering: self.steering || null, transcript: onCallClock(cutList(stampInjectedLines(engineState.transcript || [], [...(self.injectSpans?.values() ?? [])]
           // A line still playing when the call ended has no end event: it ran to the end of the recording.
           .map(span => (Number.isFinite(span.startMs) && !(span.endMs > span.startMs) && Number.isFinite(endOnTimelineMs) && endOnTimelineMs > span.startMs
-            ? { ...span, endMs: endOnTimelineMs, whole: false } : span)))),
+            ? { ...span, endMs: endOnTimelineMs, whole: false } : span))))),
         screens: onCallClock((self.screens || []).map(entry => ({ ...entry }))),
         pad: { lang: self.padRecord?.lang || '', ...(self.padRecord?.chosen && !self.padRecord?.lang ? { chosen: self.padRecord.chosen } : {}), snapshots: onCallClock((self.padRecord?.snapshots || []).map(entry => ({ ...entry }))), ...(self.padRecord?.typing?.length ? { typing: onCallClock(self.padRecord.typing.map(entry => ({ ...entry }))) } : {}) },
-        timings: { ...self.timings, answers: onCallClock(self.timings.answers), setupLeadMs: leadMs, finalizeMs: Math.round(clock.now() - self.startedAt - durationMs) },
+        timings: { ...self.timings, answers: onCallClock(cutList(self.timings.answers)), setupLeadMs: leadMs, finalizeMs: Math.round(clock.now() - self.startedAt - durationMs) },
         toneSamples: onCallClock(self.toneSamples.slice().sort((left, right) => (left.atMs ?? 0) - (right.atMs ?? 0))), candidateProsody: onCallClock(candidateProsody), voiceBaseline, ...(voicedBaseline ? { voicedBaseline } : {}), recordingLeadMs: leadMs - trimmedMs, thresholds: { ...DEFAULT_CALL_THRESHOLDS, ...(deps.thresholds || {}) }, reason,
         ...(self.missedCall ? { returnedCall: self.missedCall.how } : {}),
         // Until the candidate chooses, the record reads as a call left without feedback: that is what it is if the window closes now.
         ...(wantsAnalysis && !asks ? {} : { feedbackSkipped: true }),
       };
+      if (cutMs !== null) dbg('recording-cut', { leftAtMs: self.interviewerLeftAtMs, cutMs, droppedEntries });
       self.record = record;
       await store.writeRecord(self.callId, record);
       dbg('record-saved', { durationMs, transcriptEntries: (record.transcript || []).length, reason, finalizeError: finalizeError?.message ?? null });
@@ -3464,10 +3532,13 @@ export function createPracticeCallService(deps = {}) {
   }
 
   /** The pauses as {startMs, endMs} on the call's timeline; one still open ends at the end of the call. */
-  function pauseSpansOf(self, endOnTimelineMs, trimmedMs) {
-    return (self.pauseSpans || []).map(span => {
+  function pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs = null) {
+    // A pause that starts at or after the cut is outside the recording; one running past it ends at it.
+    const spans = cutMs === null ? (self.pauseSpans || []) : (self.pauseSpans || []).filter(span => !(span.startMs >= cutMs));
+    return spans.map(span => {
       const startMs = Math.max(0, Math.round(span.startMs - trimmedMs));
-      const endMs = Math.max(startMs, Math.round((span.endMs ?? endOnTimelineMs) - trimmedMs));
+      const endsAt = span.endMs ?? endOnTimelineMs;
+      const endMs = Math.max(startMs, Math.round((cutMs === null ? endsAt : Math.min(endsAt, cutMs)) - trimmedMs));
       return { startMs, endMs };
     });
   }

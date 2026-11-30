@@ -5736,6 +5736,171 @@ test('departures: a lost connection drops everyone at once, with no timers', asy
   assert.deepEqual([record.persona.leftAtMs, ...record.panel.map(entry => entry.leftAtMs)], [7000, 7000, 7000]);
 });
 
+/**
+ * A call that runs to 200 s on the clock with a 1.5 s recording lead. With `leave` the only interviewer has left at 60 s
+ * (the candidate hangs up much later); without it the candidate hangs up at 200 s with everyone still there. The engine's
+ * transcript holds a line before the cut, one running past it and one well after it, on the recording's clock.
+ */
+async function runCutCall({ leave }) {
+  const seen = { order: [], trimStart: [], trimEnd: [], finalized: [] };
+  let helperEvent;
+  let emit;
+  const setup = panelHarness({ cast: [], deps: {
+    trimStart: async request => { seen.order.push('start'); seen.trimStart.push(request.startMs); },
+    trimEnd: async request => { seen.order.push('end'); seen.trimEnd.push({ files: request.paths.map(file => path.basename(file)), endMs: request.endMs }); },
+    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async (file, options) => { seen.finalized.push(options.durationMs); } }),
+    mixdown: async () => ({ durationMs: leave ? 61500 : 200000 }),
+    helperFactory: ({ onEvent }) => {
+      helperEvent = onEvent;
+      return { start: async () => ({ ok: true }), play() {}, pushAudio() {}, endUtterance() {}, cancel() {}, mute() {}, stop: async () => { onEvent({ type: 'recording', state: 'closed' }); } };
+    },
+    engineFactory: options => {
+      emit = options.onEvent;
+      return {
+        start() {}, hangUp() {}, helperEvent() {}, typed() {}, participantJoined() {},
+        state: () => ({
+          transcript: [
+            { speaker: 'candidate', text: 'early', startMs: 5000, endMs: 7000 },
+            { speaker: 'candidate', text: 'spans', startMs: 62000, endMs: 66000 },
+            { speaker: 'candidate', text: 'late', startMs: 100000, endMs: 102000 },
+          ],
+          elapsedMs: 200000,
+        }),
+      };
+    },
+  } });
+  const built = await panelStart(setup);
+  // The helper had recorded 500 ms at clock 1000 and the call is answered at 2000: the recording began 1500 ms before the answer.
+  helperEvent({ type: 'level', rms: 0, atMs: 500 });
+  setup.clock.setNow(2000);
+  await built.service.answer();
+  const start = setup.clock.now();
+  setup.clock.setNow(start + 10000);
+  emit({ type: 'paused', paused: true });
+  setup.clock.setNow(start + 12000);
+  emit({ type: 'paused', paused: false });
+  for (const [startMs, endMs] of [[5000, 7000], [62000, 66000], [100000, 102000]]) helperEvent({ type: 'transcript', final: true, startMs, endMs, text: 'words' });
+  if (leave) {
+    emit({ type: 'ended', reason: 'interviewer' });
+    const [timer] = setup.clock.pending().filter(isDeparture);
+    setup.clock.setNow(start + 60000);
+    setup.clock.fire(timer);
+  }
+  setup.clock.setNow(start + 200000);
+  await built.service.hangUp();
+  return { seen, record: await built.deps.store.readRecord('call-1') };
+}
+
+test('departures: when the interviewers leave and the candidate hangs up much later, the record ends 1.5 s after the last departure', async () => {
+  const { seen, record } = await runCutCall({ leave: true });
+  assert.equal(record.interviewerLeftAtMs, 60000);
+  // The cut on the recording clock is the 1.5 s lead + 60 s + the 1.5 s tail; both tracks are cut before the lead is.
+  assert.deepEqual(seen.trimEnd.map(item => item.endMs), [63000]);
+  assert.equal(seen.trimEnd[0].files.length, 2);
+  assert.equal(seen.trimEnd[0].files[1], 'interviewer.wav');
+  assert.deepEqual(seen.order, ['end', 'start'], 'the end is cut while the files are still on the recording clock');
+  assert.deepEqual(seen.trimStart, [1500]);
+  assert.deepEqual(seen.finalized, [201500], 'the interviewer track is written whole; the end trim cuts both tracks alike');
+  assert.equal(record.timings.finalizeMs, 200000 - 61500, 'the call length the record keeps is the departure plus the tail');
+  assert.deepEqual(record.transcript.map(entry => entry.text), ['early', 'spans'], 'the line after the cut is not in the record');
+  assert.deepEqual(record.transcript.map(entry => [entry.startMs, entry.endMs]), [[3500, 5500], [60500, 61500]], 'the line running past the cut ends at it');
+  assert.deepEqual(record.timings.answers, [{ startMs: 3500, endMs: 5500 }, { startMs: 60500, endMs: 61500 }], 'the answer timings are cut the same way');
+  assert.deepEqual(record.pauseSpans, [{ startMs: 10000, endMs: 12000 }], 'a pause before the cut is kept');
+});
+
+test('departures: a candidate who hangs up before the interviewers leave gets the whole record, with no end cut', async () => {
+  const { seen, record } = await runCutCall({ leave: false });
+  assert.equal(record.interviewerLeftAtMs, undefined);
+  assert.deepEqual(seen.trimEnd, []);
+  assert.deepEqual(seen.order, ['start']);
+  assert.deepEqual(seen.finalized, [201500], 'the interviewer track covers the whole call and its lead');
+  assert.deepEqual(record.transcript.map(entry => entry.text), ['early', 'spans', 'late']);
+  assert.deepEqual(record.transcript.map(entry => [entry.startMs, entry.endMs]), [[3500, 5500], [60500, 64500], [98500, 100500]]);
+  assert.equal(record.timings.answers.length, 3);
+  assert.equal(record.timings.finalizeMs, 0);
+});
+
+test('departures: a recording whose end cannot be cut warns and keeps the tracks and the record whole', async () => {
+  const warnings = [];
+  let helperEvent;
+  let emit;
+  const finalized = [];
+  const setup = panelHarness({ cast: [], deps: {
+    trimStart: async () => {},
+    trimEnd: async () => { throw new Error('disk full'); },
+    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async (file, options) => { finalized.push(options.durationMs); } }),
+    mixdown: async () => ({ durationMs: 200000 }),
+    logger: { warn: message => warnings.push(message), info() {}, error() {} },
+    helperFactory: ({ onEvent }) => {
+      helperEvent = onEvent;
+      return { start: async () => ({ ok: true }), play() {}, pushAudio() {}, endUtterance() {}, cancel() {}, mute() {}, stop: async () => { onEvent({ type: 'recording', state: 'closed' }); } };
+    },
+    engineFactory: options => {
+      emit = options.onEvent;
+      return { start() {}, hangUp() {}, helperEvent() {}, typed() {}, participantJoined() {}, state: () => ({ transcript: [{ speaker: 'candidate', text: 'late', startMs: 100000, endMs: 102000 }], elapsedMs: 200000 }) };
+    },
+  } });
+  const built = await panelStart(setup);
+  helperEvent({ type: 'level', rms: 0, atMs: 500 });
+  setup.clock.setNow(2000);
+  await built.service.answer();
+  const start = setup.clock.now();
+  emit({ type: 'ended', reason: 'interviewer' });
+  const [timer] = setup.clock.pending().filter(isDeparture);
+  setup.clock.setNow(start + 60000);
+  setup.clock.fire(timer);
+  setup.clock.setNow(start + 200000);
+  await built.service.hangUp();
+  const record = await built.deps.store.readRecord('call-1');
+  assert.equal(warnings.some(message => message.startsWith('[PracticeCall] recording end not trimmed: disk full')), true);
+  assert.deepEqual(record.transcript.map(entry => entry.text), ['late'], 'nothing is cut from the record when the audio is not');
+  assert.deepEqual(record.timings.finalizeMs, 0);
+});
+
+test('paused speech: a final segment mostly inside a pause is kept out of the answer timings and the tone notes, others are not', async () => {
+  const noted = [];
+  let helperEvent;
+  let emit;
+  const setup = panelHarness({ cast: [], deps: {
+    trimStart: async () => {},
+    earFactory: () => ({
+      noteSpeech: async span => { noted.push([span.startMs, span.endMs]); }, voiceNote: () => null, endOfTurn: async () => 0.5,
+      settle: async () => {}, prosodyTurns: () => [], baselineSnapshot: () => null, close() {},
+    }),
+    helperFactory: ({ onEvent }) => {
+      helperEvent = onEvent;
+      return { start: async () => ({ ok: true }), play() {}, pushAudio() {}, endUtterance() {}, cancel() {}, mute() {}, stop: async () => { onEvent({ type: 'recording', state: 'closed' }); } };
+    },
+    engineFactory: options => {
+      emit = options.onEvent;
+      return { start() {}, hangUp() {}, helperEvent() {}, typed() {}, participantJoined() {}, state: () => ({ transcript: [], elapsedMs: 15000 }) };
+    },
+  } });
+  const built = await panelStart(setup);
+  helperEvent({ type: 'level', rms: 0, atMs: 500 });
+  setup.clock.setNow(2000);
+  await built.service.answer();
+  const start = setup.clock.now();
+  const say = (startMs, endMs) => helperEvent({ type: 'transcript', final: true, startMs, endMs, text: 'words' });
+  say(3000, 4500); // before the pause
+  // The pause runs from 6500 to 11500 on the recording clock (the lead is 1500 ms).
+  setup.clock.setNow(start + 5000);
+  emit({ type: 'paused', paused: true });
+  setup.clock.setNow(start + 8000);
+  say(6400, 9400); // inside the still open pause: 2900 of 3000 ms
+  setup.clock.setNow(start + 10000);
+  emit({ type: 'paused', paused: false });
+  say(6400, 11600); // inside the finished pause: 5000 of 5200 ms
+  say(5500, 7500); // exactly half inside: kept
+  say(12000, 13000); // after the pause
+  await flush();
+  setup.clock.setNow(start + 14000);
+  await built.service.hangUp();
+  const record = await built.deps.store.readRecord('call-1');
+  assert.deepEqual(noted, [[3000, 4500], [5500, 7500], [12000, 13000]]);
+  assert.deepEqual(record.timings.answers, [{ startMs: 1500, endMs: 3000 }, { startMs: 4000, endMs: 6000 }, { startMs: 10500, endMs: 11500 }]);
+});
+
 test('departures: a colleague who had not joined yet is not on the call to leave', async () => {
   const setup = panelHarness({ late: true });
   const built = await panelStart(setup);

@@ -13,7 +13,7 @@ import { mixTracks } from '../../electron/practiceCall/audio/mixdown.js';
 import { callMetrics, prosodyByEntry } from '../../electron/practiceCall/audio/callMetrics.js';
 import { createPracticeEar } from '../../electron/practiceCall/ear.js';
 import { pcm16To16k, resample } from '../../electron/practiceCall/audio/resample.js';
-import { trimWavStart } from '../../electron/practiceCall/audio/trimWav.js';
+import { trimWavEnd, trimWavStart } from '../../electron/practiceCall/audio/trimWav.js';
 
 // All fixtures here are synthetic: generated sines, seeded noise, silence and
 // scripted word timings. No real recording is read.
@@ -894,6 +894,52 @@ export default [
         assert.throws(() => trimWavStart({ paths: [candidate, broken], startMs: 100 }), /not a RIFF/u);
         assert.equal(fs.statSync(candidate).size, before, 'the good track is left alone');
         assert.deepEqual(trimWavStart({ paths: [candidate], startMs: 0 }), { trimmedMs: 0 });
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    },
+  },
+
+  {
+    name: 'practice call audio: cutting the end keeps exactly the first endMs of each track and a header that matches',
+    async run() {
+      const dir = tempDir();
+      try {
+        const candidate = path.join(dir, 'candidate.wav');
+        const interviewer = path.join(dir, 'interviewer.wav');
+        writeWav(candidate, new Float32Array([...sine(200, 500), ...silence(1500)]), RATE);
+        writeWav(interviewer, new Float32Array([...sine(300, 400, 24000), ...silence(1700, 24000)]), 24000);
+        assert.deepEqual(trimWavEnd({ paths: [candidate, interviewer], endMs: 1000 }), { endMs: 1000 });
+        const first = readWav(candidate);
+        const second = readWav(interviewer);
+        assert.equal(first.samples.length, RATE, 'the candidate track is one second long');
+        assert.equal(second.samples.length, 24000, 'the interviewer track is one second long');
+        assert.ok(Math.abs(first.samples[20]) > 0.2, 'the start of the sound is untouched');
+        assert.equal(fs.statSync(candidate).size, 44 + RATE * 2, 'the file is the header plus one second of samples');
+        const header = fs.readFileSync(candidate);
+        assert.equal(header.readUInt32LE(4), 36 + RATE * 2, 'the RIFF size matches');
+        assert.equal(header.readUInt32LE(40), RATE * 2, 'the data size matches');
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    },
+  },
+
+  {
+    name: 'practice call audio: cutting the end leaves a shorter track as it is, and a track that is not a WAV stops the cut before any file is rewritten',
+    async run() {
+      const dir = tempDir();
+      try {
+        const candidate = path.join(dir, 'candidate.wav');
+        const short = path.join(dir, 'short.wav');
+        writeWav(candidate, new Float32Array([...sine(200, 2000)]), RATE);
+        writeWav(short, new Float32Array([...sine(200, 300)]), RATE);
+        const shortBefore = fs.readFileSync(short);
+        trimWavEnd({ paths: [candidate, short], endMs: 1000 });
+        assert.equal(readWav(candidate).samples.length, RATE, 'the long track is cut');
+        assert.ok(fs.readFileSync(short).equals(shortBefore), 'the shorter track is byte for byte the same');
+        const broken = path.join(dir, 'broken.wav');
+        fs.writeFileSync(broken, Buffer.from('not audio'));
+        const before = fs.readFileSync(candidate);
+        assert.throws(() => trimWavEnd({ paths: [candidate, broken], endMs: 100 }), /not a RIFF/u);
+        assert.ok(fs.readFileSync(candidate).equals(before), 'the good track is not rewritten');
+        assert.throws(() => trimWavEnd({ paths: [], endMs: 100 }), /no tracks/u);
       } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     },
   },
