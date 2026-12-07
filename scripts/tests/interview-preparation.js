@@ -865,6 +865,21 @@ export default [
     },
   },
   {
+    name: 'interview preparation: candidate-named PDFs ("Jack Wu Resume.pdf") verify like the legacy fixed names',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-prep-'));
+      try {
+        const listing = '# Product Manager\n\nAcme seeks a product leader.\n';
+        const job = { title: 'Product Manager', company: 'Acme', location: 'Toronto' };
+        const dir = await writeBundleFiles(path.join(root, 'bundle'), { 'Application.html': SIMPLE_HTML, 'Original Job Listing.md': listing, 'Ada Lovelace Resume.pdf': RESUME_PDF, 'Ada Lovelace Cover Letter.pdf': COVER_PDF, 'Generation Audit.json': receipt({ listing, resumePdf: RESUME_PDF, coverPdf: COVER_PDF, job }) });
+        const named = await captureInterviewPreparationBundle({ directory: dir, userDataPath: root });
+        assert(named.verification.status === 'verified' && named.verification.reason === 'saved-artifacts-hashes-match', `candidate-named PDFs are read and verified, got ${JSON.stringify(named.verification)}`);
+      } finally {
+        await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     name: 'interview preparation: a PDF the receipt binds but the folder no longer holds is declared-absent and still verified',
     run: async () => {
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-prep-'));

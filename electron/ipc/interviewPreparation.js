@@ -200,6 +200,19 @@ async function readOpened(file, encoding = null) {
   } finally { await file.handle.close(); }
 }
 
+// Infinite Canvas names a bundle's PDFs after the candidate ("Jack Wu
+// Resume.pdf", "Jack Wu Cover Letter.pdf"); bundles saved before that use the
+// fixed EXPECTED_FILES names. Read the single candidate-named file when there
+// is exactly one, else the legacy name.
+async function bundlePdfFilename(directory, legacyName) {
+  const suffix = ` ${legacyName}`;
+  let entries = [];
+  try { entries = await fs.promises.readdir(directory.input, { withFileTypes: true }); } catch { return legacyName; }
+  const named = entries.filter(entry => entry.isFile() && !entry.name.startsWith('.')
+    && entry.name.length > suffix.length && entry.name.endsWith(suffix));
+  return named.length === 1 ? named[0].name : legacyName;
+}
+
 async function readBundleFile(directory, filename, limit, required = true, encoding = 'utf8') {
   const opened = await openBoundFile(directory, filename, limit, required);
   return opened ? readOpened(opened, encoding) : null;
@@ -449,8 +462,8 @@ export async function captureInterviewPreparationBundle({ directory, userDataPat
     readBundleFile(selected, EXPECTED_FILES.html, MAX_HTML_BYTES),
     readBundleFile(selected, EXPECTED_FILES.listing, MAX_LISTING_BYTES),
     readBundleFile(selected, EXPECTED_FILES.audit, MAX_AUDIT_BYTES, false),
-    readBundleFile(selected, EXPECTED_FILES.resumePdf, MAX_PDF_BYTES, false, null),
-    readBundleFile(selected, EXPECTED_FILES.coverPdf, MAX_PDF_BYTES, false, null),
+    bundlePdfFilename(selected, EXPECTED_FILES.resumePdf).then(name => readBundleFile(selected, name, MAX_PDF_BYTES, false, null)),
+    bundlePdfFilename(selected, EXPECTED_FILES.coverPdf).then(name => readBundleFile(selected, name, MAX_PDF_BYTES, false, null)),
   ]);
   throwIfAborted(signal);
   await ensureDirectoryStill(selected);
