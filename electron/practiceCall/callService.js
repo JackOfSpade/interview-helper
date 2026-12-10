@@ -347,11 +347,13 @@ function promptBrief(brief) {
   };
 }
 /**
- * A prepared card's answer as plain text. Saved cards hold it as a headline, points and an
- * example, each `{ text }`; a card with no such parts falls back to a plain `answer`.
+ * A prepared card's answer as plain text. A card the person edited holds a free-text `answer`, used as written.
+ * A generated card holds a headline, points and an example, each `{ text }`; a card with neither falls back to nothing.
  */
 function preparedAnswerText(card) {
   const textOf = part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '').trim();
+  const written = textOf(card?.answer);
+  if (written) return written;
   const parts = [textOf(card?.headline), ...(Array.isArray(card?.bullets) ? card.bullets.map(textOf) : []), textOf(card?.example)];
   const seen = new Set();
   const lines = parts.filter(part => part && !seen.has(part) && seen.add(part));

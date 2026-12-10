@@ -1160,10 +1160,10 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
   const basePrompt = interviewAnswerBankPrompt({ brief, bundle, evidence, sets, savedGeneral });
   const draft = await callText(basePrompt, {
     signal, task: 'interview-answer-bank', responseSchema: interviewAnswerBankSchema(sets),
-    responseValidator: value => validateInterviewAnswerDraft(value, undefined, { requireExtensions: true, sets }),
+    responseValidator: value => validateInterviewAnswerDraft(value, undefined, { sets }),
   });
   throwIfAborted(signal);
-  let cards = validateInterviewAnswerDraft(draft, undefined, { requireExtensions: true, sets }).cards;
+  let cards = validateInterviewAnswerDraft(draft, undefined, { sets }).cards;
   const approved = new Map();
   // Reuse only exact claims that passed semantic review against these sealed
   // evidence IDs. A rejected proposition never becomes a host fallback.
@@ -1312,7 +1312,7 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
       const response = await callText(interviewAnswerRepairPrompt({ cards: targets, failures, evidence, brief, bundle,
         lockedCards: cards.filter(card => lockedIds.has(card.id)) }), {
         signal, task: 'interview-answer-bank', claudeStage: 'qa-card-repair', responseSchema: interviewAnswerRepairSchema(targets),
-        responseValidator: value => validateInterviewAnswerDraft(value, targets, { requireExtensions: true }),
+        responseValidator: value => validateInterviewAnswerDraft(value, targets),
       });
       throwIfAborted(signal);
       cards = mergeInterviewAnswerCardRepair(cards, response, targets);
@@ -1334,7 +1334,7 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
       const response = await callText(interviewAnswerRepairPrompt({ cards: wordless, failures, evidence, brief, bundle,
         lockedCards: cards.filter(card => lockedIds.has(card.id)) }), {
         signal, task: 'interview-answer-bank', claudeStage: 'qa-card-repair', responseSchema: interviewAnswerRepairSchema(wordless),
-        responseValidator: value => validateInterviewAnswerDraft(value, wordless, { requireExtensions: true }),
+        responseValidator: value => validateInterviewAnswerDraft(value, wordless),
       });
       throwIfAborted(signal);
       cards = recoverDraft(mergeInterviewAnswerCardRepair(cards, response, wordless));

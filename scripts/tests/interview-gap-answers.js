@@ -89,7 +89,7 @@ export default [
     await userData(async dir => {
       await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', bank: { cards: [], evidence: [] }, company: 'Acme',
         disclosureMapping: [disclosed('Tell me about your Kubernetes experience.'), disclosed('Have you managed people?')] });
-      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'What is your notice period?', headline: '', bullets: [], example: '' } });
+      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'What is your notice period?', answer: '' } });
       const before = (await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).company.cards;
       const kubernetes = before.find(card => card.question.includes('Kubernetes'));
       const asked = [];
@@ -103,16 +103,15 @@ export default [
       assert.deepEqual(asked.map(unit => unit.question).sort(), ['Have you managed people?', 'Tell me about your Kubernetes experience.'], 'a card the person wrote is never offered');
       const cards = (await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).company.cards;
       const gap = cards.find(card => card.id === kubernetes.id);
-      assert(gap.gap === true && gap.status === 'ready' && gap.headline === 'I have not run Kubernetes in production.' && gap.thinEvidence === false);
-      assert.deepEqual(gap.bullets, [{ stage: 'point', text: 'The closest I have done is running 3 Docker services on one machine.' }]);
-      assert.deepEqual(gap.approach.map(item => item.text), ['Explain how you would learn it', 'Name what carries over']);
+      assert(gap.gap === true && gap.status === 'ready');
+      assert.equal(gap.answer, 'I have not run Kubernetes in production.\n\n- The closest I have done is running 3 Docker services on one machine.\n\n- Explain how you would learn it\n- Name what carries over');
       assert(cards.find(card => card.question === 'Have you managed people?').gap === false, 'a question that was not a gap stays empty');
 
       const again = [];
       await fillInterviewQaGaps({ userDataPath: dir, nodeId: 'h', generate: async units => { again.push(...units); return new Map(); } });
       assert.deepEqual(again.map(unit => unit.question), ['Have you managed people?'], 'a written gap answer is an answer and is never rewritten');
 
-      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { ...gap, headline: 'I ran Kubernetes on a side project.' } });
+      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { ...gap, answer: 'I ran Kubernetes on a side project.' } });
       const edited = (await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).company.cards.find(card => card.id === kubernetes.id);
       assert(edited.gap === false && edited.author === 'user', 'the person\'s own answer is no longer an honest-gap card');
     });
@@ -151,7 +150,7 @@ export default [
       assert.deepEqual(first, { requested: 0, saved: 0, added: 1 });
       assert.deepEqual(seen[0], { units: [], options: { needRole: true, existing: [] } });
       const cards = (await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).company.cards;
-      assert(cards.length === 1 && cards[0].gap === true && cards[0].origin === 'posting' && cards[0].status === 'ready' && cards[0].headline === 'I have not led an incident response.');
+      assert(cards.length === 1 && cards[0].gap === true && cards[0].origin === 'posting' && cards[0].status === 'ready' && cards[0].answer === 'I have not led an incident response.\n\n- Explain how you would learn it\n- Name what carries over');
 
       let asked = 0;
       assert.deepEqual(await fillInterviewQaGaps({ userDataPath: dir, nodeId: 'h', generate: async () => { asked += 1; return { asked: true, gaps: new Map(), added: [] }; } }), { requested: 0, saved: 0, added: 0 });

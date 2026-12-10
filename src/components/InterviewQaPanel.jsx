@@ -12,7 +12,7 @@ function QaSection({ section, company, foundationLinks, mutate, busy, readOnly }
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold" title="Another interview for the same company and posting shows this same set.">{title}</h3><div className="flex gap-2"><ClearAll label={`${company || 'this job'} Q&A`} count={section.cards.length} disabled={busy || readOnly} onClear={() => mutate('clear', scope)}
       consequence="Another interview for the same posting loses them too. The next Prepare writes this tab again." /><button type="button" className={buttonClass} disabled={busy || readOnly || adding} onClick={() => setAdding(true)}>Add card</button></div></div>
     {!section.cards.length && <p className="text-xs text-white/60">No cards yet.</p>}
-    {adding && <CardForm scope={scope} card={{ scope, question: '', variants: [], headline: '', bullets: [], example: '', extensions: [], approach: [], origin: 'user', source: null, author: 'user', status: 'empty', thinEvidence: false }} busy={busy || readOnly}
+    {adding && <CardForm scope={scope} card={{ scope, question: '', variants: [], answer: '', origin: 'user', source: null, author: 'user', status: 'empty' }} busy={busy || readOnly}
       onCancel={() => setAdding(false)} onSave={async draft => { await mutate('add', scope, draft); setAdding(false); }} />}
     {section.cards.map(card => <QaCard key={card.id} card={card} scope={scope} company={company} links={[]} mutate={mutate} busy={busy} readOnly={readOnly} />)}
     {foundationLinks.length > 0 && <div className="space-y-1 border-t border-white/10 pt-2 text-xs text-white/60" aria-label="Asked here before">

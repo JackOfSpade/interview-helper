@@ -204,7 +204,8 @@ verified facts).
   career piece lacks, and reminders that describe the person. A question the
   career text can answer is not a gap and stays empty for the answer writer.
   The card is stored with `gap: true`, shows "Honest gap" in the Q&A panel and
-  leads with the admission; an edit makes it an ordinary card.
+  leads with the admission (shown as free text, like every answer); an edit
+  makes it an ordinary card.
   The answer writer keeps only questions it can answer, so a job far from the
   career often leaves no empty card. So once each time the posting's tab is
   written (`gapQuestionsGeneratedAt` in the posting's Q&A file) the same call also
@@ -259,6 +260,36 @@ are in `src/components/QaCards.jsx`.
   question, so practice counts follow questions that come back with the same
   wording.
 - Unit- and render-tested; not yet run against Claude from the window.
+
+**Answers are free text (2026-12-10, owner's request).** A card shows and
+edits one answer in free text, not a headline, labelled points, example,
+extension points, approach reminders and a thin-evidence warning. The text uses
+a light Markdown subset (`src/components/answerFormat.js`): blank lines between
+paragraphs, `- ` bullets, `1. ` numbered items, `**bold**`, `*italic*`; no HTML
+is interpreted. The editor (`AnswerEditor.jsx`) has Bold, Italic, Bulleted list
+and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
+- An edit saves `answer` with the structured fields emptied and
+  `approach: []`, so no approach reminder is written into it later.
+- The answer writer still stores the structured shape, so its fact checks
+  and repair rounds work as before. `cardAnswerText` in `interviewQaStore.js`
+  turns it into text when it is loaded: the opening line, the points, the
+  example, approach reminders as `- ` lines, and (cards written before
+  2026-12-10 only) extension points after "If there is time:". The practice
+  call and its review read the same text (`preparedAnswerText` prefers
+  `answer`).
+- **The writer chooses the layout (2026-12-10, owner's request: better cue
+  cards).** Each card has a `layout` the writer picks: `points` (an opening
+  line, then bullets), `steps` (an opening line, then numbered steps) or
+  `prose` (the opening line and its sentences as one paragraph). The opening
+  line has no word count, a card has 1–5 points of any reasonable length, and
+  the writer is no longer asked for extension points. Removed: the 10–16 word
+  active first-person headline, the 8–18 word bullets, exactly 2–3 bullets and
+  the unresolved-reference rule. Every factual check stays: each line still
+  cites its career or research pieces with exact quotes, and the claim, candor,
+  interest, why-card, intro, question-fit, duplicate and résumé checks are
+  unchanged. A stored card with no `layout` is shown as points. Unit-tested
+  only; the writer's quality with the new prompt is not measured yet (see
+  `qa-write` in `docs/ai-model-selection.md`).
 
 Each interview's side panel shows two tabs, above them a line with the General
 count and an Open button:

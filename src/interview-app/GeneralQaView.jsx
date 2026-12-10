@@ -17,13 +17,13 @@ const MIN_CARDS_FOR_SEARCH = 8;
 const MORE_BUTTON_ID = 'general-qa-more-actions';
 const REWRITE_NOTICE_ID = 'general-qa-rewrite-notice';
 const FILTERS = [['all', 'All'], ['no-answer', 'No answer yet'], ['gap', 'Honest gap'], ['unpractised', 'Not practised']];
-const NEW_CARD = Object.freeze({ scope: 'foundation', question: '', variants: [], headline: '', bullets: [], example: '', extensions: [], approach: [], origin: 'user', source: null, author: 'user', status: 'empty', thinEvidence: false });
+const NEW_CARD = Object.freeze({ scope: 'foundation', question: '', variants: [], answer: '', origin: 'user', source: null, author: 'user', status: 'empty' });
 
 const baseName = path => String(path || '').split(/[\\/]/u).pop();
 const noAnswer = card => card.status === 'needs-prep' || card.status === 'empty';
 const safeName = value => typeof value === 'string' && value.trim() && value.trim().length <= 180 && !/[\p{Cc}\p{Cf}]/u.test(value) ? value.trim() : null;
 const runIdFor = () => `interview-general-${generateId()}`.replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 64);
-const matches = (card, query) => !query || [card.question, card.headline, ...(card.variants || [])].some(item => String(item || '').toLocaleLowerCase().includes(query));
+const matches = (card, query) => !query || [card.question, card.answer, ...(card.variants || [])].some(item => String(item || '').toLocaleLowerCase().includes(query));
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const FILTER_TEST = { 'no-answer': noAnswer, gap: card => !!card.gap, unpractised: card => !(card.practiced > 0) };
 // careerChoices labels read "file names · where they came from": the chip shows the names, the tooltip the whole label.

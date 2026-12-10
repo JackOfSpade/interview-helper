@@ -55,10 +55,10 @@ function setValue(window, element, value) {
   element.dispatchEvent(new window.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
 }
 
-const card = (id, question, extra = {}) => ({ id, scope: 'foundation', question, variants: [], headline: `${question} headline`, bullets: [{ text: `${id} bullet` }], example: `${id} example`, extensions: [], approach: [], origin: 'catalog', source: null, author: 'generated', status: 'ready', thinEvidence: false, practiced: 0, ...extra });
+const card = (id, question, extra = {}) => ({ id, scope: 'foundation', question, variants: [], answer: `${question} answer\n\n- ${id} first\n- ${id} second`, origin: 'catalog', source: null, author: 'generated', status: 'ready', practiced: 0, ...extra });
 const CARDS = () => [
   card('g1', 'Tell me about yourself.', { practiced: 3, variants: ['Walk me through your résumé.'] }),
-  card('g2', 'What is your biggest weakness?', { headline: '', bullets: [], example: '', status: 'needs-prep' }),
+  card('g2', 'What is your biggest weakness?', { answer: '', status: 'needs-prep' }),
   card('g3', 'Describe a project you led.', { gap: true, author: 'user' }),
   card('g4', 'Why are you leaving?', { practiced: 1 }),
 ];
@@ -96,7 +96,10 @@ export default [
           assert(options(window)[0].textContent.includes('Tell me about yourself.') && options(window)[0].querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a row shows the question and its practised badge');
           assert(options(window)[1].textContent.includes('no answer') && options(window)[2].textContent.includes('honest gap') && options(window)[2].textContent.includes('edited by you'), 'rows carry the small markers');
           const open = detail(window);
-          assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. headline') && open.textContent.includes('g1 example') && open.textContent.includes('Question variants (1)'), 'the detail shows the selected card in full');
+          assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. answer') && open.textContent.includes('Question variants (1)'), 'the detail shows the selected card in full');
+          const answerList = open.querySelector('[data-testid="qa-answer"] ul');
+          assert(answerList && answerList.querySelectorAll('li').length === 2 && answerList.textContent === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
+          assert(!body(window).includes('Thin evidence') && !open.textContent.includes('Example') && !open.textContent.includes('Approach reminders'), 'the old thin-evidence, Example and approach parts are gone');
           assert(button(open, 'Edit') && button(open, 'Delete'), 'the detail offers Edit and Delete');
           await act(bundle, async () => { options(window)[1].click(); });
           assert(detail(window).querySelector('h3').textContent === 'What is your biggest weakness?' && detail(window).textContent.includes('No prepared answer yet. Write your own answer here.'), 'clicking a row selects it');
@@ -116,6 +119,8 @@ export default [
           assert(options(window).length === 1 && options(window)[0].textContent.includes('biggest weakness'), 'search is case-insensitive over the question');
           await act(bundle, async () => { setValue(window, search, 'résumé'); });
           assert(options(window).length === 1 && options(window)[0].textContent.includes('Tell me about yourself'), 'search also reads variants');
+          await act(bundle, async () => { setValue(window, search, 'g7 SECOND'); });
+          assert(options(window).length === 1 && options(window)[0].textContent.includes('What are you most proud of?'), 'search also reads the answer text');
           await act(bundle, async () => { setValue(window, search, 'zzz'); });
           assert(options(window).length === 0 && body(window).includes('No question matches.'), 'no match is explained');
           await act(bundle, async () => { setValue(window, search, ''); });
@@ -162,15 +167,17 @@ export default [
           await act(bundle, async () => { button(detail(window), 'Edit').click(); });
           const form = detail(window).querySelector('form');
           assert(form.textContent.includes('General edits apply to every interview.'), 'the edit form warns the set is shared');
-          const headline = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Headline')).querySelector('textarea');
-          await act(bundle, async () => { setValue(window, headline, 'New headline'); });
+          assert(![...form.querySelectorAll('label')].some(item => /^(Headline|Example|Approach)/.test(item.textContent)) && !form.textContent.includes('Recall bullets'), 'the form no longer has the old structured fields');
+          const answer = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Answer')).querySelector('textarea');
+          assert(form.querySelector('[role="toolbar"][aria-label="Answer formatting"]') && answer.value.includes('g1 first'), 'the Answer textarea starts with the saved answer and has a formatting toolbar');
+          await act(bundle, async () => { setValue(window, answer, 'New answer'); });
           await act(bundle, async () => { button(form, 'Save').click(); });
           await settle(bundle);
-          assert(calls.length === 1 && calls[0][0] === 'save' && JSON.stringify(Object.keys(calls[0][1])) === '["card"]' && calls[0][1].card.id === 'g1' && calls[0][1].card.headline === 'New headline' && calls[0][1].card.scope === 'foundation', `save carries only the card, got ${JSON.stringify(calls[0])}`);
-          assert(detail(window).querySelector('form [role="alert"]').textContent === 'Disk full. Your text has been kept.' && headline.value === 'New headline', 'a failed save shows the reason and keeps the text');
+          assert(calls.length === 1 && calls[0][0] === 'save' && JSON.stringify(Object.keys(calls[0][1])) === '["card"]' && calls[0][1].card.id === 'g1' && calls[0][1].card.answer === 'New answer' && calls[0][1].card.scope === 'foundation', `save carries only the card, got ${JSON.stringify(calls[0])}`);
+          assert(detail(window).querySelector('form [role="alert"]').textContent === 'Disk full. Your text has been kept.' && answer.value === 'New answer', 'a failed save shows the reason and keeps the text');
           await act(bundle, async () => { button(form, 'Save').click(); });
           await settle(bundle);
-          assert(!detail(window).querySelector('form') && detail(window).textContent.includes('New headline') && detail(window).querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a saved edit shows and keeps the practised count');
+          assert(!detail(window).querySelector('form') && detail(window).textContent.includes('New answer') && detail(window).querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a saved edit shows and keeps the practised count');
           assert(events.length === 1, 'a change tells the interview panels through general-qa-changed');
 
           // A search that the new card will not match is active when it is added.
@@ -181,7 +188,7 @@ export default [
           await act(bundle, async () => { setValue(window, addForm.querySelector('input'), 'What motivates you?'); });
           await act(bundle, async () => { button(addForm, 'Save').click(); });
           await settle(bundle);
-          assert(calls[2][0] === 'add' && calls[2][1].card.question === 'What motivates you?' && !calls[2][1].card.id, 'Add sends the card without an id');
+          assert(calls[2][0] === 'add' && calls[2][1].card.question === 'What motivates you?' && !calls[2][1].card.id && calls[2][1].card.answer === '' && !('headline' in calls[2][1].card) && !('bullets' in calls[2][1].card), 'Add sends the card without an id, with an empty answer and no structured fields');
           assert(detail(window).querySelector('h3').textContent === 'What motivates you?' && options(window).length === 9, 'the new card is listed and selected');
           assert(window.document.querySelector('input[aria-label="Search questions"]').value === '', 'adding a card clears the search so the new card is not hidden');
 

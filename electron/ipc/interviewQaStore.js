@@ -5,8 +5,11 @@
  * company and posting share that set, its technical topics and its practice
  * state; see bindInterviewQaPosting.
  *
- * Cards keep the sealed answer-bank card shape (headline/bullets/example with
- * evidence IDs) plus `scope`, `origin`, `source`, `author` and `status`.
+ * A card the person edited or wrote holds a free-text `answer` (its structured
+ * fields are empty and `approach` is always `[]`, so Prepare never adds reminders).
+ * A generated card keeps the sealed answer-bank card shape (headline/bullets/
+ * example with evidence IDs). Both are shown as text through cardAnswerText.
+ * Every card also has `scope`, `origin`, `source`, `author` and `status`.
  *
  * Preparation writes EMPTY TABS ONLY: a set that holds any card is left
  * exactly as it is, and a set with no cards is written in full. A deleted
@@ -29,8 +32,6 @@ const MAX_CARDS = 80;
 const MAX_QUESTION = 300;
 const MAX_LINE = 600;
 const MAX_EXAMPLE = 1200;
-const MAX_BULLETS = 6;
-const MAX_EXTENSIONS = 6;
 const MAX_VARIANTS = 8;
 const MAX_APPROACH = 6;
 const MAX_APPROACH_LINE = 200;
@@ -65,9 +66,46 @@ export function approachOf(card) {
     .filter(item => item.text && text(item.text, MAX_APPROACH_LINE) && text(item.example, MAX_EXAMPLE)).slice(0, MAX_APPROACH);
 }
 
-/** A card is answered when its headline, any bullet or its example has text. */
+const MAX_ANSWER = 8000;
+const answerOf = card => (typeof card?.answer === 'string' ? card.answer.trim() : '');
+
+/**
+ * A card's answer as free text. A card the person wrote holds `answer` and it is returned as written.
+ * A generated card holds the structured shape, composed as paragraphs separated by a blank line:
+ * the headline, the bullets as "- " lines (a "steps" layout numbers them, a "prose" layout joins them
+ * with the headline into one paragraph), the example, the approach reminders as "- " lines (with
+ * their example), then "If there is time:" and the extension points. A line identical to an earlier one is dropped.
+ */
+export function cardAnswerText(card) {
+  const written = answerOf(card);
+  if (written) return written;
+  const seen = new Set();
+  const fresh = line => { if (!line || seen.has(line)) return false; seen.add(line); return true; };
+  const list = (items, format = line => line) => items.filter(fresh).map(line => `- ${format(line)}`);
+  const blocks = [];
+  const headline = statementText(card?.headline);
+  const opening = fresh(headline) ? headline : '';
+  const spoken = (Array.isArray(card?.bullets) ? card.bullets : []).map(statementText).filter(fresh);
+  // A generated card says how it reads: numbered steps, one paragraph, or (also when it says nothing) "- " points.
+  if (card?.layout === 'prose') {
+    const paragraph = [opening, ...spoken].filter(Boolean).join(' ');
+    if (paragraph) blocks.push(paragraph);
+  } else {
+    if (opening) blocks.push(opening);
+    if (spoken.length) blocks.push(spoken.map((line, index) => (card?.layout === 'steps' ? `${index + 1}. ${line}` : `- ${line}`)).join('\n'));
+  }
+  const example = statementText(card?.example);
+  if (fresh(example)) blocks.push(example);
+  const approach = approachOf(card).filter(item => fresh(item.text)).map(item => `- ${item.text}${item.example ? ` (for example: ${item.example})` : ''}`);
+  if (approach.length) blocks.push(approach.join('\n'));
+  const extensions = list((Array.isArray(card?.extensions) ? card.extensions : []).map(statementText));
+  if (extensions.length) blocks.push(['If there is time:', ...extensions].join('\n'));
+  return blocks.join('\n\n');
+}
+
+/** A card is answered when its answer text, headline, any bullet or its example has text. */
 export function isAnsweredCard(card) {
-  return !!(statementText(card?.headline) || (card?.bullets || []).some(item => statementText(item)) || statementText(card?.example));
+  return !!(answerOf(card) || statementText(card?.headline) || (card?.bullets || []).some(item => statementText(item)) || statementText(card?.example));
 }
 
 function cardStatus(card) {
@@ -230,18 +268,13 @@ function toQaCard(card, scope) {
   return {
     id: card.id, scope, question: card.question,
     variants: Array.isArray(card.variants) ? card.variants.filter(item => typeof item === 'string').slice(0, MAX_VARIANTS) : [],
-    headline: statementText(card.headline),
-    bullets: (card.bullets || []).map(item => ({ ...(typeof item?.stage === 'string' ? { stage: item.stage } : {}), text: statementText(item) })).filter(item => item.text),
-    example: statementText(card.example),
-    extensions: (card.extensions || []).map((item, index) => ({ id: typeof item?.id === 'string' ? item.id : `ext-${index + 1}`, text: statementText(item) })).filter(item => item.text),
-    approach: approachOf(card),
+    answer: cardAnswerText(card),
     origin: ORIGINS.has(card.origin) ? card.origin : 'catalog',
     source: card.source && typeof card.source.url === 'string' ? { url: card.source.url, date: String(card.source.date || 'unknown'), quote: String(card.source.quote || '') } : null,
     author: card.author === 'user' ? 'user' : 'generated',
     status: cardStatus(card),
     // The kind of answer the question asks for, when the writer said (it orders the practice).
     ...(INTERVIEW_CARD_KIND_NAMES.includes(card.kind) ? { kind: card.kind } : {}),
-    thinEvidence: card.thinEvidence === true,
     // An honest-gap answer: the career text does not show what the question asks about.
     gap: card.gap === true && isAnsweredCard(card),
   };
@@ -275,12 +308,6 @@ export async function loadInterviewQa({ userDataPath, nodeId }) {
 
 // ------------------------------------------------------------- user edits --
 
-function userStatement(value, max) {
-  const value_ = typeof value === 'string' ? value.trim() : '';
-  if (!text(value_, max)) throw new Error('This Q&A text is too long or contains unsupported characters.');
-  return { text: value_, evidenceIds: [], quotes: [] };
-}
-
 /** Validate and normalize a user edit payload into the stored card shape. */
 function userCardFromPayload(payload, { id }) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('This Q&A card is invalid.');
@@ -288,21 +315,19 @@ function userCardFromPayload(payload, { id }) {
   if (!question || !text(question, MAX_QUESTION)) throw new Error('Write a question (up to 300 characters) before saving.');
   const variants = (Array.isArray(payload.variants) ? payload.variants : []).map(item => String(item || '').trim()).filter(Boolean);
   if (variants.length > MAX_VARIANTS || variants.some(item => !text(item, MAX_QUESTION))) throw new Error('Keep at most 8 short question variants.');
-  const bullets = (Array.isArray(payload.bullets) ? payload.bullets : []).map(item => (typeof item === 'string' ? item : item?.text) || '').map(item => item.trim()).filter(Boolean);
-  if (bullets.length > MAX_BULLETS) throw new Error('Keep at most 6 recall bullets.');
-  const extensions = (Array.isArray(payload.extensions) ? payload.extensions : []).map(item => (typeof item === 'string' ? item : item?.text) || '').map(item => item.trim()).filter(Boolean);
-  if (extensions.length > MAX_EXTENSIONS) throw new Error('Keep at most 6 extension points.');
-  const approach = (Array.isArray(payload.approach) ? payload.approach : [])
-    .map(item => ({ text: String((typeof item === 'string' ? item : item?.text) || '').trim(), example: String((typeof item === 'string' ? '' : item?.example) || '').trim() })).filter(item => item.text);
-  if (approach.length > MAX_APPROACH || approach.some(item => !text(item.text, MAX_APPROACH_LINE) || !text(item.example, MAX_EXAMPLE))) throw new Error('Keep at most 6 short approach reminders.');
+  const answer = typeof payload.answer === 'string' ? payload.answer.trim() : '';
+  if (payload.answer !== undefined && payload.answer !== null && typeof payload.answer !== 'string') throw new Error('This answer is too long (up to 8000 characters) or contains unsupported characters.');
+  if (!text(answer, MAX_ANSWER)) throw new Error('This answer is too long (up to 8000 characters) or contains unsupported characters.');
   return {
     id, question, variants,
-    headline: userStatement(payload.headline || '', MAX_LINE),
-    bullets: bullets.map(item => ({ stage: 'point', ...userStatement(item, MAX_LINE) })),
-    example: userStatement(payload.example || '', MAX_EXAMPLE),
-    extensions: extensions.map((item, index) => ({ id: `user-ext-${index + 1}`, ...userStatement(item, MAX_LINE) })),
-    // Always present after an edit: an emptied list means "none", not "not yet written".
-    approach,
+    // The person's own words as free text; the structured fields stay empty so older readers are safe.
+    answer,
+    headline: { text: '', evidenceIds: [], quotes: [] },
+    bullets: [],
+    example: { text: '', evidenceIds: [], quotes: [] },
+    extensions: [],
+    // Always present: a card the person wrote never gets approach reminders written later.
+    approach: [],
     consistency: { consistentWithResume: false, resumeQuote: '' },
     thinEvidence: false,
     author: 'user', updatedAt: new Date().toISOString(),
@@ -322,9 +347,6 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     if (store.cards.some(item => item.id !== previous.id && normalizeQuestion(item.question) === normalizeQuestion(edited.question))) {
       throw new Error('That question is already in this section.');
     }
-    // No reminders before and none now means "not written yet", so the next
-    // Prepare may still write them; an emptied list stays empty.
-    if (!edited.approach.length && !Array.isArray(previous.approach)) delete edited.approach;
     // The kind of answer the question asks for survives an edit of its words.
     store.cards[index] = { ...edited, ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
     await writeStore(userDataPath, scope, nodeId, store);
@@ -339,8 +361,6 @@ export async function addInterviewQaCard({ userDataPath, nodeId, scope, card }) 
     if (store.cards.length >= MAX_CARDS) throw new Error('This Q&A section is full. Delete a card first.');
     const added = userCardFromPayload(card, { id: `user-${crypto.randomBytes(6).toString('hex')}` });
     if (store.cards.some(item => normalizeQuestion(item.question) === normalizeQuestion(added.question))) throw new Error('That question is already in this section.');
-    // A new question with no reminders is still open for the next Prepare to write them.
-    if (!added.approach.length) delete added.approach;
     store.cards.push({ ...added, origin: 'user', source: null });
     store.tombstones = store.tombstones.filter(item => item !== normalizeQuestion(added.question));
     await writeStore(userDataPath, scope, nodeId, store);

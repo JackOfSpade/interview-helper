@@ -28,7 +28,7 @@ async function withHandlers(fn, { bundles = {} } = {}) {
   try { return await fn({ root, call: (channel, args) => handlers.get(channel)({}, args), validators, counts, adopted, recorded, warnings }); }
   finally { await fs.promises.rm(root, { recursive: true, force: true }); }
 }
-const card = question => ({ question, variants: [], headline: 'A headline.', bullets: [], example: '', extensions: [] });
+const card = question => ({ question, variants: [], answer: 'A headline.' });
 const qaArgs = (extra = {}) => ({ nodeId: 'node-1', snapshotId: null, canonicalJobUrl: null, bundleArtifactId: null, ...extra });
 const bundleFor = company => ({ job: { company, title: 'Engineer' } });
 
@@ -84,7 +84,8 @@ export default [
       const id = added.cards[0].id;
       assert.deepEqual([added.status, added.cards.length, added.cards[0].practiced], ['ready', 1, 0]);
       counts.set('general', { [id]: 4 }); counts.set('node-1', { [id]: 9 });
-      const saved = await call('save-general-qa-card', { card: { ...added.cards[0], headline: 'Edited.' } });
+      const saved = await call('save-general-qa-card', { card: { ...added.cards[0], answer: 'Edited.' } });
+      assert.equal(saved.cards[0].answer, 'Edited.');
       assert.equal(saved.cards[0].practiced, 4, 'General counts come from the general bucket');
       assert.equal((await call('load-general-qa', {})).cards[0].practiced, 4);
       await call('add-general-qa-card', { card: card('What do you do when plans change?') });

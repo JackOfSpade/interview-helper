@@ -71,21 +71,20 @@ export default [
       assert.deepEqual(first, { requested: 1, saved: 1 });
       assert.deepEqual(asked[0].lines.map(line => line.id), ['headline[0]', 'bullets[0]', 'example[0]']);
       const [stored] = await allCards(dir);
-      assert.deepEqual(stored.approach, [{ text: 'Split work into small tasks', example: HEADLINE }, { text: 'Say what will slip', example: '' }], 'an example that is not a current line of the card is not kept');
+      assert(stored.answer.endsWith(`\n\n- Split work into small tasks (for example: ${HEADLINE})\n- Say what will slip`), 'an example that is not a current line of the card is not kept');
       const shown = stored;
       const again = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: 'h', generate: async () => { throw new Error('every card was already considered'); } });
       assert.deepEqual(again, { requested: 0, saved: 0 });
-      // The person's own list replaces the generated one, and an emptied list stays empty.
-      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: shown.scope, card: { ...shown, approach: [{ text: 'My own reminder', example: '' }, { text: '  ', example: '' }] } });
-      assert.deepEqual((await allCards(dir))[0].approach, [{ text: 'My own reminder', example: '' }]);
-      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: shown.scope, card: { ...shown, approach: [] } });
-      const cleared = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: 'h', generate: async () => { throw new Error('a cleared list must not be refilled'); } });
+      // An edit replaces the generated reminders with the person's own words: the approach list is emptied and stays empty.
+      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: shown.scope, card: { ...shown, answer: 'My own words.' } });
+      assert.equal((await allCards(dir))[0].answer, 'My own words.', 'the generated reminders are gone from the shown answer');
+      const cleared = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: 'h', generate: async () => { throw new Error('an edited card must not be refilled'); } });
       assert.deepEqual(cleared, { requested: 0, saved: 0 });
-      // A question the person adds themself, with no answer, gets reminders on the next Prepare.
+      // A question the person adds themself never gets reminders either.
       await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'How do you handle stress?' } });
-      const added = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: 'h', generate: async units => new Map(units.map(unit => [unit.id, [{ text: 'Name the pressure aloud', example: '' }, { text: 'Pick one next step', example: '' }]])) });
-      assert.deepEqual(added, { requested: 1, saved: 1 });
-      assert.deepEqual((await allCards(dir)).find(item => item.question === 'How do you handle stress?').approach.map(item => item.text), ['Name the pressure aloud', 'Pick one next step']);
+      const added = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: 'h', generate: async () => { throw new Error('a card the person added must not be offered'); } });
+      assert.deepEqual(added, { requested: 0, saved: 0 });
+      assert.equal((await allCards(dir)).find(item => item.question === 'How do you handle stress?').answer, '');
     });
   } },
   { name: 'interview last role: the most recent role leads the choices and the prompt', run() {

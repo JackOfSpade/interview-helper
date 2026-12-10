@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  addInterviewQaCard, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
+  addInterviewQaCard, cardAnswerText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
   loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
 } from '../../electron/ipc/interviewQaStore.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
@@ -18,6 +18,8 @@ const card = (id, question, headline) => ({
   example: statement(`${headline} example`), extensions: [], consistency: { consistentWithResume: true, resumeQuote: '' }, thinEvidence: false,
 });
 const bank = (...cards) => ({ cards });
+// The first paragraph of a projected card's answer is its headline.
+const firstParagraph = item => item.answer.split('\n\n')[0];
 async function userData(fn) {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ic-interview-qa-'));
   try { return await fn(directory); } finally { await fs.promises.rm(directory, { recursive: true, force: true }); }
@@ -49,9 +51,9 @@ export default [
       const stored = JSON.parse(await fs.promises.readFile(path.join(dir, 'interview-helper-qa', 'foundation.json'), 'utf8'));
       assert(stored.cards.every(item => !('set' in item) && typeof item.kind === 'string'), 'the file implies the set; the kind is kept');
       const intro = qa.foundation.cards[0];
-      const edited = await saveInterviewQaCard({ userDataPath: dir, nodeId: 'helper-a', scope: 'foundation', card: { ...intro, question: 'Please introduce yourself first.', headline: 'My own intro.', bullets: [] } });
+      const edited = await saveInterviewQaCard({ userDataPath: dir, nodeId: 'helper-a', scope: 'foundation', card: { ...intro, question: 'Please introduce yourself first.', answer: 'My own intro.' } });
       assert.equal(edited.cards[0].kind, 'intro', 'an edit of the words keeps the kind');
-      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: 'helper-a', scope: 'foundation', card: { question: 'A question I wrote myself?', variants: [], headline: 'Mine.', bullets: [], example: '', extensions: [] } });
+      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: 'helper-a', scope: 'foundation', card: { question: 'A question I wrote myself?', variants: [], answer: 'Mine.' } });
       assert(!('kind' in added.cards.at(-1)), 'a card the person adds has no kind until it is read through its wording');
       const again = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'helper-a', bank: bank(own('z', 'general', 'other', 'Another general question for you?', 'x')) });
       assert.equal(again.foundation.cards.length, 3, 'a tab with cards is still left as it is');
@@ -66,7 +68,7 @@ export default [
       assert.equal(qa.company.company, 'Discord');
       assert.equal(qa.foundation.status, 'ready');
       const other = await loadInterviewQa({ userDataPath: dir, nodeId: 'helper-b' });
-      assert.deepEqual(other.foundation.cards.map(item => item.headline), ['I build tools.'], 'a second helper sees the same foundation set');
+      assert.deepEqual(other.foundation.cards.map(firstParagraph), ['I build tools.'], 'a second helper sees the same foundation set');
       assert.deepEqual(other.company.cards, [], 'company Q&A belongs to one helper');
       const stat = await fs.promises.stat(path.join(dir, 'interview-helper-qa', 'foundation.json'));
       assert.equal(stat.mode & 0o077, 0, 'store files are private');
@@ -78,10 +80,10 @@ export default [
       assert.deepEqual(await emptyInterviewQaScopes({ userDataPath: dir, nodeId: 'h' }), []);
       const loaded = await loadInterviewQa({ userDataPath: dir, nodeId: 'h' });
       const why = loaded.company.cards.find(item => item.question === 'Why are you interested in this role?');
-      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { ...why, headline: 'My own why.', bullets: [{ text: 'My own bullet.' }], example: '' } });
+      await saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { ...why, answer: 'My own why.\n\n- My own bullet.' } });
       const lead = loaded.company.cards.find(item => item.question === 'Describe your approach to leadership.');
       await deleteInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', cardId: lead.id });
-      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'How do you adapt to change?', variants: [], headline: '', bullets: [], example: '', extensions: [] } });
+      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'How do you adapt to change?', variants: [], answer: '' } });
       const before = await loadInterviewQa({ userDataPath: dir, nodeId: 'h' });
       const again = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h',
         bank: bank(card('intro', 'Tell me about yourself.', 'NEW intro.'), card('project', 'Walk me through a project.', 'NEW project.'), card('why-role', 'Why are you interested in this role?', 'NEW why.'), card('lead', 'Describe your approach to leadership.', 'NEW lead.'), card('pressure', 'How do you work under pressure?', 'New pressure.'), card('adapt', 'How do you adapt to change?', 'New adapt.')),
@@ -89,8 +91,8 @@ export default [
           { question: 'Why this job?', sourceUrl: 'https://example.test/b', sourceDate: '2026', evidenceQuote: 'q', target: 'company', cardQuestion: 'Why are you interested in this role?' },
           { question: 'Tell us about you', sourceUrl: 'https://example.test/a', sourceDate: 'unknown', evidenceQuote: 'q', target: 'foundation', cardQuestion: 'Tell me about yourself.' }] });
       assert.deepEqual(again, before, 'neither tab changes: no new card, no added wording, no filled answer, no link');
-      assert.equal(again.foundation.cards.length, 1); assert.equal(again.foundation.cards[0].headline, 'Original intro.');
-      assert.equal(again.company.cards.find(item => item.question === 'Why are you interested in this role?').headline, 'My own why.');
+      assert.equal(again.foundation.cards.length, 1); assert.equal(firstParagraph(again.foundation.cards[0]), 'Original intro.');
+      assert.equal(again.company.cards.find(item => item.question === 'Why are you interested in this role?').answer, 'My own why.\n\n- My own bullet.');
       assert(!again.company.cards.some(item => item.question === 'Describe your approach to leadership.'), 'a deleted question does not come back while the tab has cards');
       assert.equal(again.company.cards.find(item => item.question === 'How do you adapt to change?').status, 'empty', 'an empty card in a tab that has cards is not filled');
     });
@@ -110,8 +112,8 @@ export default [
       assert.deepEqual(await emptyInterviewQaScopes({ userDataPath: dir, nodeId: 'h' }), ['company']);
       const again = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h',
         bank: bank(card('intro', 'Tell me about yourself.', 'NEW intro.'), card('project', 'Walk me through a project.', 'NEW project.'), card('why-role', 'Why are you interested in this role?', 'NEW why.'), card('lead', 'Describe your approach to leadership.', 'NEW lead.')) });
-      assert.deepEqual(again.foundation.cards.map(item => item.headline), ['Original intro.'], 'General has cards and stays as it is');
-      assert.deepEqual(again.company.cards.map(item => item.headline).sort(), ['NEW lead.', 'NEW why.'], 'the emptied tab is written again, deleted questions included');
+      assert.deepEqual(again.foundation.cards.map(firstParagraph), ['Original intro.'], 'General has cards and stays as it is');
+      assert.deepEqual(again.company.cards.map(firstParagraph).sort(), ['NEW lead.', 'NEW why.'], 'the emptied tab is written again, deleted questions included');
     });
   } },
   { name: 'interview Q&A: disclosures become variants, foundation links or needs-prep cards when the posting tab is written', async run() {
@@ -125,7 +127,7 @@ export default [
       ];
       const qa = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', bank: bank(card('pressure', 'How do you work under pressure?', 'I prioritize.'), card('why-company', 'Why are you interested in this company?', 'Discord reaches millions.')), disclosureMapping: mapping });
       const pressure = qa.company.cards.find(item => item.question === 'How do you work under pressure?');
-      assert.equal(pressure.headline, 'I prioritize.'); assert.equal(pressure.author, 'generated');
+      assert.equal(firstParagraph(pressure), 'I prioritize.'); assert.equal(pressure.author, 'generated');
       const why = qa.company.cards.find(item => item.question === 'Why are you interested in this company?');
       assert(why.variants.includes('Why Discord?') && why.origin === 'disclosed' && why.source.url === 'https://example.test/b');
       const design = qa.company.cards.find(item => item.question === 'Design a rate limiter for chat messages.');
@@ -151,17 +153,17 @@ export default [
     await userData(async dir => {
       await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', company: 'Acme', bank: bank(card('why', 'Why are you interested in this company?', 'Acme ships fast.')),
         disclosureMapping: [{ question: 'Tell us about you', sourceUrl: 'https://example.test/a', sourceDate: 'unknown', evidenceQuote: 'q', target: 'foundation', cardQuestion: 'Tell me about yourself.' }] });
-      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'My own note?', headline: 'Mine.' } });
+      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'My own note?', answer: 'Mine.' } });
       assert.deepEqual(await emptyInterviewQaScopes({ userDataPath: dir, nodeId: 'h', company: 'Acme Inc.' }), ['foundation'], 'the same company with cards is not empty');
       assert.deepEqual(await emptyInterviewQaScopes({ userDataPath: dir, nodeId: 'h', company: 'Globex' }), ['foundation', 'company'], 'a set re-pointed at another company is written again');
       const next = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', company: 'Globex', bank: bank(card('why', 'Why are you interested in this company?', 'Globex scales.')) });
-      assert.equal(next.company.cards.find(item => item.question === 'Why are you interested in this company?').headline, 'Globex scales.', 'the new company answer replaces the old one');
+      assert.equal(firstParagraph(next.company.cards.find(item => item.question === 'Why are you interested in this company?')), 'Globex scales.', 'the new company answer replaces the old one');
       assert(next.company.cards.some(item => item.question === 'My own note?'), 'the person\'s card stays');
       assert.deepEqual(next.company.foundationLinks, []);
       // A spelling variant or a placeholder for the same company changes nothing.
       const same = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', company: 'Globex, Inc.', bank: bank(card('why', 'Why are you interested in this company?', 'Other text.')),
         disclosureMapping: [{ question: 'Tell us about you', sourceUrl: 'https://example.test/a', sourceDate: 'unknown', evidenceQuote: 'q', target: 'foundation', cardQuestion: 'Tell me about yourself.' }] });
-      assert.equal(same.company.cards.find(item => item.question === 'Why are you interested in this company?').headline, 'Globex scales.');
+      assert.equal(firstParagraph(same.company.cards.find(item => item.question === 'Why are you interested in this company?')), 'Globex scales.');
       const placeholder = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', company: 'Unknown company', bank: bank() });
       assert.deepEqual(placeholder.company.foundationLinks, [], 'a tab that has cards gains no link');
       assert.equal(placeholder.company.company, 'Globex, Inc.', 'a placeholder never overwrites a real name');
@@ -169,8 +171,8 @@ export default [
   } },
   { name: 'interview Q&A: editing a card to another card\'s question is refused', async run() {
     await userData(async dir => {
-      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'First question?', headline: 'A.' } });
-      const both = await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'Second question?', headline: 'B.' } });
+      await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'First question?', answer: 'A.' } });
+      const both = await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'Second question?', answer: 'B.' } });
       const second = both.cards.find(item => item.question === 'Second question?');
       await assert.rejects(saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { ...second, question: 'first question' } }), /already in this section/);
     });
@@ -178,14 +180,14 @@ export default [
   { name: 'interview Q&A: user edits are bounds-checked and stored without citations', async run() {
     await userData(async dir => {
       await assert.rejects(addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: '' } }), /Write a question/);
-      await assert.rejects(addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'Q?', bullets: Array.from({ length: 7 }, () => 'b') } }), /at most 6/);
+      await assert.rejects(addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'Q?', answer: 'b'.repeat(8001) } }), /too long \(up to 8000 characters\)/);
       await assert.rejects(addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'nope', card: { question: 'Q?' } }), /section is invalid/);
       await assert.rejects(saveInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { id: 'missing', question: 'Q?' } }), /no longer exists/);
-      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'What would you change about Discord?', headline: 'Faster onboarding.', bullets: ['One'], extensions: ['Extra'] } });
+      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'What would you change about Discord?', answer: 'Faster onboarding.\n\n- One\n- Extra' } });
       assert.match(added.cards[0].id, /^user-[a-f0-9]{12}$/u);
       await assert.rejects(addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'company', card: { question: 'what would you change about discord' } }), /already in this section/);
       const stored = (await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).company.cards[0];
-      assert.equal(stored.headline, 'Faster onboarding.');
+      assert.equal(stored.answer, 'Faster onboarding.\n\n- One\n- Extra');
       assert.equal(stored.author, 'user');
     });
   } },
@@ -608,9 +610,9 @@ export default [
       const kept = await fillInterviewQaGeneral({ userDataPath: dir, careerSnapshotId: OTHER, bank: bank(own('y1', 'A brand new general question for you?', 'New.')) });
       assert(kept.kept === true && kept.written === 0 && kept.cards.length === 2 && kept.careerSnapshotId === SNAP, 'a set with cards is kept');
       // A card edited and one added by hand, then an explicit replace.
-      const edited = await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...first.cards[0], headline: 'Edited by me.' } });
-      assert.equal(edited.cards[0].headline.text ?? edited.cards[0].headline, 'Edited by me.');
-      await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'A question I wrote myself?', variants: [], headline: 'Mine.', bullets: [], example: '', extensions: [] } });
+      const edited = await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...first.cards[0], answer: 'Edited by me.\n\n- one\n- two' } });
+      assert.equal(edited.cards[0].answer, 'Edited by me.\n\n- one\n- two');
+      await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'A question I wrote myself?', variants: [], answer: 'Mine.' } });
       await deleteQaCard({ userDataPath: dir, scope: 'foundation', cardId: first.cards[1].id });
       const replaced = await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: OTHER, bank: bank(
         own('z1', 'Tell me about a piece of work you are proud of?', 'A fresh answer.'), own('z2', 'How do you handle a disagreement at work?', 'A fresh disagreement answer.')) });
@@ -639,15 +641,15 @@ export default [
   { name: 'interview Q&A: General card operations and the foundation-only fills need no interview and touch no posting store', async run() {
     await userData(async dir => {
       const SNAP = 'a'.repeat(64);
-      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'What do you do when plans change?', variants: [], headline: 'I adapt.', bullets: [], example: '', extensions: [] } });
+      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'What do you do when plans change?', variants: [], answer: 'I adapt.' } });
       const id = added.cards[0].id;
-      const saved = await saveInterviewQaCard({ userDataPath: dir, nodeId: undefined, scope: 'foundation', card: { ...added.cards[0], headline: 'I adapt quickly.' } });
+      const saved = await saveInterviewQaCard({ userDataPath: dir, nodeId: undefined, scope: 'foundation', card: { ...added.cards[0], answer: 'I adapt quickly.' } });
       assert.equal(saved.cards.length, 1);
       const { fillInterviewQaApproaches, fillInterviewQaGaps } = await import('../../electron/ipc/interviewQaStore.js');
       const asked = [];
       const approaches = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: null, scopes: ['foundation'], generate: async units => { asked.push(units.map(unit => unit.id)); return new Map(units.map(unit => [unit.id, []])); } });
-      assert.deepEqual([approaches.requested, approaches.saved, asked[0]], [1, 1, [`foundation:${id}`]]);
-      await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'Something nobody wrote an answer for?', variants: [], headline: '', bullets: [], example: '', extensions: [] } });
+      assert.deepEqual([approaches.requested, approaches.saved, asked.length], [0, 0, 0], 'a card the person wrote keeps approach [] and is never offered for reminders');
+      await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'Something nobody wrote an answer for?', variants: [], answer: '' } });
       let seen = null;
       const gaps = await fillInterviewQaGaps({ userDataPath: dir, nodeId: null, scopes: ['foundation'], generate: async (units, options) => { seen = { units, options }; return new Map(); } });
       assert.equal(gaps.requested, 0, 'a card the person wrote is never offered for a gap answer');
@@ -657,6 +659,66 @@ export default [
       assert.equal(deleted.cards.length, 1);
       const generated = await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: SNAP, bank: bank({ ...card('a', 'Tell me about a piece of work you are proud of?', 'x'), set: 'general', kind: 'other' }, { ...card('b', 'What would you want an interviewer to know about you?', ''), set: 'general', headline: statement(''), bullets: [], example: statement('') }) });
       assert.equal(generated.cards.length, 1, 'an unanswered card is never written');
+    });
+  } },
+  { name: 'interview Q&A answer text: structured cards compose into free text in order, with no stage labels', run() {
+    const structured = {
+      headline: statement('I lead calmly.'), bullets: [{ stage: 'point', ...statement('Split the work.') }, { stage: 'point', ...statement('Fix the riskiest part.') }],
+      example: statement('At Acme I fixed the import.'), extensions: [{ id: 'e1', ...statement('Mention the rota.') }],
+      approach: [{ text: 'Say what will slip', example: 'We cut a feature.' }, { text: 'Stay calm', example: '' }],
+    };
+    assert.equal(cardAnswerText(structured), [
+      'I lead calmly.', '- Split the work.\n- Fix the riskiest part.', 'At Acme I fixed the import.',
+      '- Say what will slip (for example: We cut a feature.)\n- Stay calm', 'If there is time:\n- Mention the rota.',
+    ].join('\n\n'));
+    assert(!/point:/u.test(cardAnswerText(structured)), 'no stage label is written');
+    assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'Only a bullet.' }], example: statement('') }), '- Only a bullet.', 'empty blocks are skipped');
+    assert.equal(cardAnswerText({ headline: statement('Same.'), bullets: [{ text: 'Same.' }, { text: 'Other.' }], example: statement('Other.') }), 'Same.\n\n- Other.', 'a line identical to an earlier one is dropped');
+    assert.equal(cardAnswerText({ headline: statement('Ignored.'), bullets: [{ text: 'Ignored too.' }], answer: '  My words\n\n- one\n- two  ' }), 'My words\n\n- one\n- two', 'a written answer wins over the structured fields');
+    assert.equal(cardAnswerText({ headline: statement('Used.'), answer: '   ' }), 'Used.', 'a blank answer falls back to the structured fields');
+    assert.equal(cardAnswerText({ headline: statement('Thin.'), thinEvidence: true }), 'Thin.', 'thin evidence is never mentioned');
+  } },
+  { name: 'interview qa: cardAnswerText honours the card layout', run() {
+    const base = { headline: statement('I start with the data.'), bullets: [{ text: 'Check the source.' }, { text: 'Compare two runs.' }, { text: 'Check the source.' }], example: statement('At Acme I fixed the import.') };
+    assert.equal(cardAnswerText({ ...base, layout: 'steps' }), 'I start with the data.\n\n1. Check the source.\n2. Compare two runs.\n\nAt Acme I fixed the import.', 'steps are a numbered list, with duplicates dropped before numbering');
+    assert.equal(cardAnswerText({ ...base, layout: 'prose' }), 'I start with the data. Check the source. Compare two runs.\n\nAt Acme I fixed the import.', 'prose is one paragraph followed by the example');
+    const points = 'I start with the data.\n\n- Check the source.\n- Compare two runs.\n\nAt Acme I fixed the import.';
+    assert.equal(cardAnswerText({ ...base, layout: 'points' }), points, 'points are "- " bullets');
+    assert.equal(cardAnswerText(base), points, 'a card with no layout keeps "- " bullets');
+    assert.equal(cardAnswerText({ ...base, layout: 'unknown' }), points, 'an unrecognised layout falls back to "- " bullets');
+    assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'One.' }, { text: 'Two.' }], example: statement(''), layout: 'prose' }), 'One. Two.', 'prose without an opening line is just the sentences');
+    assert.equal(cardAnswerText({ ...base, layout: 'steps', answer: 'My own words' }), 'My own words', 'a written answer still wins over the layout');
+  } },
+  { name: 'interview Q&A answer text: an answer-only card is answered, and the projection carries one answer string', async run() {
+    assert(isAnsweredCard({ answer: 'Just words.' }));
+    assert(!isAnsweredCard({ answer: '  ', headline: { text: '' }, bullets: [], example: { text: '' } }));
+    await userData(async dir => {
+      const generated = await fillInterviewQaGeneral({ userDataPath: dir, bank: bank({ ...card('a', 'Tell me about a piece of work you are proud of?', 'I shipped a tool.'), set: 'general', kind: 'other' }) });
+      const projected = generated.cards[0];
+      assert.equal(projected.answer, 'I shipped a tool.\n\n- I shipped a tool. bullet\n\nI shipped a tool. example');
+      for (const key of ['headline', 'bullets', 'example', 'extensions', 'approach', 'thinEvidence']) assert(!(key in projected), `${key} is no longer projected`);
+      const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'A question with only words?', answer: '  Only words.  ' } });
+      const mine = added.cards.find(item => item.question === 'A question with only words?');
+      assert.equal(mine.answer, 'Only words.'); assert.equal(mine.status, 'ready'); assert.equal(mine.author, 'user');
+      const stored = JSON.parse(await fs.promises.readFile(path.join(dir, 'interview-helper-qa', 'foundation.json'), 'utf8')).cards.find(item => item.question === 'A question with only words?');
+      assert.deepEqual([stored.headline, stored.bullets, stored.example, stored.extensions, stored.approach, stored.thinEvidence],
+        [{ text: '', evidenceIds: [], quotes: [] }, [], { text: '', evidenceIds: [], quotes: [] }, [], [], false], 'the structured fields stay empty so older readers are safe');
+    });
+  } },
+  { name: 'interview Q&A answer text: an edited card keeps approach [] and is never offered for reminders; a too-long answer is refused', async run() {
+    await userData(async dir => {
+      const { fillInterviewQaApproaches } = await import('../../electron/ipc/interviewQaStore.js');
+      const generated = await fillInterviewQaGeneral({ userDataPath: dir, bank: bank({ ...card('a', 'How do you work under pressure?', 'I prioritize.'), set: 'general', kind: 'other' }) });
+      const saved = await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...generated.cards[0], answer: 'I make a list.' } });
+      assert.equal(saved.cards[0].answer, 'I make a list.');
+      const file = path.join(dir, 'interview-helper-qa', 'foundation.json');
+      assert.deepEqual(JSON.parse(await fs.promises.readFile(file, 'utf8')).cards[0].approach, [], 'an edited card keeps an empty approach list');
+      let asked = 0;
+      const result = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: null, scopes: ['foundation'], generate: async units => { asked += units.length; return new Map(); } });
+      assert.deepEqual([result.requested, asked], [0, 0], 'the edited card is not offered');
+      await assert.rejects(saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...saved.cards[0], answer: 'x'.repeat(8001) } }), /too long \(up to 8000 characters\)/u);
+      assert.equal((await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...saved.cards[0], answer: 'x'.repeat(8000) } })).cards[0].answer.length, 8000, '8000 characters are accepted');
+      await assert.rejects(addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Control?', answer: 'bad\u0007text' } }), /unsupported characters/u);
     });
   } },
 ];

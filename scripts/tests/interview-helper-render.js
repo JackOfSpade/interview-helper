@@ -173,15 +173,15 @@ async function switchApplication(bundle, window) {
 function firstFolderOption(window) {
   return [...window.document.querySelectorAll('[role="option"]')].find(item => item.textContent !== 'None');
 }
-const qaCard = (id, scope, question, extra = {}) => ({ id, scope, question, variants: [], headline: `${question} headline`, bullets: [{ stage: 'action', text: `${id} bullet` }], example: `${id} example`, extensions: [], origin: 'catalog', source: null, author: 'generated', status: 'ready', thinEvidence: false, ...extra });
+const qaCard = (id, scope, question, extra = {}) => ({ id, scope, question, variants: [], answer: `${question} answer`, origin: 'catalog', source: null, author: 'generated', status: 'ready', ...extra });
 function qaFixture() {
   return {
     foundation: { status: 'partial', cards: [
       qaCard('f1', 'foundation', 'Tell me about yourself.', { variants: ['Walk me through your résumé.'], extensions: [{ id: 'x1', text: 'Mention mentoring' }], practiced: 3 }),
-      qaCard('f2', 'foundation', 'What is your biggest weakness?', { headline: '', bullets: [], example: '', status: 'needs-prep' }),
+      qaCard('f2', 'foundation', 'What is your biggest weakness?', { answer: '', status: 'needs-prep' }),
     ] },
     company: { status: 'ready', company: 'Discord', topics: [{ id: 't1', text: 'SQL query tuning', author: 'generated', practiced: 0 }, { id: 't2', text: 'Kubernetes basics', author: 'user', practiced: 2 }], foundationLinks: [{ foundationQuestion: 'Tell me about yourself.', question: 'Walk me through your background', sourceUrl: 'https://glassdoor.example/q1' }], cards: [
-      qaCard('c1', 'company', 'How would you grow Nitro?', { origin: 'disclosed', source: { url: 'https://glassdoor.example/q2', date: '2026-09-01', quote: 'They asked how to grow Nitro.' } }),
+      qaCard('c1', 'company', 'How would you grow Nitro?', { answer: '- a\n- b', origin: 'disclosed', source: { url: 'https://glassdoor.example/q2', date: '2026-09-01', quote: 'They asked how to grow Nitro.' } }),
       qaCard('c2', 'company', 'Why Discord?', { origin: 'research', author: 'user', practiced: 1 }),
     ] },
   };
@@ -589,17 +589,18 @@ const QA_SETUP_TESTS = [
           await bundle.module.act(async () => { within(c2, 'Edit').click(); await flush(); });
           const form = article(window, 'Why Discord?').querySelector('form');
           assert(!form.textContent.includes('General edits apply'), 'a job card does not carry the General warning');
-          const headline = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Headline')).querySelector('textarea');
-          await bundle.module.act(async () => { setTextarea(window, headline, 'My new headline'); await flush(); });
+          const headline = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Answer')).querySelector('textarea');
+          assert(form.querySelector('[role="toolbar"][aria-label="Answer formatting"]') && ![...form.querySelectorAll('label')].some(item => /^(Headline|Example|Approach)/.test(item.textContent)), 'the form edits one Answer with a formatting toolbar and none of the old fields');
+          await bundle.module.act(async () => { setTextarea(window, headline, 'My new answer'); await flush(); });
           await bundle.module.act(async () => { within(form, 'Save').click(); await flush(); });
           await settle(bundle);
-          assert(saves.length === 1 && saves[0].nodeId === 'interview-helper' && saves[0].scope === 'company' && saves[0].card.id === 'c2' && saves[0].card.headline === 'My new headline', 'Save must call saveInterviewQaCard with the edited card');
+          assert(saves.length === 1 && saves[0].nodeId === 'interview-helper' && saves[0].scope === 'company' && saves[0].card.id === 'c2' && saves[0].card.answer === 'My new answer' && saves[0].card.author === 'user' && !('headline' in saves[0].card), 'Save must call saveInterviewQaCard with the edited card');
           assert(form.isConnected && form.querySelector('[role="alert"]')?.textContent === 'Disk full', 'a rejected save must show the error inline');
-          assert(headline.value === 'My new headline', 'a rejected save must keep the unsaved text');
+          assert(headline.value === 'My new answer', 'a rejected save must keep the unsaved text');
           await bundle.module.act(async () => { within(form, 'Save').click(); await flush(); });
           await settle(bundle);
           const saved = article(window, 'Why Discord?');
-          assert(!saved.querySelector('form') && saved.querySelector('p.whitespace-pre-wrap')?.textContent === 'My new headline', 'a successful save must render the returned section');
+          assert(!saved.querySelector('form') && saved.querySelector('p.whitespace-pre-wrap')?.textContent === 'My new answer', 'a successful save must render the returned section');
           assert(saved.querySelector('.qa-edited')?.textContent === 'Edited by you', 'the returned user author must be shown');
           assert(saved.querySelector('[data-practised]').getAttribute('data-practised') === '1', 'an edit keeps the practised count already shown');
 
@@ -618,6 +619,9 @@ const QA_SETUP_TESTS = [
           const disclosed = c1.querySelector('a.qa-origin');
           assert(disclosed?.textContent === 'Disclosed' && disclosed.getAttribute('href') === 'https://glassdoor.example/q2', 'disclosed cards must link to their source');
           assert(c1.querySelector('details') && c1.querySelector('blockquote')?.textContent === 'They asked how to grow Nitro.', 'the disclosed quote must be available on expand');
+          const nitroList = c1.querySelector('[data-testid="qa-answer"] ul');
+          assert(nitroList && nitroList.querySelectorAll('li').length === 2 && [...nitroList.querySelectorAll('li')].map(item => item.textContent).join('|') === 'a|b', 'an answer of "- a" and "- b" must render as a <ul> with two <li>');
+          assert(!text(window).includes('Thin evidence'), 'the Thin evidence warning must not appear');
           await bundle.module.act(async () => { within(c1, 'Delete').click(); await flush(); });
           assert(deletes.length === 0, 'Delete must ask for confirmation first');
           await bundle.module.act(async () => { within(article(window, 'How would you grow Nitro?'), 'Confirm delete').click(); await flush(); });
@@ -671,7 +675,7 @@ const QA_SETUP_TESTS = [
           assert(!article(window, 'Tell me about yourself.'), 'General cards are not in this panel');
           await bundle.module.act(async () => { row('Why Discord?').click(); await flush(); });
           assert(row('Why Discord?').getAttribute('aria-expanded') === 'true' && within(article(window, 'Why Discord?'), 'Edit') && within(article(window, 'Why Discord?'), 'Delete'), 'clicking a row expands it to its details with Edit and Delete');
-          assert(article(window, 'Why Discord?').textContent.includes('Why Discord? headline'), 'the expanded card shows its answer');
+          assert(article(window, 'Why Discord?').textContent.includes('Why Discord? answer'), 'the expanded card shows its answer');
           await bundle.module.act(async () => { row('Why Discord?').click(); await flush(); });
           assert(!within(article(window, 'Why Discord?'), 'Edit'), 'clicking again collapses it');
           await bundle.module.act(async () => { tabEls()[1].click(); await flush(); });

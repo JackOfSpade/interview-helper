@@ -107,7 +107,7 @@ function responseFixture(context) {
     const [set, kind, question, variants] = OWN_WORDING[index];
     // The fields in the order the writer returns them.
     const { id, headline, bullets, example, extensions, consistency, thinEvidence } = card;
-    return { id, set, kind, question, variants: [...variants], headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence };
+    return { id, set, kind, question, variants: [...variants], layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence };
   }) };
 }
 function rejects(response, context, message) {
@@ -131,16 +131,17 @@ export default [
     },
   },
   {
-    name: 'interview answer bank: new handoffs require dedicated compact extensions while legacy sealed cards remain readable',
+    name: 'interview answer bank: extensions are no longer required of a draft while the schema keeps them explicit and sealed cards remain readable',
     run() {
       const context = contextFixture(); const value = responseFixture(context);
       assert(isInterviewAnswerBank(validateInterviewAnswerBank(value, context)), 'legacy sealed shape remains readable without implicit example promotion');
-      let rejected;
-      try { validateInterviewAnswerDraft(value, undefined, { requireExtensions: true }); } catch (error) { rejected = error; }
-      assert(rejected?.correctionRuleIds.includes('INTERVIEW_ANSWER_EXTENSIONS_REQUIRED'), 'a new worker omitting every extension field must receive an actionable structural correction');
+      assert(value.cards.every(card => !Object.hasOwn(card, 'extensions')), 'the fixture omits every extension field');
+      assert(validateInterviewAnswerDraft(value, undefined).cards.length === 12, 'a draft with no extensions field is accepted');
       value.cards.forEach(card => { card.extensions = []; });
-      assert(validateInterviewAnswerDraft(value, undefined, { requireExtensions: true }).cards.length === 12, 'an explicitly empty optional list stays sparse internal draft data');
+      assert(validateInterviewAnswerDraft(value, undefined).cards.length === 12, 'an explicitly empty optional list stays sparse internal draft data');
       const schema = INTERVIEW_ANSWER_BANK_SCHEMA.properties.cards.items;
+      assert(schema.required.includes('layout') && schema.properties.layout.enum.join() === 'points,steps,prose', 'the schema requires one of the three layouts');
+      assert(schema.properties.bullets.minItems === 0 && schema.properties.bullets.maxItems === 5, 'the schema allows 0–5 bullets');
       assert(schema.required.includes('extensions') && schema.properties.extensions.minItems === 0 && schema.properties.extensions.maxItems === 4,
         'the generation handoff keeps extensions explicit while allowing an honest sparse list');
       assert(!Object.hasOwn(schema.properties.extensions.items.properties, 'quotes'), 'extensions bind compact evidence IDs rather than duplicating large private source paragraphs in worker output');
@@ -493,9 +494,7 @@ export default [
         response => { response.cards[7].set = 'posting'; },
         response => { response.cards[0].bullets[0].stage = 'result'; },
         response => { response.cards[0].bullets[0] = { stage: 'point', ...response.cards[0].headline }; },
-        response => { response.cards[0].bullets[0].text = 'They interviewed staff about the onboarding setup requirements.'; },
         response => { response.cards[0].example = structuredClone(response.cards[0].headline); },
-        response => { response.cards[0].headline.text = 'I ' + 'led onboarding research '.repeat(10); },
       ]) {
         const response = responseFixture(context); mutate(response);
         rejects(response, context, 'every unsupported factual change must reject the whole response before durable acceptance');
@@ -510,6 +509,74 @@ export default [
       const relationRejection = rejects(labeledResponse, labeledContext, 'same-role evidence does not prove that separate stories have a causal action/result relationship');
       assert(relationRejection.correctionRuleIds.includes('INTERVIEW_ANSWER_STAR_RELATION'), 'STAR relationship check must specifically reject mixed entities');
       return { rejected: 17 };
+    },
+  },
+  {
+    name: 'interview answer bank: layout is optional but must be points, steps or prose',
+    run: () => {
+      const context = contextFixture();
+      const rulesOf = card => inspectInterviewAnswerCards([card], context).failures.map(issue => issue.rule);
+      const baseline = responseFixture(context).cards[0];
+      assert(baseline.layout === 'points', 'the fixture card carries a layout');
+      const baselineRules = rulesOf(baseline);
+      for (const layout of ['points', 'steps', 'prose']) {
+        assert(rulesOf({ ...baseline, layout }).join() === baselineRules.join() && !rulesOf({ ...baseline, layout }).includes('INTERVIEW_ANSWER_CARD_SHAPE'), `layout ${layout} is accepted`);
+      }
+      const { layout: _layout, ...without } = baseline;
+      assert(rulesOf(without).join() === baselineRules.join(), 'a card without a layout (sealed earlier or host-built) is checked exactly as before');
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank({ cards: responseFixture(context).cards.map(card => { const copy = { ...card }; delete copy.layout; return copy; }) }, context)), 'a bank of cards without layouts still seals');
+      for (const layout of ['list', '', 'Points', null, 3]) {
+        const failures = inspectInterviewAnswerCards([{ ...baseline, layout }], context).failures;
+        assert(failures.some(issue => issue.rule === 'INTERVIEW_ANSWER_CARD_SHAPE' && issue.path.endsWith('.layout')), `layout ${JSON.stringify(layout)} fails the card shape`);
+      }
+      const withExtensions = { ...baseline, extensions: [] };
+      assert(!rulesOf(withExtensions).includes('INTERVIEW_ANSWER_CARD_SHAPE') && !rulesOf({ ...without, extensions: [] }).includes('INTERVIEW_ANSWER_CARD_SHAPE'), 'extensions stay optional with or without a layout');
+      assert(rulesOf({ ...baseline, surprise: true }).includes('INTERVIEW_ANSWER_CARD_SHAPE'), 'an unknown field still fails the card shape');
+    },
+  },
+  {
+    name: 'interview answer bank: presentation length rules are gone, bullets run 1–5, every factual check stays',
+    run: () => {
+      const context = contextFixture();
+      const rulesOf = card => inspectInterviewAnswerCards([card], context).failures.map(issue => issue.rule);
+      const baseline = responseFixture(context).cards[0];
+      const baselineRules = rulesOf(baseline);
+      const removed = ['INTERVIEW_ANSWER_HEADLINE_LENGTH', 'INTERVIEW_ANSWER_HEADLINE_SENTENCE', 'INTERVIEW_ANSWER_HEADLINE_ACTIVE', 'INTERVIEW_ANSWER_BULLET_LENGTH', 'INTERVIEW_ANSWER_UNRESOLVED_REFERENCE'];
+      const long = structuredClone(baseline);
+      long.headline.text = `I ${'led onboarding research '.repeat(10)}`.trim();
+      assert(long.headline.text.split(/\s+/u).length > 25, 'the headline is far longer than the old 16-word limit');
+      assert(!rulesOf(long).some(rule => removed.includes(rule)), 'a long headline no longer fails a presentation rule');
+      const terse = structuredClone(baseline);
+      terse.bullets[0].text = 'They interviewed staff about the onboarding setup requirements.';
+      assert(!rulesOf(terse).some(rule => removed.includes(rule)), 'a short bullet that starts with They no longer fails a presentation rule');
+      assert(baseline.bullets.length >= 1, 'the fixture card has bullets');
+      const four = structuredClone(baseline); four.bullets = Array.from({ length: 4 }, (_, index) => ({ ...structuredClone(baseline.bullets[0]), text: `${baseline.bullets[0].text} ${'x'.repeat(index)}` }));
+      assert(!rulesOf(four).includes('INTERVIEW_ANSWER_BULLETS'), 'four bullets are within the 1–5 allowance');
+      const six = structuredClone(baseline); six.bullets = Array.from({ length: 6 }, () => structuredClone(baseline.bullets[0]));
+      assert(rulesOf(six).includes('INTERVIEW_ANSWER_BULLETS'), 'six bullets fail INTERVIEW_ANSWER_BULLETS');
+      const none = structuredClone(baseline); none.bullets = [];
+      assert(rulesOf(none).includes('INTERVIEW_ANSWER_BULLETS'), 'a normal card still needs at least one bullet');
+      const single = structuredClone(baseline); single.bullets = [baseline.bullets[0]];
+      assert(!rulesOf(single).includes('INTERVIEW_ANSWER_BULLETS'), 'one bullet is allowed on a normal card');
+      const uncited = structuredClone(long); uncited.headline.evidenceIds = [];
+      assert(rulesOf(uncited).includes('INTERVIEW_ANSWER_CITATION'), 'citation checks still apply to a long headline');
+      const echoed = structuredClone(baseline); echoed.bullets[0] = { stage: 'point', ...structuredClone(baseline.headline) };
+      assert(rulesOf(echoed).includes('INTERVIEW_ANSWER_HEADLINE_DUPLICATE'), 'a bullet repeating the headline still fails');
+      assert(baselineRules.every(rule => !removed.includes(rule)), 'the baseline card fails no removed rule');
+    },
+  },
+  {
+    name: 'interview answer bank: the writer prompt offers the three layouts without the old limits or extensions',
+    run: () => {
+      const context = contextFixture();
+      const prompt = interviewAnswerBankPrompt({ ...context, evidence: buildInterviewAnswerEvidence(context) });
+      for (const layout of ['"points"', '"steps"', '"prose"']) assert(prompt.includes(layout), `the prompt names the ${layout} layout`);
+      assert(prompt.includes('CUE CARD:') && prompt.includes('always return extensions as an empty array'), 'the prompt describes a cue card and asks for empty extensions');
+      for (const old of ['10–16', '8–18', 'exactly 2–3', '2–3 bullets', 'OPTIONAL EXTENSIONS', 'HEADLINE_LENGTH', 'BULLET_LENGTH', 'UNRESOLVED_REFERENCE', 'One sentence per line']) {
+        assert(!prompt.includes(old), `the prompt no longer contains ${old}`);
+      }
+      assert(prompt.includes('INTERVIEW_ANSWER_LAYOUT') && prompt.includes('One claim per line'), 'the rules guide carries the layout rule and one-claim lines');
+      assert(prompt.includes('CANDOR: source candorFlags constrain EVERY spoken line'), 'the candor text is unchanged');
     },
   },
   {
