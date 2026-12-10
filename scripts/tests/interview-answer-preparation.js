@@ -41,15 +41,15 @@ const INTENTS = [
   ['posting', 'leadership', 'How do you help the people around you grow?', ['What does supporting teammates look like for you?']],
   ['posting', 'problem', 'Walk me through how you would approach a messy release problem.', ['What steps do you take when a system misbehaves?']],
   ['general', 'intro', 'Can you give me a quick introduction to who you are professionally?', ['Tell us a little about your background.']],
-].map(([set, kind, question, variants]) => ({ set, kind, question, variants }));
+].map(([set, kind, question]) => ({ set, kind, question }));
 // What the writer returns when Prepare writes one tab only: the General tab alone, or the posting's alone.
 // The same twelve cards, each in the one set asked for; the cards that were the introduction and the why cards
 // become ordinary cards of the posting set, and the General tab holds no why card.
 const PLAIN = { 'What draws you to this role?': 'What would you want an interviewer to know about you?', 'Why would you like to work at Example Studio?': 'What are you hoping to find in your next role?' };
 const INTENTS_POSTING_ONLY = INTENTS.map(intent => ({ ...intent, set: 'posting',
-  ...(intent.kind === 'intro' ? { kind: 'other', question: 'Which part of this engineer role would you want to start with?', variants: ['What would you work on first in this role?'] } : {}) }));
+  ...(intent.kind === 'intro' ? { kind: 'other', question: 'Which part of this engineer role would you want to start with?' } : {}) }));
 const INTENTS_GENERAL_ONLY = INTENTS.map(intent => ({ ...intent, set: 'general',
-  ...(intent.kind === 'motivation' ? { kind: 'other', question: PLAIN[intent.question], variants: ['What matters most to you in a team?'] } : {}) }));
+  ...(intent.kind === 'motivation' ? { kind: 'other', question: PLAIN[intent.question] } : {}) }));
 
 // The answer set a fixture's writer returns when only one tab is asked for.
 const ONE_TAB = new WeakMap();
@@ -75,7 +75,7 @@ async function fixture(root, { typed = null } = {}) {
       const first = `I tested the ${topic} system against a documented checklist.`;
       const second = intro ? `This role interests me because ${COMPANY_FACT}` : `I reviewed the ${topic} guide with internal staff.`;
       const example = `I automated the ${topic} status report for internal staff.`;
-      return { id: `card-${index}`, set: intent.set, kind: intent.kind, question: intent.question, variants: [...intent.variants], thinEvidence: true, extensions: [],
+      return { id: `card-${index}`, set: intent.set, kind: intent.kind, question: intent.question, thinEvidence: true, extensions: [],
         headline: statement(why ? motivation : item, headline), bullets: [first, second].map((text, bullet) => ({ stage: 'point', ...statement(intro && bullet === 1 ? motivation : item, text) })), example: statement(item, example),
         consistency: { consistentWithResume: true, resumeQuote: item.text } };
     }) };
@@ -119,7 +119,7 @@ function careerOnlyReply() {
   const statement = (item, text) => ({ text, evidenceIds: [item.id], quotes: [{ evidenceId: item.id, quote: item.text }] });
   return { cards: INTENTS_GENERAL_ONLY.map((intent, index) => {
     const topic = TOPICS[index]; const item = evidence[index];
-    return { id: `card-${index}`, set: 'general', kind: intent.kind, question: intent.question, variants: [...intent.variants], thinEvidence: true, extensions: [],
+    return { id: `card-${index}`, set: 'general', kind: intent.kind, question: intent.question, thinEvidence: true, extensions: [],
       headline: statement(item, `I maintained the ${topic} system and created a ${topic} guide.`),
       bullets: [`I tested the ${topic} system against a documented checklist.`, `I reviewed the ${topic} guide with internal staff.`].map(text => ({ stage: 'point', ...statement(item, text) })),
       example: statement(item, `I automated the ${topic} status report for internal staff.`),
@@ -470,9 +470,9 @@ export default [
       try {
         const { args, brief, value } = await fixture(root);
         const invalid = structuredClone(value);
-        // The introduction's question and every variant hold a figure that could be a result, in the draft and in both repairs.
+        // The introduction's question holds a figure that could be a result, in the draft and in both repairs.
         const intro = invalid.cards[11];
-        intro.question = 'How did you save $2 million before this role?'; intro.variants = ['What did you do to raise revenue by 40 percent?'];
+        intro.question = 'How did you save $2 million before this role?';
         intro.headline.text += ' with 997 widgets.';
         const asked = [];
         const { bank } = await buildInterviewPreparedAnswers({ ...args, brief, userDataPath: root, loadSnapshot: async () => snapshot,
@@ -482,7 +482,7 @@ export default [
             asked.push(targets ? targets.map(({ card }) => card.id).join() : 'draft');
             const reply = sparseReply(invalid, prompt);
             // Only the last request, which is about nothing but this card's wording, is answered with wording that passes.
-            if (asked.length === 4) reply.cards[0] = { ...reply.cards[0], question: value.cards[11].question, variants: [...value.cards[11].variants] };
+            if (asked.length === 4) reply.cards[0] = { ...reply.cards[0], question: value.cards[11].question };
             opts.responseValidator(reply);
             return reply;
           } });
@@ -496,7 +496,7 @@ export default [
           callText: async (prompt, opts) => { calls++; const reply = sparseReply(invalid, prompt); opts.responseValidator(reply); return reply; } }).catch(error => { failure = error; });
         assert(calls === 4 && failure?.correctionRuleIds?.includes('INTERVIEW_ANSWER_REQUIRED_SAFE_CLAIM'), `a rewrite that is refused again ends the Prepare with the required-answer failure after a single extra call (${calls} calls, ${failure?.correctionRuleIds})`);
         // A card that is not required gets no such round.
-        const ordinary = structuredClone(value); ordinary.cards[4].question = 'How did you save $2 million before this role?'; ordinary.cards[4].variants = ['What did you do to raise revenue by 40 percent?'];
+        const ordinary = structuredClone(value); ordinary.cards[4].question = 'How did you save $2 million before this role?';
         let ordinaryCalls = 0;
         const ordinaryResult = await buildInterviewPreparedAnswers({ ...args, brief, userDataPath: root, loadSnapshot: async () => snapshot,
           callText: async (prompt, opts) => { ordinaryCalls++; const reply = sparseReply(ordinary, prompt); opts.responseValidator(reply); return reply; } });

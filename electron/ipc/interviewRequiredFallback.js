@@ -21,24 +21,23 @@ function statement(value) {
 }
 
 /** What makes the candidate the same card: its identity, wording and, for a current card, its set and kind. */
-function cardIdentity(card, question, variants) {
-  return { id: card.id, question, variants, ...(HAS_NEW_SHAPE(card) ? { set: card.set, kind: card.kind } : {}) };
+function cardIdentity(card, wording) {
+  // A current card has no variants; a card written by an earlier version keeps them as saved.
+  return { id: card.id, question: wording.question, ...(HAS_NEW_SHAPE(card) ? { set: card.set, kind: card.kind } : { variants: wording.variants }) };
 }
 
-/** The card's own wording when it passes the question rule; otherwise the first of its variants that does. */
+/** The card's own question when it passes the question rule; a failing question leaves no wording. */
 function questionWording(card, context, evidence) {
-  const texts = [card.question, ...(Array.isArray(card.variants) ? card.variants : [])].filter(item => typeof item === 'string');
   // A card written by an earlier version keeps its catalog wording as it is.
-  if (!HAS_NEW_SHAPE(card)) return { question: card.question, variants: [...(card.variants || [])] };
+  if (!HAS_NEW_SHAPE(card)) return { question: card.question, variants: [...(Array.isArray(card.variants) ? card.variants : [])] };
+  if (typeof card.question !== 'string') return null;
   const { researchText } = interviewQuestionContext(context);
   const careerText = interviewQuestionCareerText(evidence);
-  const passing = texts.filter(item => !interviewQuestionFailure(item, { set: card.set, researchText, careerText }));
-  if (!passing.length) return null;
-  // Wording that failed the rule is not kept as a variant: it would fail the card again.
-  return { question: passing[0], variants: [...new Set(passing.slice(1))].slice(0, 4) };
+  if (interviewQuestionFailure(card.question, { set: card.set, researchText, careerText })) return null;
+  return { question: card.question };
 }
 
-/** Whether the card has wording (its question or a variant) that passes the question rule. */
+/** Whether the card's question passes the question rule. */
 export function interviewHasPassingWording(card, context) {
   return !!questionWording(card, context, buildInterviewAnswerEvidence(context));
 }
@@ -53,7 +52,7 @@ function sourceStatement(source, text) {
  * The caller must semantically review every candidate before adopting it. */
 export function interviewRequiredFallbackCandidates(card, context, { validatedClaims, validatedOnly = false } = {}) {
   if (!isRequiredInterviewCard(card)) return [];
-  // A question that failed the question rule is replaced by a variant that passes; none passing leaves no fallback.
+  // A question that failed the question rule leaves no fallback.
   const evidence = buildInterviewAnswerEvidence(context);
   const wording = questionWording(card, context, evidence);
   if (!wording) return [];
@@ -66,7 +65,7 @@ export function interviewRequiredFallbackCandidates(card, context, { validatedCl
     const key = JSON.stringify([claim.text, [...claim.evidenceIds].sort()]);
     if (seen.has(key)) return;
     seen.add(key);
-    const candidate = { ...cardIdentity(card, wording.question, wording.variants),
+    const candidate = { ...cardIdentity(card, wording),
       headline: claim, bullets: [], example: structuredClone(claim), thinEvidence: true,
       consistency: deriveInterviewResumeConsistency([claim], career, context.bundle?.applicationPositioning?.resume)
         || { consistentWithResume: false, resumeQuote: '' } };
@@ -126,7 +125,7 @@ export function interviewWhyFallbackCandidates(card, context, validatedClaims = 
   const career = claims.filter(claim => only(claim, 'career'));
   const candidates = [];
   for (const reason of research) for (const connection of career) {
-    const candidate = { ...cardIdentity(card, wording.question, wording.variants),
+    const candidate = { ...cardIdentity(card, wording),
       headline: connection, bullets: [{ stage: 'point', ...reason }], example: structuredClone(connection),
       thinEvidence: true, consistency: { consistentWithResume: false, resumeQuote: '' } };
     if (!inspectInterviewAnswerCards([candidate], context).failures.length) candidates.push(candidate);

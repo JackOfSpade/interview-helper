@@ -104,11 +104,17 @@ const OWN_WORDING = [
 function responseFixture(context) {
   const legacy = legacyResponseFixture(context);
   return { cards: legacy.cards.map((card, index) => {
-    const [set, kind, question, variants] = OWN_WORDING[index];
-    // The fields in the order the writer returns them.
+    const [set, kind, question] = OWN_WORDING[index];
+    // The fields in the order the writer returns them (no variants: the writer no longer writes any).
     const { id, headline, bullets, example, extensions, consistency, thinEvidence } = card;
-    return { id, set, kind, question, variants: [...variants], layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence };
+    return { id, set, kind, question, layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence };
   }) };
+}
+// A bank as sealed before variants were dropped: every current card also carries its variants.
+function sealedWithVariantsFixture(context) {
+  const value = responseFixture(context);
+  value.cards.forEach((card, index) => { card.variants = [...OWN_WORDING[index][3]]; });
+  return value;
 }
 function rejects(response, context, message) {
   let rejection;
@@ -276,8 +282,8 @@ export default [
       context.snapshot.profile.roles[1].endDate = 'January 2022';
       const value = responseFixture(context);
       // The introduction moves from card 7 to card 0; card 7 becomes an ordinary posting card.
-      const introWording = { set: value.cards[7].set, kind: value.cards[7].kind, question: value.cards[7].question, variants: value.cards[7].variants };
-      Object.assign(value.cards[7], { set: 'posting', kind: 'other', question: 'What else should we know about your background in onboarding?', variants: ['Is there more you would like us to hear?'] });
+      const introWording = { set: value.cards[7].set, kind: value.cards[7].kind, question: value.cards[7].question };
+      Object.assign(value.cards[7], { set: 'posting', kind: 'other', question: 'What else should we know about your background in onboarding?' });
       const original = buildInterviewAnswerEvidence(context).find(item => item.entityId === 'synthetic-6');
       value.cards[7].bullets = ['I tested the automation checklist for the automation system.', 'I reviewed the automation guide with the staff.']
         .map(text => ({ stage: 'point', ...statement(original), text }));
@@ -377,7 +383,6 @@ export default [
         && !failures.some(issue => issue.cardIndex === 1), 'a repaired early card must not displace the later locked card on deduplication');
       const primaryConflict = structuredClone(value);
       [primaryConflict.cards[0].question, primaryConflict.cards[2].question] = [primaryConflict.cards[2].question, primaryConflict.cards[0].question];
-      [primaryConflict.cards[0].variants, primaryConflict.cards[2].variants] = [primaryConflict.cards[2].variants, primaryConflict.cards[0].variants];
       primaryConflict.cards[0].headline = structuredClone(primaryConflict.cards[1].headline);
       primaryConflict.cards[0].thinEvidence = true;
       const primaryIssues = inspectInterviewAnswerCards(primaryConflict.cards, context, { lockedIds: new Set(value.cards.slice(1).map(card => card.id)) }).failures;
@@ -486,8 +491,6 @@ export default [
         response => { response.cards[0].bullets.push({ stage: 'result', text: 'The team saved $2 million.', evidenceIds: [], quotes: [] }); },
         response => { response.cards[0].headline.text = 'I was promoted after this work.'; },
         response => { response.cards[0].question = 'Why did you increase Imaginary revenue by 500% in 2026?'; },
-        response => { response.cards[0].variants = ['How did you become the CEO of Birch Works?']; },
-        response => { response.cards[0].variants = [response.cards[0].question]; },
         response => { response.cards[1].question = response.cards[0].question; },
         response => { response.cards[0].kind = 'invented'; },
         response => { delete response.cards[0].kind; },
@@ -758,7 +761,10 @@ export default [
       const schema = INTERVIEW_ANSWER_BANK_SCHEMA.properties.cards.items;
       assert(schema.required.includes('set') && schema.required.includes('kind') && schema.properties.set.enum.join() === 'general,posting'
         && schema.properties.kind.enum.includes('intro') && schema.properties.kind.enum.includes('other'), 'every card says its set and its kind');
-      assert(schema.properties.question.maxLength === 200 && schema.properties.variants.maxItems === 4, 'a question is one line; variants are at most four');
+      assert(schema.properties.question.maxLength === 200, 'a question is one line');
+      assert(!Object.hasOwn(schema.properties, 'variants') && !schema.required.includes('variants'), 'the writer schema neither offers nor requires question variants');
+      const writerPrompt = interviewAnswerBankPrompt({ ...contextFixture(), evidence: buildInterviewAnswerEvidence(contextFixture()) });
+      assert(!/variants/u.test(writerPrompt) && writerPrompt.includes('you write every question in your own words'), 'the writer prompt asks for the question only, no variants');
       const value = responseFixture(contextFixture());
       value.cards.forEach(card => { card.extensions = []; });
       const targets = [value.cards[0], value.cards[8]];
@@ -769,7 +775,7 @@ export default [
     },
   },
   {
-    name: 'interview answer bank: a question and its variants must be plain questions a stranger could ask, when a set is written',
+    name: 'interview answer bank: a question must be a plain question a stranger could ask, when a set is written; sealed variants are ignored',
     run: () => {
       const context = contextFixture();
       const bad = {
@@ -782,9 +788,17 @@ export default [
       for (const [reason, question] of Object.entries(bad)) {
         const value = responseFixture(context); value.cards[1].question = question;
         assert(rejects(value, context, reason).correctionRuleIds.includes('INTERVIEW_ANSWER_QUESTION'), `a question with ${reason} is rejected`);
-        const variant = responseFixture(context); variant.cards[1].variants = [question];
-        assert(rejects(variant, context, reason).correctionRuleIds.includes('INTERVIEW_ANSWER_VARIANTS'), `a variant with ${reason} is rejected`);
+        // A bank sealed before variants were dropped is not rejected for what its variants say.
+        const sealed = responseFixture(context); sealed.cards[1].variants = [question, sealed.cards[1].question];
+        assert(isInterviewAnswerBank(validateInterviewAnswerBank(sealed, context), context), `a sealed new-shape card whose variant has ${reason} still validates`);
       }
+      const sealedBank = sealedWithVariantsFixture(context);
+      const sealedValid = validateInterviewAnswerBank(sealedBank, context);
+      assert(isInterviewAnswerBank(sealedValid, context) && sealedValid.cards.length === 12 && sealedValid.cards.every(card => Array.isArray(card.variants) && card.variants.length === 2), 'a previously sealed bank whose new-shape cards carry variants still validates');
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(responseFixture(context), context), context)
+        && responseFixture(context).cards.every(card => !Object.hasOwn(card, 'variants')), 'a new-shape bank without variants validates');
+      const kindOther = responseFixture(context); kindOther.cards[1].variants = ['Tell me about a conflict with a coworker that you worked through.'];
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(kindOther, context), context), 'a variant asking for another kind of answer is not read');
       const posting = responseFixture(context); posting.cards[1].question = 'How would you run discovery for the onboarding research team at Cedar?';
       assert(isInterviewAnswerBank(validateInterviewAnswerBank(posting, context), context), 'a posting question may name what the brief names (the company)');
       const general = responseFixture(context); general.cards[4].question = 'How would you run discovery for the onboarding research team at Birch Works?';
@@ -925,8 +939,8 @@ export default [
       for (const [question, shape] of [['How do you prioritize competing demands on a team?', 'priority'], ['Which tradeoff did you weigh when you chose a tool?', 'decision'], ['How do you respond to feedback on your drafts?', 'feedback']]) {
         assert(/(?:INTERVIEW_ANSWER_CARD_KIND)/u.test(rejects(ask('other', question), context, shape).correctionRuleIds.join()), `${shape} wording on an "other" card is refused`);
       }
-      // The same wording in a variant is no way around it.
-      assert(rejects(ask('other', 'Which of your experiences fits this role best?', ['Describe a conflict you resolved.']), context, 'variant').correctionRuleIds.includes('INTERVIEW_ANSWER_CARD_KIND'), 'a variant that asks for a shape is read too');
+      // Only the question is read: a variant left on a sealed card is ignored.
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(ask('other', 'Which of your experiences fits this role best?', ['Describe a conflict you resolved.']), context), context), 'a variant that asks for a shape is not read');
       // Declaring the real kind removes the refusal (the kind's own answer-shape check then applies as before).
       let rules = []; try { validateInterviewAnswerBank(ask('disagreement', conflict), context); } catch (error) { rules = error.correctionRuleIds || []; }
       assert(!rules.includes('INTERVIEW_ANSWER_CARD_KIND'), 'declaring the kind the question asks for is not refused for its kind');
@@ -1021,9 +1035,9 @@ export default [
       const claim = (source, value) => ({ ...statement(source), text: value });
       const plain = [['What matters most to you in a team?', ['What do you look for in the people you work with?']], ['What are you hoping to find in your next role?', ['What would make a next role a good one for you?']]];
       const cards = response.cards.map(card => ({ ...card, set: 'general' }));
-      for (const [index, [question, variants]] of [[2, plain[0]], [3, plain[1]]]) {
+      for (const [index, [question]] of [[2, plain[0]], [3, plain[1]]]) {
         const source = evidence.find(item => item.entityId === `synthetic-${index}`);
-        cards[index] = { ...cards[index], kind: 'other', question, variants, headline: claim(source, `I maintained the ${EXTRA_TOPICS[index]} system and created a ${EXTRA_TOPICS[index]} guide.`) };
+        cards[index] = { ...cards[index], kind: 'other', question, headline: claim(source, `I maintained the ${EXTRA_TOPICS[index]} system and created a ${EXTRA_TOPICS[index]} guide.`) };
       }
       const intro = cards.find(card => card.kind === 'intro');
       const entity = id => evidence.find(item => item.entityId === id);

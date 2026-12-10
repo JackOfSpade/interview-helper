@@ -32,7 +32,6 @@ const MAX_CARDS = 80;
 const MAX_QUESTION = 300;
 const MAX_LINE = 600;
 const MAX_EXAMPLE = 1200;
-const MAX_VARIANTS = 8;
 const MAX_APPROACH = 6;
 const MAX_APPROACH_LINE = 200;
 const MAX_TOMBSTONES = 200;
@@ -225,7 +224,9 @@ async function readStore(userDataPath, scope, nodeId) {
   if (!parsed || parsed.version !== STORE_VERSION || parsed.scope !== scope || !Array.isArray(parsed.cards)) throw new Error('Interview Q&A storage is unreadable.');
   return {
     ...emptyStore(scope), ...parsed,
-    cards: parsed.cards.filter(card => card && typeof card.id === 'string' && typeof card.question === 'string').slice(0, MAX_CARDS),
+    // Question variants were dropped: a card saved with them loads without the field.
+    cards: parsed.cards.filter(card => card && typeof card.id === 'string' && typeof card.question === 'string').slice(0, MAX_CARDS)
+      .map(card => { const kept = { ...card }; delete kept.variants; return kept; }),
     tombstones: Array.isArray(parsed.tombstones) ? parsed.tombstones.filter(item => typeof item === 'string').slice(-MAX_TOMBSTONES) : [],
     foundationLinks: Array.isArray(parsed.foundationLinks) ? parsed.foundationLinks.slice(0, MAX_LINKS) : [],
   };
@@ -267,7 +268,6 @@ async function locked(userDataPath, scope, nodeId, task) {
 function toQaCard(card, scope) {
   return {
     id: card.id, scope, question: card.question,
-    variants: Array.isArray(card.variants) ? card.variants.filter(item => typeof item === 'string').slice(0, MAX_VARIANTS) : [],
     answer: cardAnswerText(card),
     origin: ORIGINS.has(card.origin) ? card.origin : 'catalog',
     source: card.source && typeof card.source.url === 'string' ? { url: card.source.url, date: String(card.source.date || 'unknown'), quote: String(card.source.quote || '') } : null,
@@ -313,13 +313,11 @@ function userCardFromPayload(payload, { id }) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('This Q&A card is invalid.');
   const question = typeof payload.question === 'string' ? payload.question.trim() : '';
   if (!question || !text(question, MAX_QUESTION)) throw new Error('Write a question (up to 300 characters) before saving.');
-  const variants = (Array.isArray(payload.variants) ? payload.variants : []).map(item => String(item || '').trim()).filter(Boolean);
-  if (variants.length > MAX_VARIANTS || variants.some(item => !text(item, MAX_QUESTION))) throw new Error('Keep at most 8 short question variants.');
   const answer = typeof payload.answer === 'string' ? payload.answer.trim() : '';
   if (payload.answer !== undefined && payload.answer !== null && typeof payload.answer !== 'string') throw new Error('This answer is too long (up to 8000 characters) or contains unsupported characters.');
   if (!text(answer, MAX_ANSWER)) throw new Error('This answer is too long (up to 8000 characters) or contains unsupported characters.');
   return {
-    id, question, variants,
+    id, question,
     // The person's own words as free text; the structured fields stay empty so older readers are safe.
     answer,
     headline: { text: '', evidenceIds: [], quotes: [] },
@@ -446,7 +444,7 @@ function uniqueCardId(store, id, key) {
 
 function fillCards(store, incoming) {
   const tombstoned = new Set(store.tombstones);
-  for (const card of incoming) {
+  for (const { variants: _variants, ...card } of incoming) {
     const key = normalizeQuestion(card.question);
     if (tombstoned.has(key)) continue;
     const index = store.cards.findIndex(item => normalizeQuestion(item.question) === key);
@@ -458,11 +456,8 @@ function fillCards(store, incoming) {
     }
     const existing = store.cards[index];
     // Two incoming cards for one question: the first answer is kept.
-    if (isAnsweredCard(existing)) {
-      if (card.variants?.length) existing.variants = [...new Set([...(existing.variants || []), ...card.variants])].slice(0, MAX_VARIANTS);
-      continue;
-    }
-    store.cards[index] = { ...card, ...(Array.isArray(existing.approach) ? { approach: existing.approach } : {}), id: existing.id, variants: [...new Set([...(existing.variants || []), ...(card.variants || [])])].slice(0, MAX_VARIANTS),
+    if (isAnsweredCard(existing)) continue;
+    store.cards[index] = { ...card, ...(Array.isArray(existing.approach) ? { approach: existing.approach } : {}), id: existing.id,
       origin: existing.origin || card.origin, source: existing.source || card.source };
   }
 }
@@ -494,11 +489,10 @@ export async function fillInterviewQaFromPreparation({ userDataPath, nodeId, ban
     if (item.target === 'foundation' && item.cardQuestion) {
       links.push({ foundationQuestion: item.cardQuestion, question: item.question, sourceUrl: item.sourceUrl });
     } else if (mapped) {
-      mapped.variants = [...new Set([...(mapped.variants || []), item.question])].slice(0, MAX_VARIANTS);
       if (!mapped.source) { mapped.origin = 'disclosed'; mapped.source = source; }
     } else if (!companyIncoming.some(entry => normalizeQuestion(entry.question) === normalizeQuestion(item.question))) {
       companyIncoming.push({ id: `disclosed-${crypto.createHash('sha256').update(normalizeQuestion(item.question)).digest('hex').slice(0, 12)}`,
-        question: item.question, variants: [], headline: { text: '', evidenceIds: [], quotes: [] }, bullets: [],
+        question: item.question, headline: { text: '', evidenceIds: [], quotes: [] }, bullets: [],
         example: { text: '', evidenceIds: [], quotes: [] }, extensions: [], consistency: { consistentWithResume: false, resumeQuote: '' },
         thinEvidence: false, origin: 'disclosed', source, author: 'generated', updatedAt: new Date().toISOString() });
     }
@@ -706,7 +700,7 @@ export async function fillInterviewQaGaps({ userDataPath, nodeId, generate, scop
           const fields = gapFields(item);
           if (!key || !text(question, MAX_QUESTION) || tombstoned.has(key) || taken.has(key) || !fields || store.cards.length >= MAX_CARDS) continue;
           taken.add(key);
-          store.cards.push({ id: uniqueCardId(store, `gap-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)}`, key), question, variants: [], ...fields, origin: 'posting', source: null });
+          store.cards.push({ id: uniqueCardId(store, `gap-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)}`, key), question, ...fields, origin: 'posting', source: null });
           added += 1;
         }
         // Written once per posting, like the topic list, even when the role holds no gap.

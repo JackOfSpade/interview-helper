@@ -55,8 +55,9 @@ function setValue(window, element, value) {
   element.dispatchEvent(new window.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
 }
 
-const card = (id, question, extra = {}) => ({ id, scope: 'foundation', question, variants: [], answer: `${question} answer\n\n- ${id} first\n- ${id} second`, origin: 'catalog', source: null, author: 'generated', status: 'ready', practiced: 0, ...extra });
+const card = (id, question, extra = {}) => ({ id, scope: 'foundation', question, answer: `${question} answer\n\n- ${id} first\n- ${id} second`, origin: 'catalog', source: null, author: 'generated', status: 'ready', practiced: 0, ...extra });
 const CARDS = () => [
+  // A card object that still carries variants (the store no longer sends them): the page must neither show nor search them.
   card('g1', 'Tell me about yourself.', { practiced: 3, variants: ['Walk me through your résumé.'] }),
   card('g2', 'What is your biggest weakness?', { answer: '', status: 'needs-prep' }),
   card('g3', 'Describe a project you led.', { gap: true, author: 'user' }),
@@ -96,7 +97,7 @@ export default [
           assert(options(window)[0].textContent.includes('Tell me about yourself.') && options(window)[0].querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a row shows the question and its practised badge');
           assert(options(window)[1].textContent.includes('no answer') && options(window)[2].textContent.includes('honest gap') && options(window)[2].textContent.includes('edited by you'), 'rows carry the small markers');
           const open = detail(window);
-          assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. answer') && open.textContent.includes('Question variants (1)'), 'the detail shows the selected card in full');
+          assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. answer') && !open.textContent.includes('Question variants') && !open.textContent.includes('Walk me through your résumé.') && !open.querySelector('details'), 'the detail shows the selected card in full and no question variants');
           const answerList = open.querySelector('[data-testid="qa-answer"] ul');
           assert(answerList && answerList.querySelectorAll('li').length === 2 && answerList.textContent === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
           assert(!body(window).includes('Thin evidence') && !open.textContent.includes('Example') && !open.textContent.includes('Approach reminders'), 'the old thin-evidence, Example and approach parts are gone');
@@ -118,7 +119,7 @@ export default [
           await act(bundle, async () => { setValue(window, search, 'WEAK'); });
           assert(options(window).length === 1 && options(window)[0].textContent.includes('biggest weakness'), 'search is case-insensitive over the question');
           await act(bundle, async () => { setValue(window, search, 'résumé'); });
-          assert(options(window).length === 1 && options(window)[0].textContent.includes('Tell me about yourself'), 'search also reads variants');
+          assert(options(window).length === 0, 'search no longer reads variants');
           await act(bundle, async () => { setValue(window, search, 'g7 SECOND'); });
           assert(options(window).length === 1 && options(window)[0].textContent.includes('What are you most proud of?'), 'search also reads the answer text');
           await act(bundle, async () => { setValue(window, search, 'zzz'); });

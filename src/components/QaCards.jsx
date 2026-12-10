@@ -43,7 +43,7 @@ export function ClearAll({ label, count, consequence, onClear, disabled, open, o
 }
 
 export function CardForm({ card, scope, onSave, onCancel, busy }) {
-  const [draft, setDraft] = useState(() => ({ ...card, variants: [...(card.variants || [])], answer: card.answer || '' }));
+  const [draft, setDraft] = useState(() => ({ ...card, answer: card.answer || '' }));
   const [error, setError] = useState('');
   const field = (key, value) => setDraft(previous => ({ ...previous, [key]: value }));
   const save = async event => {
@@ -57,7 +57,6 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
     {scope === 'foundation' && <p className="text-xs text-amber-500">General edits apply to every interview.</p>}
     <fieldset disabled={busy} className="space-y-3">
       <label className="block text-xs">Question<input autoFocus className={inputClass} value={draft.question} onChange={event => field('question', event.target.value)} /></label>
-      <label className="block text-xs">Variants (one per line)<textarea className={inputClass} rows={2} value={draft.variants.join('\n')} onChange={event => field('variants', event.target.value.split('\n'))} /></label>
       <AnswerEditor value={draft.answer || ''} onChange={text => field('answer', text)} inputClass={inputClass} />
       {error && <p role="alert" className="text-xs text-amber-500">{error}</p>}
       <div className="flex gap-2"><button type="submit" className={buttonClass}>Save</button><button type="button" className={buttonClass} onClick={onCancel}>Cancel</button></div>
@@ -85,7 +84,6 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     {(open || editing || alwaysOpen) && <div className="space-y-2 border-t border-white/10 p-3">
     {editing ? <CardForm card={card} scope={scope} busy={busy || readOnly} onCancel={() => setEditing(false)} onSave={async draft => { await mutate('save', scope, draft); setEditing(false); }} /> : <>
       <InterviewQaBadges card={card} details />
-      {card.variants?.length > 0 && <details className="text-xs text-white/60"><summary className="cursor-pointer">Question variants ({card.variants.length})</summary><ul className="list-disc pl-4">{card.variants.map((variant, index) => <li key={index}>{variant}</li>)}</ul></details>}
       {(card.status === 'needs-prep' || card.status === 'empty') && <p className="text-xs text-amber-500">{scope === 'foundation' ? 'No prepared answer yet. Write your own answer here.' : 'No prepared answer yet. Write your own answer, or Prepare to fill empty answers.'}</p>}
       {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done and how to carry on. If you have done it, edit the card with your real answer.</p>}
       {typeof card.answer === 'string' && card.answer.trim() && <AnswerText text={card.answer} />}

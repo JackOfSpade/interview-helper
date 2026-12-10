@@ -173,11 +173,11 @@ async function switchApplication(bundle, window) {
 function firstFolderOption(window) {
   return [...window.document.querySelectorAll('[role="option"]')].find(item => item.textContent !== 'None');
 }
-const qaCard = (id, scope, question, extra = {}) => ({ id, scope, question, variants: [], answer: `${question} answer`, origin: 'catalog', source: null, author: 'generated', status: 'ready', ...extra });
+const qaCard = (id, scope, question, extra = {}) => ({ id, scope, question, answer: `${question} answer`, origin: 'catalog', source: null, author: 'generated', status: 'ready', ...extra });
 function qaFixture() {
   return {
     foundation: { status: 'partial', cards: [
-      qaCard('f1', 'foundation', 'Tell me about yourself.', { variants: ['Walk me through your résumé.'], extensions: [{ id: 'x1', text: 'Mention mentoring' }], practiced: 3 }),
+      qaCard('f1', 'foundation', 'Tell me about yourself.', { extensions: [{ id: 'x1', text: 'Mention mentoring' }], practiced: 3 }),
       qaCard('f2', 'foundation', 'What is your biggest weakness?', { answer: '', status: 'needs-prep' }),
     ] },
     company: { status: 'ready', company: 'Discord', topics: [{ id: 't1', text: 'SQL query tuning', author: 'generated', practiced: 0 }, { id: 't2', text: 'Kubernetes basics', author: 'user', practiced: 2 }], foundationLinks: [{ foundationQuestion: 'Tell me about yourself.', question: 'Walk me through your background', sourceUrl: 'https://glassdoor.example/q1' }], cards: [
@@ -586,9 +586,11 @@ const QA_SETUP_TESTS = [
           const c2 = article(window, 'Why Discord?');
           await bundle.module.act(async () => { c2.querySelector('button[aria-expanded]').click(); await flush(); });
           assert(!c2.querySelector('.qa-needs-prep'), 'ready cards must not be marked as needing prep');
+          assert(!c2.textContent.includes('Question variants') && !c2.querySelector('details'), 'an opened card shows no question variants');
           await bundle.module.act(async () => { within(c2, 'Edit').click(); await flush(); });
           const form = article(window, 'Why Discord?').querySelector('form');
           assert(!form.textContent.includes('General edits apply'), 'a job card does not carry the General warning');
+          assert(![...form.querySelectorAll('label')].some(item => /^Variants/.test(item.textContent)) && !form.textContent.includes('one per line'), 'the edit form has no variants field');
           const headline = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Answer')).querySelector('textarea');
           assert(form.querySelector('[role="toolbar"][aria-label="Answer formatting"]') && ![...form.querySelectorAll('label')].some(item => /^(Headline|Example|Approach)/.test(item.textContent)), 'the form edits one Answer with a formatting toolbar and none of the old fields');
           await bundle.module.act(async () => { setTextarea(window, headline, 'My new answer'); await flush(); });

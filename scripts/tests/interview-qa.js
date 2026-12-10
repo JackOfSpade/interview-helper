@@ -14,7 +14,7 @@ import { planInterviewPracticeOrder, validatePracticeOrder } from '../../electro
 
 const statement = (text, evidenceIds = ['career-1']) => ({ text, evidenceIds, quotes: [] });
 const card = (id, question, headline) => ({
-  id, question, variants: [], headline: statement(headline), bullets: [{ stage: 'point', ...statement(`${headline} bullet`) }],
+  id, question, headline: statement(headline), bullets: [{ stage: 'point', ...statement(`${headline} bullet`) }],
   example: statement(`${headline} example`), extensions: [], consistency: { consistentWithResume: true, resumeQuote: '' }, thinEvidence: false,
 });
 const bank = (...cards) => ({ cards });
@@ -116,7 +116,7 @@ export default [
       assert.deepEqual(again.company.cards.map(firstParagraph).sort(), ['NEW lead.', 'NEW why.'], 'the emptied tab is written again, deleted questions included');
     });
   } },
-  { name: 'interview Q&A: disclosures become variants, foundation links or needs-prep cards when the posting tab is written', async run() {
+  { name: 'interview Q&A: disclosures become foundation links, a source on the matching card or needs-prep cards when the posting tab is written, never a variant', async run() {
     await userData(async dir => {
       const mapping = [
         { question: 'Tell us about yourself and your background', sourceUrl: 'https://example.test/a', sourceDate: 'unknown', evidenceQuote: 'q', target: 'foundation', cardQuestion: 'Tell me about yourself.' },
@@ -129,7 +129,9 @@ export default [
       const pressure = qa.company.cards.find(item => item.question === 'How do you work under pressure?');
       assert.equal(firstParagraph(pressure), 'I prioritize.'); assert.equal(pressure.author, 'generated');
       const why = qa.company.cards.find(item => item.question === 'Why are you interested in this company?');
-      assert(why.variants.includes('Why Discord?') && why.origin === 'disclosed' && why.source.url === 'https://example.test/b');
+      assert(why.origin === 'disclosed' && why.source.url === 'https://example.test/b', 'the matching card is marked disclosed with its source');
+      assert(!('variants' in why) && !JSON.stringify(qa).includes('Why Discord?'), 'the disclosed wording is not added to the card as a variant, or anywhere else');
+      assert(qa.company.cards.every(item => !('variants' in item)), 'no projected card carries variants');
       const design = qa.company.cards.find(item => item.question === 'Design a rate limiter for chat messages.');
       assert.equal(design.status, 'needs-prep'); assert.equal(design.origin, 'disclosed');
       assert.deepEqual(qa.company.foundationLinks, [{ foundationQuestion: 'Tell me about yourself.', question: 'Tell us about yourself and your background', sourceUrl: 'https://example.test/a' }]);
@@ -137,6 +139,27 @@ export default [
       const kept = qa.company.cards.find(item => item.question === 'Why do you want to join Acme?');
       assert(kept, 'the disclosed question is not lost'); assert.equal(kept.status, 'needs-prep'); assert.equal(kept.origin, 'disclosed');
       assert.equal(kept.source.url, 'https://example.test/d');
+    });
+  } },
+  { name: 'interview Q&A: a card saved with variants loads without them, and a payload or incoming card variants are not stored', async run() {
+    await userData(async dir => {
+      await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'What do you do when plans change?', variants: ['How do you adapt?'], answer: 'I adapt.' } });
+      const file = path.join(dir, fs.readdirSync(dir, { recursive: true }).find(name => name.endsWith('foundation.json')));
+      const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert(stored.cards.length === 1 && !('variants' in stored.cards[0]), 'a variants field in an add payload is ignored');
+      // Data saved by an earlier version still carries them.
+      stored.cards[0].variants = ['How do you adapt?', 'What if the plan changes?'];
+      fs.writeFileSync(file, JSON.stringify(stored));
+      const loaded = await loadInterviewGeneralQa({ userDataPath: dir });
+      assert(loaded.cards.length === 1 && loaded.cards[0].question === 'What do you do when plans change?' && !('variants' in loaded.cards[0]), 'a stored card with variants loads without the field');
+      const saved = await saveInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { ...loaded.cards[0], variants: ['Another wording?'], answer: 'I adapt quickly.' } });
+      assert(!('variants' in saved.cards[0]) && !('variants' in JSON.parse(fs.readFileSync(file, 'utf8')).cards[0]), 'saving the card drops the stored variants');
+    });
+    await userData(async dir => {
+      const withVariants = { ...card('pressure', 'How do you work under pressure?', 'I prioritize.'), variants: ['How do you handle stress?'] };
+      const qa = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', bank: bank(withVariants) });
+      assert(qa.company.cards.length === 1 && !('variants' in qa.company.cards[0]), 'a sealed card with variants fills without them');
+      assert(!fs.readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.json')).some(name => fs.readFileSync(path.join(dir, name), 'utf8').includes('How do you handle stress?')), 'the variants are not written to disk');
     });
   } },
   { name: 'interview Q&A: a written card never reuses an id already held by a different question', async run() {

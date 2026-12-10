@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { assert } from './testHelpers.js';
-import { interviewRequiredFallbackCandidates, interviewWhyFallbackCandidates } from '../../electron/ipc/interviewRequiredFallback.js';
+import { interviewRequiredFallbackCandidates, interviewWhyFallbackCandidates, interviewHasPassingWording } from '../../electron/ipc/interviewRequiredFallback.js';
 import { buildInterviewAnswerEvidence, inspectInterviewAnswerCards,
   interviewAnswerBankApplicationDigest } from '../../electron/ipc/interviewAnswerBank.js';
 import { INTERVIEW_LEGACY_QUESTION_CATALOG } from '../../src/utils/interviewAnswerQuestions.js';
@@ -42,7 +42,7 @@ export default [
       const claim = (source, text) => ({ text, evidenceIds: [source.id], quotes: [{ evidenceId: source.id, quote: source.text }] });
       for (const shape of ['legacy', 'current']) {
         const card = cardFixture(context, 'Why are you interested in this role?');
-        if (shape === 'current') Object.assign(card, { set: 'posting', kind: 'motivation', question: 'What draws you to this role?', variants: ['Why does this position appeal to you?'] });
+        if (shape === 'current') { Object.assign(card, { set: 'posting', kind: 'motivation', question: 'What draws you to this role?' }); delete card.variants; }
         const connection = claim(career, 'I tested the reporting workflow.');
         card.bullets = []; card.example = connection;
         // A reason that speaks of the candidate's past, or as the company, is never pooled.
@@ -53,8 +53,9 @@ export default [
         const candidates = interviewWhyFallbackCandidates(card, context, [...unsafe, connection, claim(research, research.text)]);
         assert(candidates.length && candidates[0].bullets[0].text === ownReason.text, `${shape}: the card's own safe research reason precedes a pooled third-person fact`);
         assert(candidates.every(candidate => inspectInterviewAnswerCards([candidate], context).failures.length === 0
-          && candidate.question === card.question && JSON.stringify(candidate.variants) === JSON.stringify(card.variants)
-          && (shape === 'legacy' ? !('kind' in candidate) : candidate.kind === 'motivation' && candidate.set === 'posting')),
+          && candidate.question === card.question
+          && (shape === 'legacy' ? !('kind' in candidate) && JSON.stringify(candidate.variants) === JSON.stringify(card.variants) && card.variants.length > 0
+            : candidate.kind === 'motivation' && candidate.set === 'posting' && !('variants' in candidate))),
         `${shape}: every candidate keeps the card's identity and passes every factual guard`);
       }
     },
@@ -135,18 +136,21 @@ export default [
     },
   },
   {
-    name: 'interview required fallback: a current intro keeps its set and kind, and a question that fails the question rule is replaced by a variant that passes',
+    name: 'interview required fallback: a current intro keeps its set, kind and question, and a question that fails the question rule leaves no fallback',
     run() {
       const context = contextFixture();
       const card = cardFixture(context, 'Tell me about yourself.');
-      Object.assign(card, { set: 'general', kind: 'intro', question: 'Which employers have you worked for in 2019?', variants: ['How did you save $2 million at work?', 'Can you give me a short introduction to your background?', 'Tell me about your journey.'] });
+      delete card.variants;
+      Object.assign(card, { set: 'general', kind: 'intro', question: 'Can you give me a short introduction to your background?' });
       const candidates = interviewRequiredFallbackCandidates(card, context);
       assert(candidates.length > 0 && candidates.every(candidate => candidate.kind === 'intro' && candidate.set === 'general'), 'the candidate carries the writer\'s set and kind');
-      assert(candidates.every(candidate => candidate.question === 'Can you give me a short introduction to your background?'
-        && JSON.stringify(candidate.variants) === JSON.stringify(['Tell me about your journey.'])), 'the first wording that passes becomes the question; wording that failed is not kept as a variant');
+      assert(candidates.every(candidate => candidate.question === card.question && !('variants' in candidate)), 'the card\'s own question is kept and the candidate has no variants');
       assert(candidates.every(candidate => inspectInterviewAnswerCards([candidate], context).failures.length === 0), 'every candidate passes the validator, question rule included');
-      const noneUsable = { ...card, question: 'How did you cut costs by 40 percent?', variants: ['How did you save $2 million at work?'] };
-      assert(interviewRequiredFallbackCandidates(noneUsable, context).length === 0, 'with no wording that passes there is no fallback, and the required-answer failure applies');
+      const failing = { ...card, question: 'Which employers have you worked for in 2019?', variants: ['Can you give me a short introduction to your background?'] };
+      assert(interviewRequiredFallbackCandidates(failing, context).length === 0, 'a question that fails the rule is not replaced by a variant that would pass');
+      assert(interviewHasPassingWording(failing, context) === false && interviewHasPassingWording(card, context) === true, 'only the question decides whether a card has passing wording');
+      const noneUsable = { ...card, question: 'How did you cut costs by 40 percent?' };
+      assert(interviewRequiredFallbackCandidates(noneUsable, context).length === 0, 'with a question that fails there is no fallback, and the required-answer failure applies');
       const other = { ...card, kind: 'other', set: 'posting' };
       assert(interviewRequiredFallbackCandidates(other, context).length === 0, 'only the introduction is required of a current card');
     },
