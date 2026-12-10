@@ -192,6 +192,23 @@ const tests = [
     },
   },
   {
+    name: 'interview preload: General Q&A calls forward only their reviewed fields on their own channels',
+    run: async () => {
+      const { api } = loadPreloadBridge();
+      const pick = result => [result.channel, { ...result.args[0] }];
+      assert.deepEqual(pick(await api.loadGeneralQa({ nodeId: 'n' })), ['load-general-qa', {}], 'loading takes no arguments, not even an interview');
+      assert.deepEqual(pick(await api.saveGeneralQaCard({ card: { id: 'g-1' }, nodeId: 'n', scope: 'company' })), ['save-general-qa-card', { card: { id: 'g-1' } }]);
+      assert.deepEqual(pick(await api.addGeneralQaCard({ card: { question: 'Q?' }, extra: 1 })), ['add-general-qa-card', { card: { question: 'Q?' } }]);
+      assert.deepEqual(pick(await api.deleteGeneralQaCard({ cardId: 'g-1', nodeId: 'n' })), ['delete-general-qa-card', { cardId: 'g-1' }]);
+      assert.deepEqual(pick(await api.clearGeneralQaCards({ scope: 'company' })), ['clear-general-qa-cards', {}]);
+      const snapshotId = 'a'.repeat(64);
+      assert.deepEqual(pick(await api.generateGeneralQa({ snapshotId, runId: 'interview-general-1', replace: true, nodeId: 'n' })), ['generate-general-qa', { snapshotId, runId: 'interview-general-1', replace: true }]);
+      assert.equal((await api.generateGeneralQa({ snapshotId, runId: 'interview-general-1' })).args[0].replace, false, 'a missing replace is false');
+      assert.equal((await api.generateGeneralQa({ snapshotId, runId: 'interview-general-1', replace: 'yes' })).args[0].replace, false, 'only the boolean true replaces');
+      assert.deepEqual(pick(await api.cancelGeneralQa({ runId: 'interview-general-1', extra: 1 })), ['cancel-general-qa', { runId: 'interview-general-1' }]);
+    },
+  },
+  {
     name: 'interview preload: scopes prepared-brief verification to exact public bindings',
     run: async () => {
       const { api, invocations } = loadPreloadBridge();

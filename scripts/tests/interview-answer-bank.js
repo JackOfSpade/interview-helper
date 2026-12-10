@@ -931,4 +931,47 @@ export default [
       assert(/takes no particular job, manager, team, employer or field for granted/u.test(posting) && /length of time/u.test(posting), 'the rules the General check applies are stated in the prompt');
     },
   },
+  {
+    name: 'interview answer bank: a career-only context (the General set) builds career evidence, checks an introduction with no why line and is never sealed',
+    run: async () => {
+      const full = contextFixture();
+      const careerOnly = { snapshot: full.snapshot };
+      const evidence = buildInterviewAnswerEvidence(careerOnly);
+      const withResearch = buildInterviewAnswerEvidence(full);
+      assert(evidence.length > 0 && evidence.every(item => item.kind === 'career'), 'no research evidence without a brief');
+      assert(JSON.stringify(evidence) === JSON.stringify(withResearch.filter(item => item.kind === 'career')), 'the career evidence is exactly the same, ids included');
+      for (const brief of [null, {}, { briefId: 'short' }]) {
+        let error = null; try { buildInterviewAnswerEvidence({ snapshot: full.snapshot, brief }); } catch (caught) { error = caught; }
+        assert(error instanceof TypeError, 'a brief that is given must still be a valid one');
+      }
+      const prompt = interviewAnswerBankPrompt({ evidence, sets: ['general'] });
+      assert(!/sealed-brief|original-listing|submitted-positioning|INTEREST LINES|why this role/u.test(prompt) && /INTRO_WHY applies only then/u.test(prompt), 'no brief, listing or interest line; the rule table says the why line needs research');
+      assert(prompt.includes('Every card is in the general set; write no posting card') && prompt.includes('no résumé is supplied'), 'the General set is asked for with no résumé');
+      const posting = interviewAnswerBankPrompt({ brief: full.brief, bundle: full.bundle, evidence: withResearch, sets: ['posting'] });
+      assert(posting.includes('sealed-brief') && posting.includes('original-listing') && posting.includes('submitted-positioning') && posting.includes('INTEREST LINES'), 'a posting prompt keeps every block');
+      // Twelve general cards, the introduction a two-role arc with no research line.
+      const response = responseFixture(full);
+      const claim = (source, value) => ({ ...statement(source), text: value });
+      const plain = [['What matters most to you in a team?', ['What do you look for in the people you work with?']], ['What are you hoping to find in your next role?', ['What would make a next role a good one for you?']]];
+      const cards = response.cards.map(card => ({ ...card, set: 'general' }));
+      for (const [index, [question, variants]] of [[2, plain[0]], [3, plain[1]]]) {
+        const source = evidence.find(item => item.entityId === `synthetic-${index}`);
+        cards[index] = { ...cards[index], kind: 'other', question, variants, headline: claim(source, `I maintained the ${EXTRA_TOPICS[index]} system and created a ${EXTRA_TOPICS[index]} guide.`) };
+      }
+      const intro = cards.find(card => card.kind === 'intro');
+      const entity = id => evidence.find(item => item.entityId === id);
+      intro.headline = claim(entity('achievement-1'), 'I led onboarding research and reduced setup time by 25%.');
+      intro.bullets = [claim(entity('achievement-3'), 'I built a reporting dashboard at Birch Works for the support team.'), claim(entity('other-1'), 'I helped a volunteer team maintain its records.')].map(value => ({ stage: 'point', ...value }));
+      const failures = inspectInterviewAnswerCards(cards, careerOnly, { sets: ['general'], floors: true }).failures;
+      assert(failures.length === 0, `a career-only introduction needs no why line: ${JSON.stringify(failures.map(item => [item.rule, item.path]))}`);
+      const bank = validateInterviewAnswerBank({ cards }, careerOnly, { sets: ['general'] });
+      assert(Object.keys(bank).sort().join() === 'cards,evidence' && bank.evidence.every(item => item.kind === 'career') && !isInterviewAnswerBank(bank), 'the result is cards and career evidence, not a sealed bank');
+      assert(bank.cards.every(card => card.consistency.consistentWithResume === false), 'with no résumé nothing is résumé-consistent');
+      const sparse = inspectInterviewAnswerCards(cards.filter(card => card.kind !== 'intro'), careerOnly, { sets: ['general'], floors: true }).failures;
+      assert(sparse.some(issue => issue.rule === 'INTERVIEW_ANSWER_INTRO_REQUIRED'), 'the introduction is still required');
+      // The same card inside a posting context (research given) still needs the why line.
+      const posted = inspectInterviewAnswerCards(cards, full, { sets: ['general'] }).failures;
+      assert(posted.some(issue => issue.rule === 'INTERVIEW_ANSWER_INTRO_WHY'), 'a posting context keeps the INTRO_WHY check');
+    },
+  },
 ];

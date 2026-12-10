@@ -97,7 +97,7 @@ const PROBE_SOURCE = panelPath => `
       return true;
     }, [onPersist]);
     // showRunStatus draws the status cards the app shows beside the panel.
-    return <><InterviewHelperPanel id={nodeId} data={data} onPatch={update} appliedJobsFolder="/Applied Jobs" />{showRunStatus && <JobRunStatusSection />}</>;
+    return <><InterviewHelperPanel id={nodeId} data={data} onPatch={update} appliedJobsFolder="/Applied Jobs" onOpenGeneral={window.__openGeneral} />{showRunStatus && <JobRunStatusSection />}</>;
   }
 `;
 
@@ -176,6 +176,7 @@ function qaFixture() {
     ] },
   };
 }
+function generalFixture(extra = {}) { return { status: 'partial', cards: qaFixture().foundation.cards, generatedAt: '2026-11-30T10:00:00.000Z', careerSnapshotId: SNAPSHOT_A, ...extra }; }
 function tabs(window) {
   return [...window.document.querySelectorAll('[role="tab"]')].map(item => item.textContent);
 }
@@ -421,7 +422,7 @@ const QA_SETUP_TESTS = [
         try {
           await settle(bundle);
           assert(button(window, 'Prepare interview brief').disabled, 'Prepare must stay disabled until an application is selected');
-          assert(window.document.body.textContent.includes('Writes Q&A only for a tab with no cards. A tab that has cards is never changed; delete every card in it to have it written again.'), 'the empty-tabs-only note must appear near Prepare');
+          assert(window.document.body.textContent.includes("Writes this job's Q&A only while its tab has no cards. Cards you have are never changed; delete every card in the tab to have it written again."), 'the empty-tab-only note must appear near Prepare');
           assert(!window.document.querySelector('[aria-label="Original job listing URL"]'), 'the editable job URL field must be gone; the bundle URL is the only source');
           const combobox = window.document.querySelector('[role="combobox"]');
           assert(combobox && combobox.getAttribute('aria-expanded') === 'false', 'the application combobox must start collapsed');
@@ -522,18 +523,20 @@ const QA_SETUP_TESTS = [
     },
   },
   {
-    name: 'interview helper render: Q&A panel shows tabs, badges and links and edits/adds/deletes through the contract APIs',
+    name: 'interview helper render: Q&A panel shows two tabs, a General line, badges and links and edits/adds/deletes through the contract APIs',
     async run() {
       await withDomBundledProbe(async (bundle, window) => {
-        const saves = []; const adds = []; const deletes = []; let failNextSave = true;
+        const saves = []; const adds = []; const deletes = []; let failNextSave = true; let opened = 0;
+        window.__openGeneral = () => { opened += 1; };
         const fixture = qaFixture();
         window.electronAPI = {
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewQa: async () => qaFixture(),
+          loadGeneralQa: async () => generalFixture(),
           saveInterviewQaCard: async args => {
             saves.push(args);
             if (failNextSave) { failNextSave = false; throw new Error('Disk full'); }
-            return { status: 'ready', cards: [{ ...args.card, author: 'user' }, fixture.foundation.cards[1]] };
+            return { status: 'ready', cards: [fixture.company.cards[0], { ...args.card, author: 'user' }] };
           },
           addInterviewQaCard: async args => { adds.push(args); return { status: 'ready', cards: [...fixture.company.cards, { ...args.card, id: 'c3', author: 'user', origin: 'user' }] }; },
           deleteInterviewQaCard: async args => { deletes.push(args); return { status: 'ready', cards: [fixture.company.cards[1]] }; },
@@ -543,40 +546,38 @@ const QA_SETUP_TESTS = [
           await settle(bundle);
           const panel = window.document.querySelector('[data-testid="interview-qa-panel"]');
           assert(panel && !window.document.querySelector('[role="dialog"]') && !button(window, 'Edit Q&A'), 'the Q&A is an always-visible panel with no Edit Q&A button or dialog');
-          assert(tabs(window).join('|') === 'General 2|Discord 2|Technical topics 2', `the tabs must count each set, got ${tabs(window).join('|')}`);
-          const headings = [...panel.querySelectorAll('h3')].map(item => item.textContent);
-          assert(headings.includes('General Q&A · shared across all interviews') && !headings.some(item => /Foundation/u.test(item)), `the shared set is worded General, got ${headings.join(' | ')}`);
-          const f1 = article(window, 'Tell me about yourself.');
-          assert(!f1.querySelector('.qa-origin') && !f1.querySelector('p.whitespace-pre-wrap'), 'a card starts collapsed to its question row');
-          await bundle.module.act(async () => { f1.querySelector('button[aria-expanded]').click(); await flush(); });
-          assert(f1.querySelector('.qa-origin').textContent === 'Generated', 'cards the writer made show the Generated badge once expanded (their questions are no longer a standard list)');
-          const linkItem = [...f1.querySelectorAll('li')].find(item => item.textContent.startsWith('Also asked at'));
-          assert(linkItem?.textContent === 'Also asked at Discord: “Walk me through your background” — source' && linkItem.querySelector('a').getAttribute('href') === 'https://glassdoor.example/q1', 'General links must appear under the matching General card');
-          const f2 = article(window, 'What is your biggest weakness?');
-          await bundle.module.act(async () => { f2.querySelector('button[aria-expanded]').click(); await flush(); });
-          assert(f2.querySelector('.qa-needs-prep')?.textContent === 'Needs prep', 'needs-prep cards must be marked');
-          assert(!f1.querySelector('.qa-needs-prep'), 'ready cards must not be marked as needing prep');
+          assert(tabs(window).join('|') === 'Discord 2|Technical topics 2', `the panel has the job and topics tabs only, got ${tabs(window).join('|')}`);
+          assert(window.document.querySelector('[role="tab"]').getAttribute('aria-selected') === 'true', 'the job tab is selected first');
+          assert(!article(window, 'Tell me about yourself.') && !panel.textContent.includes('shared across all interviews'), 'General cards are not in the interview panel');
+          const line = panel.querySelector('[data-testid="general-qa-line"]');
+          assert(line?.textContent.startsWith('General Q&A · 2 questions, shared by every interview'), `the General line counts the questions, got ${line?.textContent}`);
+          await bundle.module.act(async () => { within(line, 'Open').click(); await flush(); });
+          assert(opened === 1, 'Open calls onOpenGeneral');
+          const linksBox = panel.querySelector('[aria-label="Asked here before"]');
+          assert(linksBox?.textContent.includes('Asked here before, covered by your General Q&A') && linksBox.querySelector('li').textContent === '“Walk me through your background” → General: “Tell me about yourself.” — source' && linksBox.querySelector('a').getAttribute('href') === 'https://glassdoor.example/q1', `past questions covered by General appear in the job tab, got ${linksBox?.textContent}`);
 
-          await bundle.module.act(async () => { within(f1, 'Edit').click(); await flush(); });
-          const form = article(window, 'Tell me about yourself.').querySelector('form');
-          assert(form.querySelector('p').textContent === 'General edits apply to every interview.', 'General edits must warn they apply everywhere');
+          const c2 = article(window, 'Why Discord?');
+          await bundle.module.act(async () => { c2.querySelector('button[aria-expanded]').click(); await flush(); });
+          assert(!c2.querySelector('.qa-needs-prep'), 'ready cards must not be marked as needing prep');
+          await bundle.module.act(async () => { within(c2, 'Edit').click(); await flush(); });
+          const form = article(window, 'Why Discord?').querySelector('form');
+          assert(!form.textContent.includes('General edits apply'), 'a job card does not carry the General warning');
           const headline = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Headline')).querySelector('textarea');
           await bundle.module.act(async () => { setTextarea(window, headline, 'My new headline'); await flush(); });
           await bundle.module.act(async () => { within(form, 'Save').click(); await flush(); });
           await settle(bundle);
-          assert(saves.length === 1 && saves[0].nodeId === 'interview-helper' && saves[0].scope === 'foundation' && saves[0].card.id === 'f1' && saves[0].card.headline === 'My new headline', 'Save must call saveInterviewQaCard with the edited card');
+          assert(saves.length === 1 && saves[0].nodeId === 'interview-helper' && saves[0].scope === 'company' && saves[0].card.id === 'c2' && saves[0].card.headline === 'My new headline', 'Save must call saveInterviewQaCard with the edited card');
           assert(form.isConnected && form.querySelector('[role="alert"]')?.textContent === 'Disk full', 'a rejected save must show the error inline');
           assert(headline.value === 'My new headline', 'a rejected save must keep the unsaved text');
           await bundle.module.act(async () => { within(form, 'Save').click(); await flush(); });
           await settle(bundle);
-          const saved = article(window, 'Tell me about yourself.');
+          const saved = article(window, 'Why Discord?');
           assert(!saved.querySelector('form') && saved.querySelector('p.whitespace-pre-wrap')?.textContent === 'My new headline', 'a successful save must render the returned section');
           assert(saved.querySelector('.qa-edited')?.textContent === 'Edited by you', 'the returned user author must be shown');
-          assert(saved.querySelector('[data-practised]').getAttribute('data-practised') === '3', 'an edit keeps the practised count already shown');
+          assert(saved.querySelector('[data-practised]').getAttribute('data-practised') === '1', 'an edit keeps the practised count already shown');
 
-          await bundle.module.act(async () => { window.document.querySelector('[role="tab"]:nth-child(2)').click(); await flush(); });
           const companySection = [...panel.querySelectorAll('section')].find(item => item.getAttribute('aria-label') === 'Discord Q&A · this company and posting');
-          assert(companySection, 'the company tab shows its own section');
+          assert(companySection, 'the job tab shows its own section');
           await bundle.module.act(async () => { within(companySection, 'Add card').click(); await flush(); });
           const addForm = companySection.querySelector('form[aria-label="Add company card"]');
           await bundle.module.act(async () => { setInput(window, addForm.querySelector('input'), 'What would you change about Discord?'); await flush(); });
@@ -589,16 +590,38 @@ const QA_SETUP_TESTS = [
           await bundle.module.act(async () => { c1.querySelector('button[aria-expanded]').click(); await flush(); });
           const disclosed = c1.querySelector('a.qa-origin');
           assert(disclosed?.textContent === 'Disclosed' && disclosed.getAttribute('href') === 'https://glassdoor.example/q2', 'disclosed cards must link to their source');
-          const sourceDetails = c1.querySelector('details'); 
-          assert(sourceDetails && c1.querySelector('blockquote')?.textContent === 'They asked how to grow Nitro.', 'the disclosed quote must be available on expand');
-          assert(article(window, 'Why Discord?').querySelector('[data-practised]').getAttribute('data-practised') === '1', 'company cards show their own count');
+          assert(c1.querySelector('details') && c1.querySelector('blockquote')?.textContent === 'They asked how to grow Nitro.', 'the disclosed quote must be available on expand');
           await bundle.module.act(async () => { within(c1, 'Delete').click(); await flush(); });
           assert(deletes.length === 0, 'Delete must ask for confirmation first');
           await bundle.module.act(async () => { within(article(window, 'How would you grow Nitro?'), 'Confirm delete').click(); await flush(); });
           await settle(bundle);
           assert(deletes.length === 1 && deletes[0].scope === 'company' && deletes[0].cardId === 'c1' && deletes[0].nodeId === 'interview-helper', 'Confirm must call deleteInterviewQaCard with the card id');
           assert(!article(window, 'How would you grow Nitro?') && article(window, 'Why Discord?'), 'the returned section must replace the company cards');
-          assert(tabs(window)[1] === 'Discord 1', `the tab count follows the returned section, got ${tabs(window)[1]}`);
+          assert(tabs(window)[0] === 'Discord 1', `the tab count follows the returned section, got ${tabs(window)[0]}`);
+        } finally { delete window.__openGeneral; await bundle.module.act(async () => root.unmount()); }
+      });
+    },
+  },
+  {
+    name: 'interview helper render: the General line follows the saved set, says when it is empty and offers no Open without a handler',
+    async run() {
+      await withDomBundledProbe(async (bundle, window) => {
+        let general = { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null };
+        window.electronAPI = { loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }), loadInterviewQa: async () => qaFixture(), loadGeneralQa: async () => general };
+        const root = await mount(bundle, window, { nodes: sourceNodes() });
+        try {
+          await settle(bundle);
+          const line = () => window.document.querySelector('[data-testid="general-qa-line"]');
+          assert(line().textContent === 'General Q&A is empty. Generate it once; every interview and practice call uses it.', `an empty set is explained, got ${line().textContent}`);
+          assert(!within(line(), 'Open'), 'without onOpenGeneral there is no Open button');
+          general = generalFixture({ cards: generalFixture().cards.slice(0, 1) });
+          await bundle.module.act(async () => { window.dispatchEvent(new window.Event('general-qa-changed')); await flush(); });
+          await settle(bundle);
+          assert(line().textContent === 'General Q&A · 1 question, shared by every interview', `the line reloads on general-qa-changed, got ${line().textContent}`);
+          general = generalFixture();
+          await bundle.module.act(async () => { window.dispatchEvent(new window.Event('focus')); await flush(); });
+          await settle(bundle);
+          assert(line().textContent.startsWith('General Q&A · 2 questions'), 'the line reloads on focus');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -612,25 +635,22 @@ const QA_SETUP_TESTS = [
         try {
           await settle(bundle);
           const tabEls = () => [...window.document.querySelectorAll('[role="tab"]')];
-          assert(tabEls().length === 3 && tabEls()[0].getAttribute('aria-selected') === 'true' && tabEls()[1].getAttribute('aria-selected') === 'false', 'the General tab is selected first');
+          assert(tabEls().length === 2 && tabEls()[0].getAttribute('aria-selected') === 'true' && tabEls()[1].getAttribute('aria-selected') === 'false', 'the job tab is selected first');
           const row = question => article(window, question).querySelector('button[aria-expanded]');
-          assert(row('Tell me about yourself.').getAttribute('aria-expanded') === 'false', 'cards start collapsed');
-          assert(row('Tell me about yourself.').textContent === 'Tell me about yourself.Practised ×3', `the row shows the question and the practised badge, got ${row('Tell me about yourself.').textContent}`);
-          assert(article(window, 'Tell me about yourself.').querySelector('[data-practised]').getAttribute('data-practised') === '3', 'the badge carries the practiced number from the load reply');
-          assert(article(window, 'What is your biggest weakness?').querySelector('[data-practised]').getAttribute('data-practised') === '0' && article(window, 'What is your biggest weakness?').textContent.includes('Practised ×0'), 'an unasked question shows zero');
-          assert(!article(window, 'How would you grow Nitro?'), 'company cards are on the other tab');
-          await bundle.module.act(async () => { row('Tell me about yourself.').click(); await flush(); });
-          assert(row('Tell me about yourself.').getAttribute('aria-expanded') === 'true' && within(article(window, 'Tell me about yourself.'), 'Edit') && within(article(window, 'Tell me about yourself.'), 'Delete'), 'clicking a row expands it to its details with Edit and Delete');
-          assert(article(window, 'Tell me about yourself.').textContent.includes('Tell me about yourself. headline'), 'the expanded card shows its answer');
-          await bundle.module.act(async () => { row('Tell me about yourself.').click(); await flush(); });
-          assert(!within(article(window, 'Tell me about yourself.'), 'Edit'), 'clicking again collapses it');
+          assert(row('How would you grow Nitro?').getAttribute('aria-expanded') === 'false', 'cards start collapsed');
+          assert(row('Why Discord?').textContent === 'Why Discord?Practised ×1', `the row shows the question and the practised badge, got ${row('Why Discord?').textContent}`);
+          assert(article(window, 'Why Discord?').querySelector('[data-practised]').getAttribute('data-practised') === '1', 'the badge carries the practiced number from the load reply');
+          assert(article(window, 'How would you grow Nitro?').textContent.includes('Practised ×0'), 'an unasked question shows zero');
+          assert(!article(window, 'Tell me about yourself.'), 'General cards are not in this panel');
+          await bundle.module.act(async () => { row('Why Discord?').click(); await flush(); });
+          assert(row('Why Discord?').getAttribute('aria-expanded') === 'true' && within(article(window, 'Why Discord?'), 'Edit') && within(article(window, 'Why Discord?'), 'Delete'), 'clicking a row expands it to its details with Edit and Delete');
+          assert(article(window, 'Why Discord?').textContent.includes('Why Discord? headline'), 'the expanded card shows its answer');
+          await bundle.module.act(async () => { row('Why Discord?').click(); await flush(); });
+          assert(!within(article(window, 'Why Discord?'), 'Edit'), 'clicking again collapses it');
           await bundle.module.act(async () => { tabEls()[1].click(); await flush(); });
-          assert(tabEls()[1].getAttribute('aria-selected') === 'true' && article(window, 'How would you grow Nitro?') && !article(window, 'Tell me about yourself.'), 'the company tab lists the company cards only');
-          await bundle.module.act(async () => { tabEls()[2].click(); await flush(); });
-          assert(tabEls()[2].getAttribute('aria-selected') === 'true' && !window.document.querySelector('article'), 'the topics tab has no cards');
+          assert(tabEls()[1].getAttribute('aria-selected') === 'true' && !window.document.querySelector('article'), 'the topics tab has no cards');
           const items = [...window.document.querySelectorAll('section[aria-label="Technical topics"] li')];
           assert(items.map(item => item.textContent.replace(/Delete$/u, '')).join('|') === 'SQL query tuningPractised ×0|Kubernetes basics· added by youPractised ×2', `topics list with their badges, got ${items.map(item => item.textContent).join('|')}`);
-          assert(!window.document.body.textContent.includes('Test which card a question matches') || !window.document.querySelector('details > summary')?.textContent.includes('Test which card'), 'the match tester is hidden on the topics tab');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -648,7 +668,7 @@ const QA_SETUP_TESTS = [
         const root = await mount(bundle, window, { nodes: sourceNodes() });
         try {
           await settle(bundle);
-          await bundle.module.act(async () => { window.document.querySelectorAll('[role="tab"]')[2].click(); await flush(); });
+          await bundle.module.act(async () => { window.document.querySelectorAll('[role="tab"]')[1].click(); await flush(); });
           const form = () => window.document.querySelector('section[aria-label="Technical topics"] form');
           const add = form().querySelector('button[type="submit"]');
           assert(add.disabled, 'Add stays off until a topic is typed');
@@ -661,12 +681,12 @@ const QA_SETUP_TESTS = [
           await bundle.module.act(async () => { form().querySelector('button[type="submit"]').click(); await flush(); });
           await settle(bundle);
           assert(adds.at(-1).text === 'Terraform modules', 'the topic is trimmed');
-          assert(tabs(window)[2] === 'Technical topics 3' && window.document.body.textContent.includes('Terraform modules'), 'the new topic is listed and counted from the reply');
+          assert(tabs(window)[1] === 'Technical topics 3' && window.document.body.textContent.includes('Terraform modules'), 'the new topic is listed and counted from the reply');
           assert(form().querySelector('input').value === '', 'the box is cleared after a successful add');
           await bundle.module.act(async () => { window.document.querySelector('button[aria-label="Delete topic SQL query tuning"]').click(); await flush(); });
           await settle(bundle);
           assert(deletes.length === 1 && deletes[0].nodeId === 'interview-helper' && deletes[0].topicId === 't1', 'Delete calls deleteInterviewQaTopic with the topic id');
-          assert(!window.document.body.textContent.includes('SQL query tuning') && tabs(window)[2] === 'Technical topics 1', 'the deleted topic is gone');
+          assert(!window.document.body.textContent.includes('SQL query tuning') && tabs(window)[1] === 'Technical topics 1', 'the deleted topic is gone');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -688,33 +708,26 @@ const QA_SETUP_TESTS = [
           const popup = () => window.document.querySelector('[role="alertdialog"]');
           const tabEls = () => [...window.document.querySelectorAll('[role="tab"]')];
           await bundle.module.act(async () => { within(panel, 'Clear all').click(); await flush(); });
-          assert(clears.length === 0 && popup()?.getAttribute('aria-label') === 'Clear all General Q&A', 'Clear all opens a popup and deletes nothing yet');
-          assert(popup().textContent.includes('all 2 items') && popup().textContent.includes('every interview'), `the popup says what is lost, got ${popup().textContent}`);
+          assert(clears.length === 0 && popup()?.getAttribute('aria-label') === 'Clear all Discord Q&A', 'Clear all opens a popup naming the job set and deletes nothing yet');
+          assert(popup().textContent.includes('all 2 items') && popup().textContent.includes('same posting'), `the popup says what is lost, got ${popup().textContent}`);
           await bundle.module.act(async () => { within(popup(), 'Cancel').click(); await flush(); });
-          assert(!popup() && clears.length === 0 && article(window, 'Tell me about yourself.'), 'Cancel closes the popup and keeps the cards');
+          assert(!popup() && clears.length === 0 && article(window, 'Why Discord?'), 'Cancel closes the popup and keeps the cards');
           await bundle.module.act(async () => { within(panel, 'Clear all').click(); await flush(); });
           await bundle.module.act(async () => { within(popup(), 'Clear all').click(); await flush(); });
           await settle(bundle);
-          assert(clears.length === 1 && popup()?.querySelector('[role="alert"]')?.textContent === 'Disk full.' && article(window, 'Tell me about yourself.'), 'a failed clear stays open with the reason and keeps the cards');
+          assert(clears.length === 1 && popup()?.querySelector('[role="alert"]')?.textContent === 'Disk full.' && article(window, 'Why Discord?'), 'a failed clear stays open with the reason and keeps the cards');
           await bundle.module.act(async () => { within(popup(), 'Clear all').click(); await flush(); });
           await settle(bundle);
-          assert(JSON.stringify(clears[1]) === JSON.stringify(['cards', { nodeId: 'interview-helper', scope: 'foundation' }]), 'clear call 1 carries only its reviewed fields');
-          assert(!popup() && !window.document.querySelector('article') && tabs(window).join('|') === 'General 0|Discord 2|Technical topics 2', `only General is emptied, got ${tabs(window).join('|')}`);
+          assert(JSON.stringify(clears[1]) === JSON.stringify(['cards', { nodeId: 'interview-helper', scope: 'company' }]), 'the clear call carries only its reviewed fields');
+          assert(!popup() && !window.document.querySelector('article') && tabs(window).join('|') === 'Discord 0|Technical topics 2', `clearing the posting cards keeps its topics, got ${tabs(window).join('|')}`);
           assert(within(panel, 'Clear all').disabled, 'Clear all is off for an empty tab');
           await bundle.module.act(async () => { tabEls()[1].click(); await flush(); });
-          await bundle.module.act(async () => { within(panel, 'Clear all').click(); await flush(); });
-          assert(popup().getAttribute('aria-label') === 'Clear all Discord Q&A', 'the posting tab names its own set');
-          await bundle.module.act(async () => { within(popup(), 'Clear all').click(); await flush(); });
-          await settle(bundle);
-          assert(JSON.stringify(clears[2]) === JSON.stringify(['cards', { nodeId: 'interview-helper', scope: 'company' }]), 'clear call 2 carries only its reviewed fields');
-          assert(tabs(window).join('|') === 'General 0|Discord 0|Technical topics 2', 'clearing the posting cards keeps its topics');
-          await bundle.module.act(async () => { tabEls()[2].click(); await flush(); });
           await bundle.module.act(async () => { within(panel, 'Clear all').click(); await flush(); });
           assert(popup().getAttribute('aria-label') === 'Clear all technical topics' && popup().textContent.includes('by hand'), 'the topics popup says they are not listed again');
           await bundle.module.act(async () => { within(popup(), 'Clear all').click(); await flush(); });
           await settle(bundle);
-          assert(JSON.stringify(clears[3]) === JSON.stringify(['topics', { nodeId: 'interview-helper' }]), 'clear call 3 carries only its reviewed fields');
-          assert(!popup() && tabs(window)[2] === 'Technical topics 0', 'the topics are gone');
+          assert(JSON.stringify(clears[2]) === JSON.stringify(['topics', { nodeId: 'interview-helper' }]), 'the topics clear carries only its reviewed fields');
+          assert(!popup() && tabs(window)[1] === 'Technical topics 0', 'the topics are gone');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -1130,7 +1143,7 @@ export default [
           assert(!button(window, 'Open cue card'), 'the cue card is gone: no launch button is offered');
           const readyPanel = window.document.querySelector('[aria-label="Interview preparation ready"]');
           assert(readyPanel?.textContent.includes('Research ready · Product Manager at Acme')
-            && readyPanel.textContent.includes('Research is prepared. Your answers are in the Q&A tabs; to have Prepare write a tab again, delete every card in it first.') && !/cue card/iu.test(readyPanel.textContent), 'ready copy for research alone points to the Q&A tabs');
+            && readyPanel.textContent.includes('Research is prepared. Your answers are in the This job tab; to have Prepare write it again, delete every card in it first.') && !/cue card/iu.test(readyPanel.textContent), 'ready copy for research alone points to the Q&A tabs');
           assert(readyPanel.textContent.includes('Confirm this career source matches the application you submitted.')
             && readyPanel.textContent.includes('This bundle is a captured copy; replace it after editing the documents.'), 'ready copy must explain application alignment and how to refresh frozen document content');
           assert(!readyPanel.textContent.includes('Job listing:') && window.document.querySelector('[aria-label="2. Application"] [data-listing-source="given"]:last-child')?.textContent.startsWith('Job listing: given'), 'the listing source shows in the Application section, not the preparation card');
@@ -1152,11 +1165,11 @@ export default [
           try {
             await bundle.module.act(async () => { await flush(); await flush(); });
             const panel = window.document.querySelector('[aria-label="Interview preparation ready"]');
-            assert(text(window).includes('then writes answer cards from your career data. Read and edit the cards in the Q&A panel before the interview.'), 'preparation must explain the separate answer step before the interview');
+            assert(text(window).includes("then writes this job's Q&A and technical topics from your career data. General questions live in General Q&A, shared by every interview."), 'preparation must explain the separate answer step before the interview');
             if (bankAvailable) {
               assert(panel?.textContent.includes('16 prepared answers ready') && !/cue card/iu.test(panel.textContent), 'a verified answer bank must announce its real count');
             } else {
-              assert(panel?.textContent.includes('Research ready') && panel.textContent.includes('Your answers are in the Q&A tabs') && !panel.textContent.includes('20 prepared answers'), 'research-only preparation keeps research-only copy and ignores renderer-supplied answer counts');
+              assert(panel?.textContent.includes('Research ready') && panel.textContent.includes('Your answers are in the This job tab') && !panel.textContent.includes('20 prepared answers'), 'research-only preparation keeps research-only copy and ignores renderer-supplied answer counts');
             }
           } finally { await bundle.module.act(async () => root.unmount()); }
         });
@@ -2068,4 +2081,28 @@ export default [
   },
   ...QA_SETUP_TESTS,
   ...TYPED_JOB_TESTS,
+  {
+    name: 'interview helper render: Prepare notices speak of this job\'s Q&A tab only',
+    async run() {
+      for (const reply of [{ reused: true, qaKept: true }, { qaKept: true }]) {
+        await withDomBundledProbe(async (bundle, window) => {
+          window.electronAPI = {
+            loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }), loadInterviewApplicationBundle: async () => publicBundle(),
+            prepareInterviewBrief: async () => ({ brief: publicBrief(), briefRecordId: BRIEF_RECORD_ID, ...reply }),
+            completeNonApiAiRun: async () => ({ absent: true }), loadInterviewQa: async () => qaFixture(),
+          };
+          const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
+          try {
+            await settle(bundle);
+            await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+            await settle(bundle, 6);
+            const expected = reply.reused
+              ? "This job's Q&A tab already has cards, so nothing was generated. To have Prepare write it again, delete every card in it first."
+              : "Research was prepared again. This job's Q&A tab already has cards, so no answers were written and the tab was left as it is.";
+            assert(text(window).includes(expected) && !/both q&a tabs/iu.test(text(window)), `notice for ${JSON.stringify(reply)}`);
+          } finally { await bundle.module.act(async () => root.unmount()); }
+        });
+      }
+    },
+  },
 ];

@@ -35,7 +35,7 @@ import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
-import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, interviewQaSetOf, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard } from './interviewQaStore.js';
+import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard } from './interviewQaStore.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
 import { createQuestionHistory } from '../practiceCall/questionHistory.js';
 import {
@@ -865,6 +865,25 @@ function validateQaClearCardsArgs(args) {
   strictKeys(args, ['nodeId', 'scope'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope)) throw new TypeError('Interview Q&A requires a valid request.');
 }
+// General Q&A has no interview: its channels take no node id.
+function validateGeneralQaEmptyArgs(args) { strictKeys(args, [], 'General Q&A requires a valid request.'); }
+function validateGeneralQaCardArgs(args, requireId) {
+  strictKeys(args, ['card'], 'General Q&A requires a valid request.');
+  if (!plainObject(args.card) || (requireId && (typeof args.card.id !== 'string' || !QA_CARD_ID.test(args.card.id)))
+    || Buffer.byteLength(JSON.stringify(args.card), 'utf8') > 64 * 1024) throw new TypeError('General Q&A requires a valid request.');
+}
+function validateGeneralQaDeleteArgs(args) {
+  strictKeys(args, ['cardId'], 'General Q&A requires a valid request.');
+  if (typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('General Q&A requires a valid request.');
+}
+export function validateGeneralQaGenerateArgs(args) {
+  strictKeys(args, ['snapshotId', 'runId', 'replace'], 'General Q&A requires a valid request.');
+  if (!isInterviewHelperSnapshotId(args.snapshotId) || typeof args.runId !== 'string' || !RUN_ID_RE.test(args.runId) || typeof args.replace !== 'boolean') throw new TypeError('General Q&A requires a valid request.');
+}
+export function validateGeneralQaCancelArgs(args) {
+  strictKeys(args, ['runId'], 'General Q&A requires a valid request.');
+  if (typeof args.runId !== 'string' || !RUN_ID_RE.test(args.runId)) throw new TypeError('General Q&A requires a valid request.');
+}
 function validateQaClearTopicsArgs(args) {
   strictKeys(args, ['nodeId'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId)) throw new TypeError('Interview Q&A requires a valid request.');
@@ -1127,6 +1146,16 @@ export async function buildInterviewPreparedAnswers({ brief, snapshotId, canonic
   if (!bundle || !snapshot || snapshot.snapshotId !== snapshotId
     || sha256(stable(bundle.digests)) !== brief.inputs.applicationArtifactDigest) throw new Error('Interview answer inputs are unavailable.');
   const context = { snapshot, brief, bundle, canonicalJobUrl, bundleArtifactId };
+  return writeInterviewAnswerCards({ context, sets, savedGeneral, callText, signal, onValidationRound });
+}
+
+/**
+ * The draft, repair rounds, required-card fallback and floor, shared by the posting writer and the
+ * career-only General writer. `context` holds the career `snapshot`; a posting write adds `brief`,
+ * `bundle`, `canonicalJobUrl` and `bundleArtifactId`, a career-only write has none of them.
+ */
+async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText, signal, onValidationRound }) {
+  const { brief, bundle } = context;
   const evidence = buildInterviewAnswerEvidence(context);
   const basePrompt = interviewAnswerBankPrompt({ brief, bundle, evidence, sets, savedGeneral });
   const draft = await callText(basePrompt, {
@@ -1222,7 +1251,7 @@ export async function buildInterviewPreparedAnswers({ brief, snapshotId, canonic
     let consistency;
     try {
       consistency = deriveInterviewResumeConsistency([card.headline, ...(Array.isArray(card.bullets) ? card.bullets : []), card.example],
-        evidence.filter(item => item.kind === 'career'), bundle.applicationPositioning?.resume);
+        evidence.filter(item => item.kind === 'career'), bundle?.applicationPositioning?.resume);
     } catch { /* Malformed speech is diagnosed below; résumé coverage stays false. */ }
     if (consistency && /[\p{Cc}\p{Cf}]/u.test(consistency.resumeQuote)) consistency = null;
     return { ...card, consistency: consistency || { consistentWithResume: false, resumeQuote: '' } };
@@ -1451,6 +1480,19 @@ export async function buildInterviewPreparedAnswers({ brief, snapshotId, canonic
     ruleIds: ['INTERVIEW_ANSWER_CARD_FLOOR'], message: 'Fewer than eight valid prepared interview answers survived.' });
 }
 
+/** Writes only the General set (sets: ['general']) from career text alone: no brief, listing, research or job link. Nothing is sealed. */
+export async function buildInterviewGeneralAnswers({ snapshotId, userDataPath, signal, callText,
+  loadSnapshot = loadInterviewHelperCareerSnapshot, onValidationRound } = {}) {
+  if (typeof callText !== 'function') throw new TypeError('General Q&A needs the AI transport.');
+  throwIfAborted(signal);
+  const snapshot = await loadSnapshot({ snapshotId, userDataPath });
+  throwIfAborted(signal);
+  if (!snapshot || snapshot.snapshotId !== snapshotId) throw new Error('General Q&A career data is unavailable.');
+  const { bank } = await writeInterviewAnswerCards({ context: { snapshot }, sets: ['general'], callText, signal, onValidationRound });
+  return { bank: { cards: bank.cards, evidence: bank.evidence } };
+}
+
+
 // This private lookup is only an index into the separately content-addressed
 // answer store. It grants no authority: the bank's complete input bindings and
 // exact evidence are revalidated on every load. No answer prose enters a brief
@@ -1526,6 +1568,10 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   loadStoredQa = loadInterviewQa,
   fillApproaches = fillInterviewQaApproaches,
   fillGaps = fillInterviewQaGaps,
+  // General Q&A (career data only): the writer, the store write and the read of its set. Unit suites pass fakes.
+  buildGeneralAnswers = buildInterviewGeneralAnswers,
+  fillGeneral = fillInterviewQaGeneral,
+  loadGeneral = loadInterviewGeneralQa,
   // Which Q&A tabs hold no cards: the only ones a Prepare writes. It reads files only.
   emptyQaScopes = emptyInterviewQaScopes,
   // Told after a Prepare wrote Q&A, so a window showing another interview reloads the shared sets.
@@ -1730,6 +1776,107 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateQaClearTopicsArgs(args);
     return topicsReply(args.nodeId, await clearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
   }, { validateArgs: validateQaClearTopicsArgs });
+  // ------------------------------------------------------- General Q&A --
+  // One set shared by every interview, written from career data alone (no listing, no research).
+  const countedGeneral = async section => {
+    let counts = {};
+    try { counts = await practiceCounts().counts(GENERAL_COUNTS_KEY); } catch { /* counts are a convenience */ }
+    const count = id => { const n = Number(counts?.[id]); return Number.isInteger(n) && n > 0 ? n : 0; };
+    return { ...section, cards: section.cards.map(card => ({ ...card, practiced: count(card.id) })) };
+  };
+  registerHandler('load-general-qa', async (_event, args) => {
+    validateGeneralQaEmptyArgs(args);
+    return countedGeneral(await loadGeneral({ userDataPath: appInstance.getPath('userData') }));
+  }, { validateArgs: validateGeneralQaEmptyArgs });
+  registerHandler('save-general-qa-card', async (_event, args) => {
+    validateGeneralQaCardArgs(args, true);
+    return countedGeneral(await saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));
+  }, { validateArgs: args => validateGeneralQaCardArgs(args, true) });
+  registerHandler('add-general-qa-card', async (_event, args) => {
+    validateGeneralQaCardArgs(args, false);
+    return countedGeneral(await addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));
+  }, { validateArgs: args => validateGeneralQaCardArgs(args, false) });
+  registerHandler('delete-general-qa-card', async (_event, args) => {
+    validateGeneralQaDeleteArgs(args);
+    return countedGeneral(await deleteInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', cardId: args.cardId }));
+  }, { validateArgs: validateGeneralQaDeleteArgs });
+  registerHandler('clear-general-qa-cards', async (_event, args) => {
+    validateGeneralQaEmptyArgs(args);
+    return countedGeneral(await clearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
+  }, { validateArgs: validateGeneralQaEmptyArgs });
+  const generalRuns = new Map();
+  registerHandler('generate-general-qa', async (_event, args, outer) => {
+    validateGeneralQaGenerateArgs(args);
+    // The person's own Cancel, separate from the handler's signal (which ends every task of this session).
+    const cancel = new AbortController();
+    generalRuns.get(args.runId)?.abort();
+    generalRuns.set(args.runId, cancel);
+    const signal = outer ? AbortSignal.any([outer, cancel.signal]) : cancel.signal;
+    // Set once the new set is saved: a cancel after that point stops only the optional steps.
+    const progress = { written: 0 };
+    try { return await runGeneralQa(args, signal, progress); } catch (error) {
+      if (cancel.signal.aborted && !outer?.aborted) {
+        if (!progress.written) return { cancelled: true };
+        // The new questions are already saved, so the reply says so and carries them.
+        const section = await countedGeneral(await loadGeneral({ userDataPath: appInstance.getPath('userData') })).catch(() => null);
+        return { cancelled: true, written: progress.written, ...(section || {}) };
+      }
+      throw error;
+    } finally { if (generalRuns.get(args.runId) === cancel) generalRuns.delete(args.runId); }
+  }, { validateArgs: validateGeneralQaGenerateArgs });
+  registerHandler('cancel-general-qa', async (_event, args) => {
+    validateGeneralQaCancelArgs(args);
+    const run = generalRuns.get(args.runId);
+    run?.abort();
+    return { cancelled: Boolean(run) };
+  }, { validateArgs: validateGeneralQaCancelArgs });
+  async function runGeneralQa({ snapshotId, runId, replace }, signal, progress = {}) {
+    const userDataPath = appInstance.getPath('userData');
+    const activityKey = `interview-general:${runId}`;
+    const current = await loadGeneral({ userDataPath });
+    // Without the person's confirmation a set that holds cards is never touched, and no AI is called.
+    if (!replace && current.cards.length) return { kept: true, written: 0, ...await countedGeneral(current) };
+    let wrote = false;
+    try {
+      const { callText } = aiTransport.withActivity?.(activityKey, null) || aiTransport;
+      let answers;
+      try { answers = await buildGeneralAnswers({ snapshotId, userDataPath, signal, callText }); } catch (error) {
+        if (signal?.aborted) throw error;
+        logWarning(`[Interview] General Q&A failed: ${String(error?.code || 'no code')} ${String(error?.message || error).slice(0, 300)}`);
+        // The message stays generic; a fixed code tells the window why.
+        const code = typeof error?.code === 'string' && PREPARE_FAILURE_CODE_RE.test(error.code) ? error.code : undefined;
+        throw Object.assign(new Error('General Q&A could not be written safely.'), code ? { code } : {});
+      }
+      throwIfAborted(signal);
+      const filled = await fillGeneral({ userDataPath, bank: answers?.bank, replace, careerSnapshotId: snapshotId });
+      if (filled?.kept) return { kept: true, written: 0, ...await countedGeneral(await loadGeneral({ userDataPath })) };
+      wrote = true;
+      progress.written = filled?.written || 1;
+      throwIfAborted(signal);
+      let qaWarning = null;
+      // Every step after the write is optional: a failure leaves a warning, only a cancellation ends the run.
+      const optionalStep = async (name, warning, run) => {
+        try { await run(); } catch (error) {
+          if (signal?.aborted) throw error;
+          qaWarning = qaWarning || warning;
+          logWarning(`[Interview Q&A] General ${name} skipped: ${String(error?.message || error).slice(0, 300)}`);
+        }
+        throwIfAborted(signal);
+      };
+      await optionalStep('approach reminders', 'Approach reminders could not be written this time; those cards show their prepared lines.', () => fillApproaches({
+        userDataPath, nodeId: null, scopes: ['foundation'],
+        generate: units => generateInterviewApproaches({ units, callText, signal, logWarning }) }));
+      await optionalStep('honest-gap answers', 'Answers for questions outside your experience could not be written this time; those cards stay empty.', () => fillGaps({
+        userDataPath, nodeId: null, scopes: ['foundation'],
+        generate: units => generateInterviewGapAnswers({ units, evidence: answers?.bank?.evidence, callText, signal, logWarning, role: null }) }));
+      const section = await countedGeneral(await loadGeneral({ userDataPath }));
+      return { written: filled?.written ?? 0, ...section, ...(qaWarning ? { qaWarning } : {}) };
+    } finally {
+      standaloneClaudeActivity.remove(activityKey);
+      // Cards were written, even if a later step was cancelled: any window showing General reloads.
+      if (wrote) { try { onQaChanged?.({ scope: 'foundation' }); } catch { /* a listener cannot fail a finished run */ } }
+    }
+  }
   // The finished preparation of each set of inputs (career data, posting, application), so a
   // second interview for the same posting reuses it instead of paying for it again.
   const PREPARED_INDEX_DIR = 'interview-helper-prepared-index';
@@ -1784,10 +1931,11 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     return { cancelled: Boolean(run) };
   }, { validateArgs: validateInterviewPrepareCancelArgs });
   async function runPrepare(args, reuseExisting, signal) {
-    // Prepare writes Q&A only for a tab with no cards. When both tabs hold cards there is nothing
+    // Prepare writes only the job's own Q&A, and only while its tab has no cards. With cards there is nothing
     // to write, so "Prepare again" uses the saved preparation of the same inputs, like a first Prepare.
+    // General Q&A has its own Generate and is never written here.
     await bindPosting(args);
-    const emptyAtStart = await emptyQaScopes({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId });
+    const emptyAtStart = (await emptyQaScopes({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId })).filter(scope => scope === 'company');
     throwIfAborted(signal);
     // A saved answer set that covers an empty tab is the source that tab is written from: it is
     // reused for the research and the answers, and the steps after the seal run for the empty tabs.
@@ -1812,15 +1960,16 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
         if (!published || !isPublishedInterviewBrief(published.brief) || !ID_RE.test(published.briefRecordId)
           || interviewPreparedBriefRecordId(published.brief) !== published.briefRecordId) throw new Error('The interview brief could not be prepared safely.');
       }
-      // General and posting Q&A are written from the sealed bank, and only for a
-      // tab that holds no cards: a tab with cards is left exactly as it is.
+      // The posting's Q&A is written from the sealed bank, and only while its
+      // tab holds no cards: a tab with cards is left exactly as it is.
       let qaWarning = null;
       let disclosureMapping = [];
       const userDataPath = appInstance.getPath('userData');
       const company = published.brief.role?.company || '';
-      let scopes = await emptyQaScopes({ userDataPath, nodeId: args.nodeId, company });
+      const postingScopes = async () => (await emptyQaScopes({ userDataPath, nodeId: args.nodeId, company })).filter(scope => scope === 'company');
+      let scopes = await postingScopes();
       throwIfAborted(signal);
-      // The answer set is only the source the empty tabs are written from. With no empty tab it
+      // The answer set is only the source the empty tab are written from. With no empty tab it
       // would be thrown away, so this Prepare is research only and writes no answers.
       let answers = null;
       let answerSummary = saved ? { answerBankAvailable: true, answerCardCount: saved.answerCardCount } : { answerBankAvailable: false, answerCardCount: 0 };
@@ -1829,19 +1978,17 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
         answers = { bank: saved.bank };
       } else if (scopes.length) {
         usedSaved = false;
-        // Only a tab with no cards is written, so the writer is asked for those sets alone.
-        // A write without the General tab is told the General questions already saved, so it does not repeat them.
-        const savedGeneral = scopes.includes('foundation') ? [] : await loadStoredQa({ userDataPath, nodeId: args.nodeId })
+        // Only the posting's set is written. It is told the General questions already saved, so it does not repeat them.
+        const savedGeneral = await loadStoredQa({ userDataPath, nodeId: args.nodeId })
           .then(stored => stored.foundation.cards.map(card => card.question)).catch(() => []);
-        answers = await buildAnswers({ ...args, callText, brief: published.brief, signal, userDataPath, savedGeneral,
-          sets: scopes.map(scope => (scope === 'foundation' ? 'general' : 'posting')) });
+        answers = await buildAnswers({ ...args, callText, brief: published.brief, signal, userDataPath, savedGeneral, sets: ['posting'] });
         throwIfAborted(signal);
         answerSummary = await publishAnswers({ bank: answers?.bank, brief: published.brief, signal, userDataPath });
         throwIfAborted(signal);
         if (answerSummary?.answerBankAvailable !== true || !Number.isInteger(answerSummary.answerCardCount)
           || answerSummary.answerCardCount < INTERVIEW_ANSWER_MIN_CARDS || answerSummary.answerCardCount > 20) throw new Error('The interview answers could not be prepared safely.');
         // The answer set takes minutes: a card added to a tab meanwhile keeps that tab as it is.
-        scopes = await emptyQaScopes({ userDataPath, nodeId: args.nodeId, company });
+        scopes = await postingScopes();
         throwIfAborted(signal);
       }
       const writesPosting = scopes.includes('company');
@@ -1858,12 +2005,9 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
       // Reported past questions become cards and links of the posting's set only.
       // A reused preparation has no research text to read reported questions from.
       if (writesPosting && result) await optionalStep('disclosure mapping', 'Past interview questions could not be checked this time; prepared answers are ready.', async () => {
-        // A reported question is matched with the General questions that will exist: the ones
-        // this Prepare writes, or else the ones already saved (the person may have edited them).
+        // A reported question is matched with the saved General questions (the person may have edited them).
         const bankCards = answers?.bank?.cards || [];
-        const foundationQuestions = scopes.includes('foundation')
-          ? bankCards.filter(card => interviewQaSetOf(card) === 'foundation').map(card => card.question)
-          : (await loadStoredQa({ userDataPath, nodeId: args.nodeId })).foundation.cards.map(card => card.question);
+        const foundationQuestions = (await loadStoredQa({ userDataPath, nodeId: args.nodeId })).foundation.cards.map(card => card.question);
         disclosureMapping = await mapDisclosures({ rawResearch: result?.rawResearch, signal, callText, foundationQuestions,
           companyQuestions: bankCards.filter(card => interviewQaSetOf(card) === 'company').map(card => card.question) });
       });
@@ -1907,9 +2051,8 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
           // The questions the writer marked as the introduction (an earlier one is read by its wording).
           opening: [...qa.foundation.cards, ...qa.company.cards].filter(card => cardKind(card) === 'intro').map(card => card.question) }));
       }
-      // General Q&A is one set for every interview, and a posting's set is shared by its interviews:
-      // whichever interview is on screen must show what this Prepare wrote.
-      if (qa && scopes.length) { try { onQaChanged?.({ nodeId: args.nodeId }); } catch { /* a listener cannot fail a finished Prepare */ } }
+      // A posting's set is shared by its interviews: whichever one is on screen must show what this Prepare wrote.
+      if (qa && writesPosting) { try { onQaChanged?.({ nodeId: args.nodeId }); } catch { /* a listener cannot fail a finished Prepare */ } }
       await rememberPrepared(args, published.briefRecordId);
       return { brief: published.brief, briefRecordId: published.briefRecordId, ...answerSummary, ...(usedSaved ? { reused: true } : {}), ...(qaWarning ? { qaWarning } : {}), ...(scopes.length ? {} : { qaKept: true }) };
     }

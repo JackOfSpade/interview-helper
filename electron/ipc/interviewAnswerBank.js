@@ -105,7 +105,8 @@ function evidenceAddress(evidence, snapshotId, briefId) {
 
 /** Only literal, complete, bounded fields from the already approved projection. */
 export function buildInterviewAnswerEvidence({ snapshot, brief } = {}) {
-  if (!HASH.test(snapshot?.snapshotId || '') || !plain(snapshot?.profile) || !HASH.test(brief?.briefId || '')) throw new TypeError('Validated interview answer inputs are required.');
+  // A career-only context (the General set) has no brief: career evidence alone, no research.
+  if (!HASH.test(snapshot?.snapshotId || '') || !plain(snapshot?.profile) || (brief !== undefined && !HASH.test(brief?.briefId || ''))) throw new TypeError('Validated interview answer inputs are required.');
   const evidence = [];
   const evidenceIds = new Set(); let projectionBytes = 2;
   const roles = new Map((snapshot.profile.roles || []).map(role => [role.id, role]));
@@ -113,7 +114,7 @@ export function buildInterviewAnswerEvidence({ snapshot, brief } = {}) {
     // Never truncate a statement or split off a qualifier. An oversized field
     // remains available outside this answer bank.
     if (!evidenceText(value.text) || !text(value.entityId, 160) || !text(value.sourceLabel, 700)) return;
-    const item = { id: evidenceAddress(value, snapshot.snapshotId, brief.briefId), ...value,
+    const item = { id: evidenceAddress(value, snapshot.snapshotId, brief?.briefId), ...value,
       candorFlags: deriveInterviewCandorFlags(value.text) };
     if (evidenceIds.has(item.id)) return;
     projectionBytes += Buffer.byteLength(JSON.stringify(item), 'utf8') + (evidence.length ? 1 : 0);
@@ -134,7 +135,7 @@ export function buildInterviewAnswerEvidence({ snapshot, brief } = {}) {
         evidenceSegmentIds: segments(entity.evidenceSegmentIds) });
     }
   }
-  for (const sourceField of ['companyFacts', 'recentContext']) {
+  for (const sourceField of brief ? ['companyFacts', 'recentContext'] : []) {
     for (const item of brief[sourceField] || []) {
       if (!text(item.sourceId, 80) || normalizeInterviewPublicUrl(item.sourceUrl) !== item.sourceUrl) continue;
       // The brief's fact is an exact quotation of validated raw research, not
@@ -147,7 +148,7 @@ export function buildInterviewAnswerEvidence({ snapshot, brief } = {}) {
   }
   // Role motivation comes from the sealed research brief. These are visibly
   // brief-derived descriptions, distinct from externally quoted company facts.
-  for (const [index, fact] of [brief.role?.summary, ...(brief.roleThemes || [])].entries()) {
+  for (const [index, fact] of (brief ? [brief.role?.summary, ...(brief.roleThemes || [])] : []).entries()) {
     if (!fact) continue;
     add({ kind: 'research', text: fact, roleId: null, roleContext: null,
       sourceLabel: 'Prepared role research', sourceUrl: '', entityType: 'research',
@@ -225,13 +226,14 @@ export function interviewAnswerBankSchema(sets) {
 // A typed source (a link or a company and role) has no application documents;
 // a generated listing is not the employer's text. Captured bundles add nothing.
 /** The SETS paragraph of the writer's prompt: only the sets this Prepare writes are asked for. */
-function setsParagraph({ writesGeneral, writesPosting, minCards, maxCards, savedGeneral = [] }) {
+function setsParagraph({ writesGeneral, writesPosting, minCards, maxCards, savedGeneral = [], careerOnly = false }) {
   const posting = '"posting" cards: what a real interviewer for THIS role at THIS company would ask, drawn from the brief\'s role themes and likely questions, the listing and the research; a posting question may name only what the listing or brief names.';
   const general = '"general" cards: what is asked at nearly every interview of any kind, chosen for the field the career text shows, not for this posting. They are shared by every interview, so they name nothing from this posting and nothing from the career text.';
   if (writesGeneral && writesPosting) return `SETS: ${posting.replace('"posting" cards:', '"posting" cards (the larger part of the bank):')} ${general.replace('"general" cards:', '"general" cards (4–8):')} Write ${minCards}–${maxCards} DISTINCT questions in all, at least 3 in each set.`;
+  if (careerOnly) return `SETS: ${general} Every card is in the general set; write no posting card. Write ${minCards}–${maxCards} DISTINCT questions.`;
   return writesPosting
-    ? `SETS: ${posting} Every card is in the posting set: the general set is already written, so write no general card.${savedGeneral.length ? ' The general questions already saved are listed below as data; do not repeat or reword any of them in a posting question.' : ''} Write ${minCards}–${maxCards} DISTINCT questions.`
-    : `SETS: ${general} Every card is in the general set: the posting's own set is already written, so write no posting card. Write ${minCards}–${maxCards} DISTINCT questions.`;
+    ? `SETS: ${posting} Every card is in the posting set: general questions are kept in their own set, written separately, so write no general card.${savedGeneral.length ? ' The general questions already saved are listed below as data; do not repeat or reword any of them in a posting question.' : ''} Write ${minCards}–${maxCards} DISTINCT questions.`
+    : `SETS: ${general} Every card is in the general set: each job's own questions are written separately, so write no posting card. Write ${minCards}–${maxCards} DISTINCT questions.`;
 }
 
 function answerListingNote(bundle) {
@@ -247,13 +249,22 @@ function answerListingNote(bundle) {
  */
 function careerTextNote(evidence) {
   if (!(evidence || []).some(isCareerTextEvidence)) return '';
-  return `CAREER TEXT: the candidate evidence below (kind "career") is the candidate's own career text, split into pieces. Each piece starts with the headings it sits under, usually the job title, employer and dates of the role it belongs to; there is no roleContext or roleId. The candidate reads and edits every card before the interview, so write full, natural spoken answers a person would really give: paraphrase freely, combine pieces, name the employer and role from a piece's heading lines, and tell the background question as a real arc through the roles the text shows, most recent first, with 2–3 bullets. The word-overlap, candor-flag, roleContext and "most recent role first" rules further down do NOT apply to this bank, for career lines or research lines, and the narrow thin fallbacks are not needed. What still applies: never state a fact, employer, number, tool or outcome that the career text (for the candidate) or the research (for the company and role) does not contain; every line cites the pieces it draws on; a line about the company or role cites research only (see INTEREST LINES below); the card shape and length limits; and the introduction ends with a bullet that states interest in the role and gives a reason from research only.
+  // Without research evidence (the General set) no line is about the company or role.
+  const research = (evidence || []).some(item => item.kind === 'research');
+  const note = `CAREER TEXT: the candidate evidence below (kind "career") is the candidate's own career text, split into pieces. Each piece starts with the headings it sits under, usually the job title, employer and dates of the role it belongs to; there is no roleContext or roleId. The candidate reads and edits every card before the interview, so write full, natural spoken answers a person would really give: paraphrase freely, combine pieces, name the employer and role from a piece's heading lines, and tell the background question as a real arc through the roles the text shows, most recent first, with 2–3 bullets. The word-overlap, candor-flag, roleContext and "most recent role first" rules further down do NOT apply to this bank, for career lines or research lines, and the narrow thin fallbacks are not needed. What still applies: never state a fact, employer, number, tool or outcome that the career text (for the candidate) or the research (for the company and role) does not contain; every line cites the pieces it draws on; a line about the company or role cites research only (see INTEREST LINES below); the card shape and length limits; and the introduction ends with a bullet that states interest in the role and gives a reason from research only.
 `;
+  if (research) return note;
+  return note.replace(' or the research (for the company and role)', '')
+    .replace('; a line about the company or role cites research only (see INTEREST LINES below)', '')
+    .replace('; the card shape and length limits; and the introduction ends with a bullet that states interest in the role and gives a reason from research only.', '; and the card shape and length limits.')
+    .replace(', for career lines or research lines,', ', for career lines,');
 }
 
 export function interviewAnswerBankPrompt({ brief, bundle, evidence, sets, savedGeneral } = {}) {
   const written = interviewAnswerSets(sets);
   const writesGeneral = written.includes('general'); const writesPosting = written.includes('posting');
+  // No brief: the General set written from career text alone, with no research, listing or application.
+  const careerOnly = !brief;
   const [minCards, maxCards] = draftRange(written);
   // Only a posting-only write has General questions to avoid: they are saved, possibly edited by the person.
   const saved = !writesGeneral && Array.isArray(savedGeneral) ? savedGeneral.filter(item => typeof item === 'string' && item.trim()).slice(0, 40).map(item => item.slice(0, 300)) : [];
@@ -274,27 +285,26 @@ export function interviewAnswerBankPrompt({ brief, bundle, evidence, sets, saved
       .slice(0, 8) }));
   const recency = lastRole && recentIds.size && earlierRoles ? `
 MOST RECENT ROLE FIRST: the candidate prepares for the interview by refreshing their most recent role, ${JSON.stringify([lastRole.title, lastRole.employer].filter(Boolean).join(' at '))} (roleId ${JSON.stringify(lastRole.roleId)}; its ranked choices carry mostRecentRole:true), and may not remember earlier roles in detail. For EVERY card take the headline, every bullet and the example from that role's evidence whenever any of it answers the question, even when an earlier role's evidence ranks higher for role fit. Use an earlier role in a headline, bullet or example only when the most recent role has no evidence that answers the question, or the question itself asks about earlier experience. Earlier-role material that is still useful belongs in extensions. The introduction is the one exception: it keeps its single earlier-role line for the background arc. This preference never relaxes a truth rule: an honest thin card from the most recent role is better than a fuller card from an earlier one, and a claim stays with the role its evidence names.` : '';
-  return `Prepare ${minCards}–${maxCards} ready-to-say answer cards for this interview. Keep research and candidate claims separate. Use two stages.
-${careerTextNote(evidence)}STAGE A — SELECTION: use the host's ranked evidence choices below. Rank question fit first, then the research brief's role themes AND original job listing. Reuse relevant evidence freely across questions when it answers them; there is no one-evidence-per-card assignment or distinct-primary requirement. Combine several evidence items in a card, binding each separate claim to its own sources. Prefer evidence that matches what this role actually does, as the role themes, brief and listing describe it, over less relevant stories when supported; the ranked choices only show where to look. Do not invent role experience or a collaboration split. Never repeat a spoken bullet across cards.${recency}
+  return `Prepare ${minCards}–${maxCards} ready-to-say answer cards ${careerOnly ? 'for any interview, from the candidate\'s career text alone. Use two stages.' : 'for this interview. Keep research and candidate claims separate. Use two stages.'}
+${careerTextNote(evidence)}STAGE A — SELECTION: use the host's ranked evidence choices below. Rank question fit first${careerOnly ? '' : ', then the research brief\'s role themes AND original job listing'}. Reuse relevant evidence freely across questions when it answers them; there is no one-evidence-per-card assignment or distinct-primary requirement. Combine several evidence items in a card, binding each separate claim to its own sources. ${careerOnly ? 'The ranked choices only show where to look. ' : 'Prefer evidence that matches what this role actually does, as the role themes, brief and listing describe it, over less relevant stories when supported; the ranked choices only show where to look. '}Do not invent role experience or a collaboration split. Never repeat a spoken bullet across cards.${recency}
 STAGE B — SPOKEN CLAIMS: headline, each bullet, example and each extension are each ONE sentence/claim {text,evidenceIds,quotes:[{evidenceId,quote}]}. Speakable PARAPHRASE is allowed. Cite 1–4 supplied evidence IDs, preferably one per claim; quotes retain the entire exact source text for the separate evidence toggle. Every content noun and verb must overlap that claim's cited evidence, allowing grammatical inflections and narrow supported equivalents. Verified roleContext title/employer may place the story in its role; sourceLabel alone supplies no facts. Every other entity, product, technology, number and unit must be in that same evidence; spoken numbers equal written numbers. Do not add motives, causality, metrics, improved/reduced/increased outcomes or shipment. Outcomes require explicit source support; shipment alone does not establish an outcome. Preserve negation and attribution.
 CANDOR: source candorFlags constrain EVERY spoken line, including the headline. For inherited work describe maintaining, improving, extending or adding; do not claim original construction. Co-built work requires we or the cited other engineer in every agency claim. Mixed solo/shared evidence must retain that distinction; without an explicit who-did-what split, collaboration is thin evidence. Team-chosen work gives implementation/testing only; saying implemented a modified algorithm requires the team chose it in that same line, or omit modified. Supported/assisted sources permit supported, helped or contributed, never solo evaluated, presented, led, decided or owned. Preserve approximate quantities, partial scope, example-only such-as strategies, personal-project context and historical retirement. Do not turn an example into an adopted recommendation. Observed work stays attributed to its owner. No parentheticals, note boilerplate, technology labels or source annotations in speech.
 HEADLINE: 10–16 whitespace-separated words, one first-person sentence with an active verb, no parentheses, colon or semicolon. BULLETS: exactly 2–3, each 8–18 words, one claim each. Headline and bullets are recall cues for the human to memorize before the interview. Each line stands alone: name its object instead of unresolved They/Those/It/The data. Bullets must add detail beyond the headline. EXAMPLE: retain a separately cited concrete career example for the prepared answer. OPTIONAL EXTENSIONS: for EACH card generate 2–4 additional glanceable points in extensions:[{id,text,evidenceIds}], with distinct bounded IDs within that card. Extension evidenceIds bind the whole claim; OMIT quotes on extension points to keep output compact: the host restores full exact quotes from those IDs before any validation or review. Each point is one line, at most 18 words/220 characters, answering that question more completely than the memorized bullets and example: another angle, project or skill, a role-fit link, or a documented lesson/tradeoff. Use DIFFERENT or ADDITIONAL evidence/detail, including other career stories; never paraphrase existing bullets or repeat the example. Each point must stand alone and preserve all source qualifications. Cite the specific project/role evidence so the host can attach a tiny exact-source example hook; no hook or source annotation in the spoken text. Research-only points are allowed for why-company/why-role and must introduce unused sealed research facts, never candidate experience. Do not infer a lesson, outcome or role fit from unrelated facts. These points are OPTIONAL material the human has NOT memorized: bring them in only if they can supply a real example. The host drops failing points individually; an empty list is honest only when no valid additional evidence remains. Use point unless the source literally starts with the chosen STAR stage and colon; never infer causal STAR relationships between separate entities. Behavioral cards must establish the asked trait: collaboration needs a working split, result an actual outcome beyond shipped, prioritize a choice between competing demands, process improvement a before/after change, and customer needs a discovery action. When the source lacks that shape, set thinEvidence:true and say less; a deliverable or audience alone is insufficient.
 QUESTIONS: you write every question and its variants (1–4 other ways the same interviewer could ask it) in your own words; there is no list to copy from, and no wording here is meant to be reused. Word each as a real interviewer would say it, differently from question to question: vary how they open, their length and their phrasing. Each question is ONE plain sentence of 12–200 characters that a stranger could ask: no number, no employer, product, person or tool taken from the career text, and nothing that asserts or assumes what the candidate did (ask whether something ever happened, not about a particular thing they did). A number is allowed only as a length of time. A shared question (the general set) is asked of every kind of person, so it takes no particular job, manager, team, employer or field for granted: it never presumes the person has a previous, last or current job, and a manager, team or colleague appears only as an imagined one in a situation that might happen, never as the person's own. Give every card a set and a kind.
-${setsParagraph({ writesGeneral, writesPosting, minCards, maxCards, savedGeneral: saved })}
+${setsParagraph({ writesGeneral, writesPosting, minCards, maxCards, savedGeneral: saved, careerOnly })}
 KINDS: ${INTERVIEW_CARD_KINDS.filter(item => (writesGeneral || item.name !== 'intro') && (writesPosting || item.name !== 'motivation')).map(item => `${item.name} (${item.description})`).join('; ')}. Choose the kind that fits the question you wrote, and spread the kinds the way this role's interviewers would. A card whose question asks about a conflict, a decision, priorities, feedback, a setback or leading people has that kind, never "other".
-${writesGeneral ? `ALWAYS include exactly one intro card, in the general set. It is REQUIRED and cannot be dropped. Write it as a short arc: current or last role first, earlier experience next, then why this role from the sealed research brief only. Name employers/roles from the cited roleContext. Separate role claims with their own citations and chronological wording; never merge separate events into a causal story. An intro employment-summary sentence may cite several roles, naming each employer and title from its own roleContext; it asserts employment only, never transfers achievements or candor between roles. Use last/earlier/previously only when the supplied role dates establish that order; omit dates from speech unless the cited source text supplies them.` : 'Write no introduction (no card of kind intro): the opening is already saved.'}
-INTEREST LINES (the introduction's last bullet, and every why-role or why-company card, kind motivation, which belongs in the posting set): a line that states interest in the role or company cites research only. Say only that you are interested or drawn (no skill, past, number, employer or "my"/"our"), then give a reason taken from the research. Word it your own way and differently from card to card and call to call. No candidate experience may enter that line. WHY CARDS: prefer a headline answering why with research ONLY, as an interest line (a third-person research fact is also allowed), followed by two career-only bullets. If this format cannot be repaired, retain a safe career headline/example and one separately research-cited reason bullet with thinEvidence:true; this narrow fallback waives length/detail expectations, never factual guards. Every factual sentence is separately cited.
+${writesGeneral ? `ALWAYS include exactly one intro card, in the general set. It is REQUIRED and cannot be dropped. Write it as a short arc: current or last role first, earlier experience next${careerOnly ? ', with no sentence about why a particular role or company (this set is shared by every interview, and no research is given)' : ', then why this role from the sealed research brief only'}. Name employers/roles from the cited roleContext. Separate role claims with their own citations and chronological wording; never merge separate events into a causal story. An intro employment-summary sentence may cite several roles, naming each employer and title from its own roleContext; it asserts employment only, never transfers achievements or candor between roles. Use last/earlier/previously only when the supplied role dates establish that order; omit dates from speech unless the cited source text supplies them.` : 'Write no introduction (no card of kind intro): the opening is already saved.'}
+${careerOnly ? '' : `INTEREST LINES (the introduction's last bullet, and every why-role or why-company card, kind motivation, which belongs in the posting set): a line that states interest in the role or company cites research only. Say only that you are interested or drawn (no skill, past, number, employer or "my"/"our"), then give a reason taken from the research. Word it your own way and differently from card to card and call to call. No candidate experience may enter that line. WHY CARDS: prefer a headline answering why with research ONLY, as an interest line (a third-person research fact is also allowed), followed by two career-only bullets. If this format cannot be repaired, retain a safe career headline/example and one separately research-cited reason bullet with thinEvidence:true; this narrow fallback waives length/detail expectations, never factual guards. Every factual sentence is separately cited.`}
 REQUIRED-CARD NARROWING: when the required intro cannot sustain the full format, retain fewer claims with thinEvidence:true and 0–1 bullets. A single safe headline may also be its example. This explicit narrow required format waives arc, new-detail and headline word-count expectations; all citation, entity, number, candor and semantic guards still apply. Prefer this honest fallback over an unsupported claim or dropping the question.
-CONSISTENCY: the captured résumé text is supplied below. consistentWithResume:true requires a captured résumé quote covering each spoken career claim with its qualifiers, not every unused detail of the original source paragraph. Copy complete sentences, including qualifying prefixes; wrapped PDF whitespace may be normalized. Otherwise set false and resumeQuote empty. The cover letter and receipt cannot establish résumé consistency. The host verifies this annotation; failed coverage becomes false and never rejects a card.
+${careerOnly ? 'CONSISTENCY: no résumé is supplied: set consistentWithResume false and resumeQuote empty on every card.' : 'CONSISTENCY: the captured résumé text is supplied below. consistentWithResume:true requires a captured résumé quote covering each spoken career claim with its qualifiers, not every unused detail of the original source paragraph. Copy complete sentences, including qualifying prefixes; wrapped PDF whitespace may be normalized. Otherwise set false and resumeQuote empty. The cover letter and receipt cannot establish résumé consistency. The host verifies this annotation; failed coverage becomes false and never rejects a card.'}
 CORRECTIONS: a later repair request supplies only failing cards and their own issues. Return only those requested cards, retaining their IDs, sets and kinds; a question or variant is rewritten only when an issue names it. Passing cards are locked by the host. Quoted rejected wording identifies the error; it is never a writing template.
 HOST VALIDATION RULES AND TINY SYNTHETIC EXAMPLES (toy names/facts only, never interview evidence):
 ${interviewAnswerRuleGuide()}
 HOST RANKED SELECTION (scores guide selection, never establish new candidate facts):
 ${JSON.stringify(selection)}
-${saved.length ? `${wrapUntrustedText('interview-answer-saved-general-questions', JSON.stringify(saved))}\n` : ''}${wrapUntrustedText('interview-answer-sealed-brief', JSON.stringify(stableBrief))}
-${wrapUntrustedText('interview-answer-approved-evidence', JSON.stringify(evidence))}
-${answerListingNote(bundle)}${wrapUntrustedText('interview-answer-original-listing', bundle?.listingText || '')}
-${wrapUntrustedText('interview-answer-submitted-positioning', JSON.stringify(bundle?.applicationPositioning || {}))}`;
+${saved.length ? `${wrapUntrustedText('interview-answer-saved-general-questions', JSON.stringify(saved))}\n` : ''}${careerOnly ? '' : `${wrapUntrustedText('interview-answer-sealed-brief', JSON.stringify(stableBrief))}\n`}${wrapUntrustedText('interview-answer-approved-evidence', JSON.stringify(evidence))}
+${careerOnly ? '' : `${answerListingNote(bundle)}${wrapUntrustedText('interview-answer-original-listing', bundle?.listingText || '')}
+${wrapUntrustedText('interview-answer-submitted-positioning', JSON.stringify(bundle?.applicationPositioning || {}))}`}`;
 }
 
 // `questionContext` (the listing and brief a posting question may name) and
@@ -331,6 +341,7 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
     }
   }
   const byId = new Map(evidence.map(item => [item.id, item]));
+  const hasResearch = evidence.some(item => item.kind === 'research');
   // What the career text names is kept out of every question, whatever the case.
   const careerText = questionContext ? interviewQuestionCareerText(evidence) : '';
   const bulletKeys = new Map();
@@ -479,11 +490,12 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
       const endRank = source => /\b(?:present|current)\b/iu.test(source.roleContext?.endDate || '') ? Infinity : Date.parse(source.roleContext?.endDate || '') || 0;
       const dated = (selectionEvidence || evidence).filter(item => item.roleId && endRank(item));
       if (dated.length && roles.length && dated.some(item => item.roleId !== roles[0] && endRank(item) > Math.max(...dated.filter(source => source.roleId === roles[0]).map(endRank), 0))) add('INTERVIEW_ANSWER_INTRO_ORDER', at, 'place the current or last documented role before earlier roles.');
+      // The why-this-role line is cited to research; with none given (the General set) the intro has none.
       const why = card.bullets.at(-1);
       const whySources = (Array.isArray(why?.evidenceIds) ? why.evidenceIds : []).map(id => byId.get(id));
       const whyReasons = whySources.length && whySources.every(source => source?.kind === 'research')
         ? interviewInterestFailures(why?.text, whySources, { requireInterest: true }) : ['is not cited to research only'];
-      if (whyReasons.length) add('INTERVIEW_ANSWER_INTRO_WHY', at, `end the introduction with a bullet cited only to sealed research that states, in your own words, interest in the role and gives a research reason (the last bullet ${whyReasons.join('; ')}).`);
+      if (hasResearch && whyReasons.length) add('INTERVIEW_ANSWER_INTRO_WHY', at, `end the introduction with a bullet cited only to sealed research that states, in your own words, interest in the role and gives a research reason (the last bullet ${whyReasons.join('; ')}).`);
     }
     if (!careerUsed.size) add('INTERVIEW_ANSWER_ROLE_PATH', at, 'include at least one cited career example.');
     if (card.bullets.some(item => STAGES.has(item?.stage) && item.stage !== 'point')
@@ -520,10 +532,11 @@ function inputBinding({ snapshot, brief, bundle, canonicalJobUrl, bundleArtifact
  * writer returned, not for a subset of it or for the survivors of a drop.
  */
 export function inspectInterviewAnswerCards(cards, context = {}, { lockedIds, floors = false, sets } = {}) {
-  inputBinding(context);
+  // A career-only context (no brief) has no job bindings to match.
+  if (context.brief) inputBinding(context);
   const projection = buildInterviewAnswerEvidence(context);
   const complete = cards.length >= INTERVIEW_ANSWER_MIN_CARDS;
-  return checkCards(cards, projection, { resume: context.bundle.applicationPositioning?.resume, verifyResume: true,
+  return checkCards(cards, projection, { resume: context.bundle?.applicationPositioning?.resume, verifyResume: true,
     selectionEvidence: projection, collect: true, minCards: 1, requireIntro: complete && interviewAnswerSets(sets).includes('general'), floors: floors && complete,
     questionContext: interviewQuestionContext(context), lockedIds, sets });
 }
@@ -645,7 +658,8 @@ export function validateInterviewAnswerBank(value, context = {}, { droppedQuesti
     const issues = validationFailureCollector({ stage: 'interview-answer-bank', reason: 'answer-shape' });
     issues.add('INTERVIEW_ANSWER_BANK_SHAPE', `Returned fields ${JSON.stringify(plain(value) ? Object.keys(value) : typeof value)}; return one object containing only the complete cards array.`); issues.throwIfAny();
   }
-  const inputs = inputBinding(context);
+  const careerOnly = !context.brief;
+  const inputs = careerOnly ? null : inputBinding(context);
   const projection = buildInterviewAnswerEvidence(context);
   const career = projection.filter(item => item.kind === 'career');
   const cards = Array.isArray(value.cards) ? value.cards.map(card => {
@@ -653,15 +667,21 @@ export function validateInterviewAnswerBank(value, context = {}, { droppedQuesti
     let consistency;
     try {
       consistency = deriveInterviewResumeConsistency([card.headline, ...(Array.isArray(card.bullets) ? card.bullets : []), card.example],
-        career, context.bundle.applicationPositioning?.resume);
+        career, context.bundle?.applicationPositioning?.resume);
     } catch { /* An unusable annotation cannot invalidate a career claim. */ }
     return { ...card, ...(Object.hasOwn(card, 'extensions') ? { extensions: sanitizeInterviewExtensions(card, projection) } : {}), consistency: consistency && text(consistency.resumeQuote, 2400)
       ? consistency : { consistentWithResume: false, resumeQuote: '' } };
   }) : value.cards;
-  const used = checkCards(cards, projection, { resume: context.bundle.applicationPositioning?.resume, verifyResume: true, selectionEvidence: projection,
+  const used = checkCards(cards, projection, { resume: context.bundle?.applicationPositioning?.resume, verifyResume: true, selectionEvidence: projection,
     // Cards dropped for failing a truth rule cannot also fail the writer for the split of its sets.
     floors: droppedQuestions.length === 0, questionContext: interviewQuestionContext(context), sets,
     requireIntro: interviewAnswerSets(sets).includes('general') });
+  // A career-only bank (the General set) is never sealed: only its cards and the career evidence they cite.
+  if (careerOnly) {
+    const evidence = projection.filter(item => used.has(item.id));
+    if (!evidence.length) throw new Error('General interview answers could not be validated.');
+    return { cards: structuredClone(cards), evidence };
+  }
   const bank = { version: 2, inputs, cards: structuredClone(cards), evidence: projection.filter(item => used.has(item.id)),
     ...(droppedQuestions.length ? { droppedQuestions: [...droppedQuestions] } : {}) };
   if (!isInterviewAnswerBank(bank)) throw new Error('Prepared interview answers could not be validated.');

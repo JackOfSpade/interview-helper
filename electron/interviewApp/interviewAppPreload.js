@@ -78,6 +78,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('clear-interview-qa-topics', { nodeId });
   },
 
+  // General Q&A: one set for every interview, written from career data alone
+  loadGeneralQa: () => ipcRenderer.invoke('load-general-qa', {}),
+  saveGeneralQaCard: (args) => {
+    const { card } = args || {};
+    return ipcRenderer.invoke('save-general-qa-card', { card });
+  },
+  addGeneralQaCard: (args) => {
+    const { card } = args || {};
+    return ipcRenderer.invoke('add-general-qa-card', { card });
+  },
+  deleteGeneralQaCard: (args) => {
+    const { cardId } = args || {};
+    return ipcRenderer.invoke('delete-general-qa-card', { cardId });
+  },
+  clearGeneralQaCards: () => ipcRenderer.invoke('clear-general-qa-cards', {}),
+  generateGeneralQa: (args) => {
+    const { snapshotId, runId, replace = false } = args || {};
+    return ipcRenderer.invoke('generate-general-qa', { snapshotId, runId, replace: replace === true });
+  },
+  cancelGeneralQa: (args) => {
+    const { runId } = args || {};
+    return ipcRenderer.invoke('cancel-general-qa', { runId });
+  },
+
   // Practice call
   startPracticeCall: ({ nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest, steering, repeatInterviewId }) => ipcRenderer.invoke('practice-call:start', {
     nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest,
@@ -169,7 +193,7 @@ contextBridge.exposeInMainWorld('interviewAppAPI', Object.freeze({
   },
   // The App menu's Settings… (⌘,).
   onOpenSettings: createListener('interview-app:open-settings'),
-  // A Prepare wrote Q&A. General Q&A is shared by every interview, so whichever one is on screen reloads.
+  // Q&A was written (a Prepare for a job, or General Q&A, payload { scope: 'foundation' }): whichever window shows it reloads.
   onInterviewQaChanged: createListener('interview-app:qa-changed'),
   // Bug report: the typed description and what the window saw. The main process adds the rest.
   copyBugReport: (args) => {

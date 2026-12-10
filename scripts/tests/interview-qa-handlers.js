@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { registerInterviewPreparationHandlers, validateInterviewPrepareArgs } from '../../electron/ipc/interviewPreparation.js';
-import { addInterviewQaCard, interviewQaPostingKey, interviewQaStoreKey } from '../../electron/ipc/interviewQaStore.js';
+import { registerInterviewPreparationHandlers, validateInterviewPrepareArgs, validateGeneralQaGenerateArgs, validateGeneralQaCancelArgs } from '../../electron/ipc/interviewPreparation.js';
+import { addInterviewQaCard, fillInterviewQaGeneral, interviewQaPostingKey, interviewQaStoreKey } from '../../electron/ipc/interviewQaStore.js';
 import { createQuestionHistory } from '../../electron/practiceCall/questionHistory.js';
 
 const SNAPSHOT = 'a'.repeat(64);
@@ -32,7 +32,167 @@ const card = question => ({ question, variants: [], headline: 'A headline.', bul
 const qaArgs = (extra = {}) => ({ nodeId: 'node-1', snapshotId: null, canonicalJobUrl: null, bundleArtifactId: null, ...extra });
 const bundleFor = company => ({ job: { company, title: 'Engineer' } });
 
+// General Q&A: no interview, its own run. Every AI seam is a fake the test controls.
+async function withGeneral(fn, seams = {}) {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-general-handlers-')));
+  const handlers = new Map(); const validators = new Map(); const warnings = []; const changes = []; const activities = []; const counts = new Map();
+  const questionCounts = { counts: async key => ({ ...(counts.get(key) || {}) }), record: async () => {}, adopt: async () => false };
+  const aiTransport = { callText: noAi.callText, callRaw: noAi.callRaw,
+    withActivity: (key, nodeId) => { activities.push([key, nodeId]); return { callText: async () => 'text', callRaw: async () => 'raw' }; } };
+  registerInterviewPreparationHandlers({
+    appInstance: { getPath: () => root }, aiTransport, questionCounts, logWarning: message => warnings.push(message),
+    onQaChanged: change => changes.push(change),
+    registerHandler: (channel, handler, options) => { handlers.set(channel, handler); validators.set(channel, options?.validateArgs); },
+    ...seams,
+  });
+  try { return await fn({ root, call: (channel, args, signal) => handlers.get(channel)({}, args, signal), validators, warnings, changes, activities, counts }); }
+  finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+}
+const generalCard = (id, question, text) => ({ ...card(question), id, set: 'general', kind: 'other',
+  headline: { text, evidenceIds: [], quotes: [] }, bullets: [], example: { text: '', evidenceIds: [], quotes: [] }, extensions: [], consistency: { consistentWithResume: false, resumeQuote: '' }, thinEvidence: false });
+const generalBank = () => ({ bank: { cards: [generalCard('w1', 'Tell me about work you are proud of?', 'I shipped a tool.'), generalCard('w2', 'How do you handle a disagreement at work?', 'I listen first.')], evidence: [{ id: 'career-1' }] } });
+const RUN = 'interview-general-abc123';
+const generalArgs = (extra = {}) => ({ snapshotId: SNAPSHOT, runId: RUN, replace: false, ...extra });
+
 export default [
+  { name: 'General Q&A handlers: every channel validates its arguments strictly and takes no interview', async run() {
+    await withGeneral(async ({ validators }) => {
+      for (const channel of ['load-general-qa', 'clear-general-qa-cards']) {
+        validators.get(channel)({});
+        for (const bad of [{ nodeId: 'node-1' }, { extra: 1 }, null, undefined, []]) assert.throws(() => validators.get(channel)(bad), TypeError, `${channel} ${JSON.stringify(bad)}`);
+      }
+      for (const channel of ['save-general-qa-card', 'add-general-qa-card']) {
+        validators.get(channel)({ card: { id: 'g-1', question: 'Q?' } });
+        for (const bad of [{}, { card: 'x' }, { card: {}, nodeId: 'node-1' }, { card: {}, scope: 'foundation' }, { card: { big: 'x'.repeat(70 * 1024) } }]) assert.throws(() => validators.get(channel)(bad), TypeError, channel);
+      }
+      assert.throws(() => validators.get('save-general-qa-card')({ card: { question: 'no id' } }), TypeError, 'saving needs the card id');
+      assert.throws(() => validators.get('save-general-qa-card')({ card: { id: 'bad id!' } }), TypeError);
+      validators.get('delete-general-qa-card')({ cardId: 'g-0123456789ab' });
+      for (const bad of [{}, { cardId: 5 }, { cardId: 'bad id!' }, { cardId: 'g-1', nodeId: 'n' }]) assert.throws(() => validators.get('delete-general-qa-card')(bad), TypeError);
+      validateGeneralQaGenerateArgs(generalArgs()); validateGeneralQaGenerateArgs(generalArgs({ replace: true }));
+      for (const bad of [{}, generalArgs({ replace: 1 }), generalArgs({ replace: undefined }), generalArgs({ snapshotId: 'short' }), generalArgs({ runId: 'bad run!' }), generalArgs({ runId: '' }), generalArgs({ extra: 1 }), { snapshotId: SNAPSHOT, runId: RUN }]) {
+        assert.throws(() => validators.get('generate-general-qa')(bad), TypeError, JSON.stringify(bad));
+      }
+      validateGeneralQaCancelArgs({ runId: RUN });
+      for (const bad of [{}, { runId: 'bad run!' }, { runId: RUN, nodeId: 'n' }]) assert.throws(() => validators.get('cancel-general-qa')(bad), TypeError);
+    });
+  } },
+  { name: 'General Q&A handlers: load, add, save, delete and clear work with no interview and count practice from the general bucket', async run() {
+    await withGeneral(async ({ call, counts }) => {
+      assert.deepEqual(await call('load-general-qa', {}), { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null });
+      const added = await call('add-general-qa-card', { card: card('Tell me about yourself.') });
+      const id = added.cards[0].id;
+      assert.deepEqual([added.status, added.cards.length, added.cards[0].practiced], ['ready', 1, 0]);
+      counts.set('general', { [id]: 4 }); counts.set('node-1', { [id]: 9 });
+      const saved = await call('save-general-qa-card', { card: { ...added.cards[0], headline: 'Edited.' } });
+      assert.equal(saved.cards[0].practiced, 4, 'General counts come from the general bucket');
+      assert.equal((await call('load-general-qa', {})).cards[0].practiced, 4);
+      await call('add-general-qa-card', { card: card('What do you do when plans change?') });
+      assert.equal((await call('delete-general-qa-card', { cardId: id })).cards.length, 1);
+      assert.deepEqual((await call('clear-general-qa-cards', {})).cards, []);
+      await assert.rejects(() => call('delete-general-qa-card', { cardId: id }), /no longer exists/u);
+    });
+  } },
+  { name: 'General Q&A handlers: a plain Generate on a set that has cards is kept without any AI call', async run() {
+    let built = 0;
+    await withGeneral(async ({ call, changes, activities }) => {
+      await call('add-general-qa-card', { card: card('Tell me about yourself.') });
+      const kept = await call('generate-general-qa', generalArgs());
+      assert(kept.kept === true && kept.written === 0 && kept.cards.length === 1 && kept.status === 'ready', JSON.stringify(kept));
+      assert.deepEqual([built, changes, activities], [0, [], []], 'no writer call, no activity, no change notice');
+    }, { buildGeneralAnswers: async () => { built += 1; return generalBank(); } });
+  } },
+  { name: 'General Q&A handlers: Generate writes the set from career data, then the optional steps for General alone, and says what changed', async run() {
+    const log = []; let received = null;
+    await withGeneral(async ({ call, root, changes, activities }) => {
+      const result = await call('generate-general-qa', generalArgs());
+      assert.equal(received.snapshotId, SNAPSHOT); assert.equal(received.userDataPath, root); assert.equal(typeof received.callText, 'function'); assert(received.signal instanceof AbortSignal);
+      assert.deepEqual(activities, [[`interview-general:${RUN}`, null]], 'the side panel run status is keyed by the run, with no interview');
+      assert.deepEqual(log, ['fill:false:' + SNAPSHOT, 'approaches:foundation:null', 'gaps:foundation:null']);
+      assert(result.written === 2 && result.cards.length === 2 && result.status && result.careerSnapshotId === SNAPSHOT && Number.isFinite(Date.parse(result.generatedAt)) && !('qaWarning' in result), JSON.stringify(result));
+      assert(result.cards.every(item => item.practiced === 0 && /^g-/u.test(item.id)));
+      assert.deepEqual(changes, [{ scope: 'foundation' }], 'a window showing General is told, with no interview id');
+      // Writing again needs the person's confirmation: replace calls the writer even though cards exist.
+      const again = await call('generate-general-qa', generalArgs({ replace: true, runId: 'interview-general-two' }));
+      assert(again.written === 2 && !again.kept, 'replace writes a new set over the old one');
+      assert.equal(log.filter(entry => entry === `fill:true:${SNAPSHOT}`).length, 1, 'the store was told to replace');
+      assert.equal(changes.length, 2);
+    }, {
+      buildGeneralAnswers: async args => { received = args; return generalBank(); },
+      fillGeneral: async request => { log.push(`fill:${request.replace}:${request.careerSnapshotId}`); return fillInterviewQaGeneral(request); },
+      fillApproaches: async request => { log.push(`approaches:${request.scopes.join()}:${request.nodeId}`); },
+      fillGaps: async request => { log.push(`gaps:${request.scopes.join()}:${request.nodeId}`); },
+    });
+  } },
+  { name: 'General Q&A handlers: a card that appeared while the set was written keeps it as it is', async run() {
+    await withGeneral(async ({ call, root, changes }) => {
+      const result = await call('generate-general-qa', generalArgs());
+      assert(result.kept === true && result.written === 0 && result.cards.length === 1 && changes.length === 0, JSON.stringify(result));
+      assert.equal(result.cards[0].question, 'A card typed meanwhile?', 'the typed card is untouched');
+      assert(root);
+    }, { buildGeneralAnswers: async ({ userDataPath }) => {
+      const { addInterviewQaCard: add } = await import('../../electron/ipc/interviewQaStore.js');
+      await add({ userDataPath, nodeId: null, scope: 'foundation', card: card('A card typed meanwhile?') });
+      return generalBank();
+    } });
+  } },
+  { name: 'General Q&A handlers: a failing optional step becomes a warning and the run continues; a failing writer is a generic error with its code', async run() {
+    const ran = [];
+    await withGeneral(async ({ call, warnings }) => {
+      const result = await call('generate-general-qa', generalArgs());
+      assert.equal(result.written, 2, 'the cards stay written');
+      assert(/Approach reminders could not be written/u.test(result.qaWarning) && ran.join() === 'approaches,gaps', `${result.qaWarning} ${ran}`);
+      assert(warnings.some(line => line.includes('General approach reminders skipped')), 'the reason is logged, not shown');
+    }, {
+      buildGeneralAnswers: async () => generalBank(),
+      fillApproaches: async () => { ran.push('approaches'); throw new Error('private provider diagnostic'); },
+      fillGaps: async () => { ran.push('gaps'); },
+    });
+    for (const [thrown, code] of [[Object.assign(new Error('private detail'), { code: 'CLAUDE_USAGE_LIMIT' }), 'CLAUDE_USAGE_LIMIT'], [Object.assign(new Error('private detail'), { code: 'not a code!' }), undefined], [new Error('private detail'), undefined]]) {
+      await withGeneral(async ({ call, changes }) => {
+        const error = await call('generate-general-qa', generalArgs()).catch(caught => caught);
+        assert(error instanceof Error && error.message === 'General Q&A could not be written safely.' && !error.message.includes('private'), 'the message stays generic');
+        assert.equal(error.code, code);
+        assert.deepEqual(changes, [], 'a failed write changes nothing, so nothing is announced');
+        assert.deepEqual(await call('load-general-qa', {}).then(section => section.cards), [], 'no cards were written');
+      }, { buildGeneralAnswers: async () => { throw thrown; } });
+    }
+  } },
+  { name: 'General Q&A handlers: Cancel stops the run, leaves the old cards, and an unknown run is simply not there', async run() {
+    let seenSignal = null; let filled = false; let started;
+    const writerStarted = new Promise(resolve => { started = resolve; });
+    await withGeneral(async ({ call, changes }) => {
+      await call('add-general-qa-card', { card: card('Tell me about yourself.') });
+      const running = call('generate-general-qa', generalArgs({ replace: true }));
+      await writerStarted;
+      assert.deepEqual(await call('cancel-general-qa', { runId: 'interview-general-other' }), { cancelled: false });
+      assert.deepEqual(await call('cancel-general-qa', { runId: RUN }), { cancelled: true });
+      assert.deepEqual(await running, { cancelled: true });
+      assert(seenSignal.aborted && !filled && changes.length === 0, 'the writer was stopped and nothing was written');
+      assert.deepEqual(await call('cancel-general-qa', { runId: RUN }), { cancelled: false }, 'a finished run is no longer there');
+      assert.equal((await call('load-general-qa', {})).cards.length, 1, 'the old cards stay');
+    }, {
+      buildGeneralAnswers: ({ signal }) => new Promise((_resolve, reject) => { seenSignal = signal; started(); signal.addEventListener('abort', () => reject(signal.reason || new Error('aborted'))); }),
+      fillGeneral: async () => { filled = true; return { written: 0 }; },
+    });
+  } },
+  { name: 'General Q&A handlers: Cancel after the cards were written ends the run but still tells the windows', async run() {
+    let release; let reached;
+    const optionalReached = new Promise(resolve => { reached = resolve; });
+    await withGeneral(async ({ call, changes }) => {
+      const running = call('generate-general-qa', generalArgs());
+      await optionalReached;
+      assert.deepEqual(await call('cancel-general-qa', { runId: RUN }), { cancelled: true });
+      release();
+      const reply = await running;
+      assert(reply.cancelled === true && reply.written === 2 && reply.cards.length === 2, `a late cancel says the new cards were saved and carries them: ${JSON.stringify(reply)}`);
+      assert.deepEqual(changes, [{ scope: 'foundation' }], 'the written cards are announced');
+      assert.equal((await call('load-general-qa', {})).cards.length, 2);
+    }, {
+      buildGeneralAnswers: async () => generalBank(),
+      fillApproaches: () => new Promise(resolve => { release = resolve; reached(); }),
+    });
+  } },
   { name: 'interview Q&A handlers: load-interview-qa validates the four keys strictly', async run() {
     await withHandlers(async ({ validators }) => {
       const validate = validators.get('load-interview-qa');

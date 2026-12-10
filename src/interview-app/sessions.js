@@ -3,6 +3,9 @@
 
 import { INTERVIEW_RUN_ID_RE } from '../utils/interviewRunIdGrammar.js';
 
+/** `selectedId` value that shows the General Q&A page instead of an interview. */
+export const GENERAL_QA_VIEW = 'general-qa';
+
 export function emptyInterviewData() {
   return {
     interviewHelperSourceNodeId: null,
@@ -74,4 +77,34 @@ export function interviewRunIds(data) {
     ...(Array.isArray(data?.interviewHelperManualAiRetirementReceipts) ? data.interviewHelperManualAiRetirementReceipts.map(receipt => receipt?.runId) : []),
   ];
   return [...new Set(ids.filter(id => typeof id === 'string' && RUN_ID_RE.test(id)))];
+}
+
+const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
+
+/** The approved career data of one interview, or null when it has none the General set may use. */
+function usableCareer(session) {
+  const data = session?.data;
+  const compilation = data?.interviewHelperCareerCompilation;
+  const id = data?.interviewHelperCareerSnapshotId;
+  if (data?.interviewHelperCareerMode !== 'import' || compilation?.status !== 'approved') return null;
+  if (typeof id !== 'string' || !SHA_256_HEX_RE.test(id) || compilation.careerSnapshotId !== id) return null;
+  return { snapshotId: id, filenames: Array.isArray(data.interviewHelperCareerFilenames) ? data.interviewHelperCareerFilenames.filter(name => typeof name === 'string') : [] };
+}
+
+/** Choices for Generate: the section's own files first, then each interview's usable data, newest interview first. */
+export function careerChoices(sessions, generalCareer, titleOf) {
+  const choices = []; const seen = new Set();
+  const add = (snapshotId, filenames, origin) => {
+    if (seen.has(snapshotId)) return;
+    seen.add(snapshotId);
+    choices.push({ snapshotId, label: `${filenames.length ? filenames.join(', ') : 'Career data'} · ${origin}` });
+  };
+  if (generalCareer && SHA_256_HEX_RE.test(generalCareer.snapshotId || '')) add(generalCareer.snapshotId, generalCareer.filenames || [], 'chosen here');
+  const newestFirst = [...(Array.isArray(sessions) ? sessions : [])].map((session, index) => ({ session, index }))
+    .sort((left, right) => (Number(right.session.createdAt) || 0) - (Number(left.session.createdAt) || 0) || right.index - left.index);
+  for (const { session } of newestFirst) {
+    const career = usableCareer(session);
+    if (career) add(career.snapshotId, career.filenames, `from ${titleOf(session)}`);
+  }
+  return choices;
 }

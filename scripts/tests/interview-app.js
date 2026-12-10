@@ -47,7 +47,7 @@ const tests = [
       await withTempDir(async (directory) => {
         const filePath = path.join(directory, 'interview-helper-sessions.json');
         const store = createInterviewSessionStore({ filePath });
-        assert.deepEqual(await store.load(), { version: 1, sessions: [], selectedId: null, appliedJobsFolder: null });
+        assert.deepEqual(await store.load(), { version: 1, sessions: [], selectedId: null, appliedJobsFolder: null, generalCareer: null });
         const saved = await store.save({
           selectedId: 'two', appliedJobsFolder: '/Users/x/Applied Jobs',
           sessions: [
@@ -67,6 +67,34 @@ const tests = [
         // A selection that no longer exists falls back to the first interview.
         assert.equal(normalizeInterviewSessionsState({ sessions: saved.sessions, selectedId: 'gone' }).selectedId, 'one');
         assert.equal(normalizeInterviewSessionsState({ appliedJobsFolder: 'relative' }).appliedJobsFolder, null);
+      });
+    },
+  },
+  {
+    name: 'interview app: the General Q&A page stays selected and its career data is normalized, saved and loaded',
+    async run() {
+      const HEX = 'c'.repeat(64);
+      const sessions = [{ id: 'one', title: 'First', createdAt: 1, data: {} }];
+      assert.equal(normalizeInterviewSessionsState({ sessions, selectedId: 'general-qa' }).selectedId, 'general-qa', 'the sentinel is kept though it is not a session id');
+      assert.equal(normalizeInterviewSessionsState({ sessions: [], selectedId: 'general-qa' }).selectedId, 'general-qa', 'it is kept with no interviews too');
+      assert.equal(normalizeInterviewSessionsState({ sessions, selectedId: 'other-gone' }).selectedId, 'one');
+      assert.deepEqual(normalizeInterviewSessionsState({ sessions }).generalCareer, null);
+      const good = { snapshotId: HEX, filenames: ['cv.pdf', 'notes.txt'] };
+      assert.deepEqual(normalizeInterviewSessionsState({ sessions, generalCareer: { ...good, extra: 1 } }).generalCareer, good, 'only the two fields are kept');
+      for (const bad of [null, 'x', [], {}, { snapshotId: 'nope', filenames: [] }, { snapshotId: HEX }, { snapshotId: HEX, filenames: 'cv.pdf' }, { snapshotId: HEX, filenames: [1] },
+        { snapshotId: HEX, filenames: Array.from({ length: 51 }, (_, i) => `f${i}`) }, { snapshotId: HEX, filenames: ['x'.repeat(181)] }]) {
+        assert.equal(normalizeInterviewSessionsState({ sessions, generalCareer: bad }).generalCareer, null, `invalid career data is dropped: ${JSON.stringify(bad)?.slice(0, 40)}`);
+      }
+      assert.deepEqual(normalizeInterviewSessionsState({ sessions, generalCareer: { snapshotId: HEX, filenames: Array.from({ length: 50 }, () => 'x'.repeat(180)) } }).generalCareer.filenames.length, 50, 'the limits themselves are allowed');
+      await withTempDir(async (directory) => {
+        const store = createInterviewSessionStore({ filePath: path.join(directory, 'interview-helper-sessions.json') });
+        const saved = await store.save({ sessions, selectedId: 'general-qa', generalCareer: good });
+        assert.deepEqual([saved.selectedId, saved.generalCareer], ['general-qa', good]);
+        const reopened = await createInterviewSessionStore({ filePath: path.join(directory, 'interview-helper-sessions.json') }).load();
+        assert.deepEqual([reopened.selectedId, reopened.generalCareer], ['general-qa', good], 'both survive a reload');
+        const text = encodeInterviewStateFile(reopened);
+        assert.deepEqual(decodeInterviewStateFile(text).generalCareer, good, 'a saved state file carries them');
+        assert.equal(decodeInterviewStateFile(text).selectedId, 'general-qa');
       });
     },
   },

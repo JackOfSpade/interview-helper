@@ -220,15 +220,50 @@ verified facts).
 
 ## Saved Q&A
 
-The Q&A is always on screen in the side panel, in three tabs.
+**General Q&A has its own page (2026-12-09, owner's request).** General
+questions do not depend on a job listing, so they are no longer written by an
+interview's Prepare. A pinned "General Q&A" entry above the interview list opens
+a full-width page (`src/interview-app/GeneralQaView.jsx`): a searchable,
+filterable list of questions (All, No answer yet, Honest gap, Not practised;
+arrow keys move through it) beside the selected card in full, with Edit,
+Delete, Add card and Clear all. Card components shared with the interview panel
+are in `src/components/QaCards.jsx`.
 
-- **General**: questions asked at every interview, one set shared by every
-  interview. (The internal scope name is still `foundation`.)
-- **The company and posting**: one set per job posting, keyed by the company,
-  the posting link and the role title (`interviewQaPostingKey`). Two interviews
-  for the same posting share the set; two roles with the same title but
-  different postings do not. The first interview bound to a posting brings the
-  set it already had.
+- **One set for every interview** (`interview-helper-qa/foundation.json`, internal
+  scope `foundation`), not part of any interview: deleting an interview never
+  touches it. Its own IPC channels need no interview: `load-general-qa`,
+  `save/add/delete-general-qa-card`, `clear-general-qa-cards`,
+  `generate-general-qa`, `cancel-general-qa`.
+- **Generate needs career data only.** The page's "Career data" choice lists the
+  career data of every interview (newest first, the default) and files chosen on
+  the page itself (saved as `generalCareer` in the app state; node id
+  `general-qa` for the import). `buildInterviewGeneralAnswers` runs the same
+  answer writer, repair rounds, fallbacks and 8-card floor as Prepare, with
+  `sets: ['general']` and a career-only context: no brief, listing, research or
+  résumé. The introduction card therefore has no "why this role" line (that
+  belongs to the posting's motivation card). The result is not sealed; the
+  cards go straight to the store (`fillInterviewQaGeneral`), which also records
+  `generatedAt` and the `careerSnapshotId` used. Approach reminders and
+  honest-gap answers follow as optional steps.
+- **A set with cards is never changed by a plain Generate** (owner's rule of
+  2026-11-19, unchanged). "Write again…" asks first and replaces the whole set,
+  hand-made cards included, only once the new set is written: a failure or a
+  Cancel before that leaves the old cards. A Cancel during the optional steps
+  after the write keeps the new set and says so. Card ids stay `g-<hash>` of the
+  question, so practice counts follow questions that come back with the same
+  wording.
+- Unit- and render-tested; not yet run against Claude from the window.
+
+Each interview's side panel shows two tabs, above them a line with the General
+count and an Open button:
+
+- **This job** (labelled with the company when known): one set per job posting,
+  keyed by the company, the posting link and the role title
+  (`interviewQaPostingKey`). Two interviews for the same posting share the set;
+  two roles with the same title but different postings do not. The first
+  interview bound to a posting brings the set it already had. Past interview
+  questions matched to a General question are listed here under "Asked here
+  before, covered by your General Q&A".
 - **Technical topics**: subjects only, with no prepared answers, because the
   answer depends on how the question is asked. Prepare writes the list once per
   posting from the listing; after that only the person changes it. An unanswered
@@ -236,43 +271,39 @@ The Q&A is always on screen in the side panel, in three tabs.
   technical becomes a topic and its empty card is removed.
 
 Each tab has a Clear all button that deletes everything in it after a
-confirmation popup. It counts as deleting each item: an emptied General or
-posting tab is written again by the next Prepare, and cleared topics stay gone.
+confirmation popup. It counts as deleting each item: an emptied posting tab is
+written again by the next Prepare, an emptied General set by the next Generate,
+and cleared topics stay gone. When Prepare or Generate writes Q&A the main
+process sends `interview-app:qa-changed` and the windows on screen reload.
 
-General Q&A is one file (`interview-helper-qa/foundation.json`), not part of
-any interview: deleting an interview never touches it. When a Prepare writes
-Q&A the main process sends `interview-app:qa-changed`, and the Q&A panel on
-screen reloads, whichever interview it shows.
+**Prepare writes only the job's Q&A (2026-12-09).** It writes the posting's tab
+only while it has no cards (owner's request, 2026-11-19): a tab that holds any
+card, generated, edited or added by hand, is left exactly as it is: no new
+question, no added wording, no filled answer and no approach reminder. A card
+added by hand before the first Prepare makes the tab count as not empty. To have
+it written again, delete every card in it: its deleted questions then return,
+and the role's honest-gap questions are written again. While the tab has cards
+a deleted question stays away. Technical topics are a separate list: written
+once per posting, never again, and a deleted topic does not come back. Prepare
+still reads the saved General questions: the writer is told them so a posting
+question does not repeat one, reported past questions are matched with them,
+and the practice order covers General and posting cards together. An empty
+General set does not stop Prepare.
 
-Prepare writes Q&A only for a tab that has no cards (owner's request,
-2026-11-19). It looks at General and at the posting's set separately and writes
-the empty ones; a tab that holds any card, generated, edited or added by hand,
-is left exactly as it is: no new question, no added wording, no filled answer
-and no approach reminder. A card added by hand before
-the first Prepare makes its tab count as not empty. To have a tab written again,
-delete every card in it: its deleted questions then return, and for the posting
-the role's honest-gap questions are written again. While a tab has cards a
-deleted question stays away. Technical topics are a separate list: written once
-per posting, never again, and a deleted topic does not come back. Reported past
-interview questions and technical topics belong to the posting, so those steps
-run only when the posting's tab is written.
-
-A Prepare with at least one empty tab writes one full answer set and seals it on
-disk; only what is saved to the tabs is limited. The sealed set is what the Q&A
-fill, the honest-gap answers and the reuse check below work from (it must hold
-the required introduction; before 2026-11-24 the two required General questions), and its card count is the "prepared
-answers" number the panel shows. Nothing else reads it. **A Prepare with no empty
-tab is research only (2026-11-20):** the answer set would be thrown away, so it
-is not written (no answer-writer call, no repair rounds); the reply has
-`answerBankAvailable: false`, `answerCardCount: 0` and `qaKept: true`, and the
-panel shows "Research ready" and points to the Q&A tabs. A first Prepare on an
-interview reuses a finished preparation of the same career data, posting and
-application when one exists; a research-only preparation is reused only while
-no tab is empty, since an empty tab needs answers. "Prepare again" reuses too
-when both tabs have cards, so it then calls no AI and the panel says nothing was
-generated; redoing the research needs an empty tab or changed inputs. With
-changed inputs and both tabs holding cards, only the research is prepared again
-and the tabs are kept.
+A Prepare with an empty posting tab writes one full answer set and seals it on
+disk; only what is saved to the tab is limited. The sealed set is what the Q&A
+fill, the honest-gap answers and the reuse check below work from, and its card
+count is the "prepared answers" number the panel shows. Nothing else reads it.
+Sets sealed before 2026-12-09 may also hold General cards; they still load.
+**A Prepare whose posting tab has cards is research only (2026-11-20):** the
+answer set would be thrown away, so it is not written (no answer-writer call, no
+repair rounds); the reply has `answerBankAvailable: false`, `answerCardCount: 0`
+and `qaKept: true`, and the panel shows "Research ready" and points to the This
+job tab. A first Prepare on an interview reuses a finished preparation of the
+same career data, posting and application when one exists; a research-only
+preparation is reused only while the tab has cards. "Prepare again" reuses too
+when the tab has cards, so it then calls no AI and the panel says nothing was
+generated; redoing the research needs an empty tab or changed inputs.
 
 **Failure reasons (2026-11-20).** Claude's safeguards stopped Prepare research on Opus high for a Moderna protein-design posting twice in a row (refusal category `bio`), and the window only said "Preparation did not complete". A failed Prepare now keeps its fixed error code: the main process sets it on the generic error, the window stores it as `interviewHelperPreparation.code` and shows a specific line (safeguards, Parallel out of usage, usage limit, timeout, sign-in), and the bug report's Preparation column shows it, for example `failed (CLAUDE_SAFEGUARD_BLOCKED)`, after a restart too. There is no model fallback: the owner chose to show the reason rather than retry on Sonnet (2026-11-20).
 

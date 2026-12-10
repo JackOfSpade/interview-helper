@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
-  loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards,
+  loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
 } from '../../electron/ipc/interviewQaStore.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport, firstJsonObject, interviewClaudeStage, interviewStageMayOffload, INTERVIEW_RESEARCH_MAX_TURNS } from '../../electron/ipc/interviewClaudeTransport.js';
@@ -584,6 +584,79 @@ export default [
       const added = (await addInterviewQaCard({ userDataPath: dir, nodeId: 'h', scope: 'foundation', card: card('mine', 'My own question to rehearse?', 'Mine.') })).cards.find(item => item.question === 'My own question to rehearse?');
       await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'h', bank: bank(own('c3', 'Another general question for you?', 'Fifth answer.')) });
       assert.ok((await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).foundation.cards.some(item => item.id === added.id), 'an existing card keeps its id');
+    });
+  } },
+  { name: 'interview Q&A: General is written by its own fill: empty write, kept when it has cards, replace keeps the g- ids and stores when and from what', async run() {
+    await userData(async dir => {
+      const own = (id, question, headline) => ({ ...card(id, question, headline), set: 'general', kind: 'other' });
+      const SNAP = 'a'.repeat(64); const OTHER = 'b'.repeat(64);
+      const empty = await loadInterviewGeneralQa({ userDataPath: dir });
+      assert.deepEqual(empty, { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null });
+      const first = await fillInterviewQaGeneral({ userDataPath: dir, careerSnapshotId: SNAP, bank: bank(
+        own('x1', 'Tell me about a piece of work you are proud of?', 'I shipped a tool.'), own('x2', 'How do you handle a disagreement at work?', 'I listen first.'),
+        { ...card('x3', 'Posting question that must not land in General?', 'Posting.'), set: 'posting' },
+        { ...card('x4', 'An empty card with no answer yet?', ''), set: 'general', headline: statement(''), bullets: [], example: statement('') }) });
+      assert.equal(first.written, 2, 'only the answered general cards are written');
+      assert.deepEqual(first.cards.map(item => item.question), ['Tell me about a piece of work you are proud of?', 'How do you handle a disagreement at work?']);
+      assert(first.cards.every(item => /^g-[a-f0-9]{12}$/u.test(item.id) && item.author === 'generated'), 'ids are g-<hash(question)>');
+      assert(first.careerSnapshotId === SNAP && Number.isFinite(Date.parse(first.generatedAt)) && first.generatedAt === new Date(first.generatedAt).toISOString());
+      const file = path.join(dir, 'interview-helper-qa', 'foundation.json');
+      const stored = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+      assert(stored.careerSnapshotId === SNAP && stored.generatedAt === first.generatedAt && stored.cards.every(item => !('set' in item)), 'the file keeps the new fields and not the set');
+      assert.deepEqual(await loadInterviewGeneralQa({ userDataPath: dir }), { status: first.status, cards: first.cards, generatedAt: first.generatedAt, careerSnapshotId: SNAP });
+      // A plain Generate never touches a set that has cards.
+      const kept = await fillInterviewQaGeneral({ userDataPath: dir, careerSnapshotId: OTHER, bank: bank(own('y1', 'A brand new general question for you?', 'New.')) });
+      assert(kept.kept === true && kept.written === 0 && kept.cards.length === 2 && kept.careerSnapshotId === SNAP, 'a set with cards is kept');
+      // A card edited and one added by hand, then an explicit replace.
+      const edited = await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...first.cards[0], headline: 'Edited by me.' } });
+      assert.equal(edited.cards[0].headline.text ?? edited.cards[0].headline, 'Edited by me.');
+      await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'A question I wrote myself?', variants: [], headline: 'Mine.', bullets: [], example: '', extensions: [] } });
+      await deleteQaCard({ userDataPath: dir, scope: 'foundation', cardId: first.cards[1].id });
+      const replaced = await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: OTHER, bank: bank(
+        own('z1', 'Tell me about a piece of work you are proud of?', 'A fresh answer.'), own('z2', 'How do you handle a disagreement at work?', 'A fresh disagreement answer.')) });
+      assert.equal(replaced.written, 2, 'the whole set is replaced, including the hand-written card');
+      assert.deepEqual(replaced.cards.map(item => item.id), first.cards.map(item => item.id), 'the same wording keeps its g- id, so practice counts survive');
+      assert(replaced.cards.every(item => item.author === 'generated') && replaced.careerSnapshotId === OTHER && replaced.generatedAt >= first.generatedAt, 'metadata follows the new write');
+      assert.equal(replaced.cards[1].question, 'How do you handle a disagreement at work?', 'a question deleted before the replace comes back (the tombstones are reset)');
+      // A replace that fails to write leaves the old cards: the failing bank never reaches the store.
+      const before = await fs.promises.readFile(file, 'utf8');
+      const huge = { ...own('h1', 'A question whose answer cannot be stored?', 'x'), headline: statement('x'.repeat(2.2 * 1024 * 1024)) };
+      const failed = await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: SNAP, bank: bank(huge) }).catch(error => error);
+      assert(failed instanceof Error && /too large/u.test(failed.message), 'a set that cannot be saved fails');
+      assert.equal(await fs.promises.readFile(file, 'utf8'), before, 'a failed replace leaves the old cards and metadata exactly as they were');
+      // An old file without the new fields still loads.
+      await fs.promises.writeFile(file, JSON.stringify({ ...JSON.parse(before), generatedAt: undefined, careerSnapshotId: undefined }));
+      const old = await loadInterviewGeneralQa({ userDataPath: dir });
+      assert(old.cards.length === 2 && old.generatedAt === null && old.careerSnapshotId === null, 'a file from before these fields still loads');
+      // Clearing every card forgets what the set was written from.
+      await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: SNAP, bank: bank(own('q1', 'Tell me about a piece of work you are proud of?', 'A.')) });
+      const cleared = await clearInterviewQaCards({ userDataPath: dir, scope: 'foundation' });
+      assert.equal(cleared.cards.length, 0);
+      assert.deepEqual(await loadInterviewGeneralQa({ userDataPath: dir }), { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null });
+      assert(!fs.existsSync(path.join(dir, 'interview-helper-qa', 'company')) || (await fs.promises.readdir(path.join(dir, 'interview-helper-qa', 'company'))).length === 0, 'no posting store was written');
+    });
+  } },
+  { name: 'interview Q&A: General card operations and the foundation-only fills need no interview and touch no posting store', async run() {
+    await userData(async dir => {
+      const SNAP = 'a'.repeat(64);
+      const added = await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'What do you do when plans change?', variants: [], headline: 'I adapt.', bullets: [], example: '', extensions: [] } });
+      const id = added.cards[0].id;
+      const saved = await saveInterviewQaCard({ userDataPath: dir, nodeId: undefined, scope: 'foundation', card: { ...added.cards[0], headline: 'I adapt quickly.' } });
+      assert.equal(saved.cards.length, 1);
+      const { fillInterviewQaApproaches, fillInterviewQaGaps } = await import('../../electron/ipc/interviewQaStore.js');
+      const asked = [];
+      const approaches = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: null, scopes: ['foundation'], generate: async units => { asked.push(units.map(unit => unit.id)); return new Map(units.map(unit => [unit.id, []])); } });
+      assert.deepEqual([approaches.requested, approaches.saved, asked[0]], [1, 1, [`foundation:${id}`]]);
+      await addInterviewQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', card: { question: 'Something nobody wrote an answer for?', variants: [], headline: '', bullets: [], example: '', extensions: [] } });
+      let seen = null;
+      const gaps = await fillInterviewQaGaps({ userDataPath: dir, nodeId: null, scopes: ['foundation'], generate: async (units, options) => { seen = { units, options }; return new Map(); } });
+      assert.equal(gaps.requested, 0, 'a card the person wrote is never offered for a gap answer');
+      assert.deepEqual([seen, gaps.added], [null, 0], 'nothing is asked, and no role questions are owed without a posting');
+      assert.deepEqual(await fs.promises.readdir(path.join(dir, 'interview-helper-qa', 'company')), [], 'no posting store file was created');
+      const deleted = await deleteQaCard({ userDataPath: dir, nodeId: null, scope: 'foundation', cardId: id });
+      assert.equal(deleted.cards.length, 1);
+      const generated = await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: SNAP, bank: bank({ ...card('a', 'Tell me about a piece of work you are proud of?', 'x'), set: 'general', kind: 'other' }, { ...card('b', 'What would you want an interviewer to know about you?', ''), set: 'general', headline: statement(''), bullets: [], example: statement('') }) });
+      assert.equal(generated.cards.length, 1, 'an unanswered card is never written');
     });
   } },
 ];

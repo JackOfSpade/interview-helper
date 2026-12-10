@@ -255,6 +255,19 @@ function section(store, scope) {
     : { status, cards };
 }
 
+const SNAPSHOT_ID = /^[a-f0-9]{64}$/u;
+/** When and from which career data the General set was last written (null for a set written before this was kept). */
+function generalMeta(store) {
+  const at = typeof store.generatedAt === 'string' && Number.isFinite(Date.parse(store.generatedAt)) ? store.generatedAt : null;
+  return { generatedAt: at, careerSnapshotId: typeof store.careerSnapshotId === 'string' && SNAPSHOT_ID.test(store.careerSnapshotId) ? store.careerSnapshotId : null };
+}
+
+/** The General set alone, which needs no interview. */
+export async function loadInterviewGeneralQa({ userDataPath }) {
+  const store = await readStore(userDataPath, 'foundation', null);
+  return { ...section(store, 'foundation'), ...generalMeta(store) };
+}
+
 export async function loadInterviewQa({ userDataPath, nodeId }) {
   const [foundation, company] = await Promise.all([readStore(userDataPath, 'foundation', nodeId), readStore(userDataPath, 'company', nodeId)]);
   return { foundation: section(foundation, 'foundation'), company: section(company, 'company') };
@@ -357,6 +370,8 @@ export async function clearInterviewQaCards({ userDataPath, nodeId, scope }) {
     const removed = store.cards.map(card => normalizeQuestion(card.question));
     store.cards = [];
     store.tombstones = [...store.tombstones.filter(item => !removed.includes(item)), ...new Set(removed)].slice(-MAX_TOMBSTONES);
+    // An emptied General set was written from no career data any more.
+    if (scope === 'foundation') { delete store.generatedAt; delete store.careerSnapshotId; }
     await writeStore(userDataPath, scope, nodeId, store);
     return section(store, scope);
   });
@@ -505,6 +520,27 @@ export async function fillInterviewQaFromPreparation({ userDataPath, nodeId, ban
   return loadInterviewQa({ userDataPath, nodeId });
 }
 
+/**
+ * Write the General set from a career-only answer bank, under the General lock. A set that holds any card is
+ * left as it is unless `replace` is set (the person confirmed it): then the whole set is replaced, and since the
+ * new cards are already written when this runs, a failed write leaves the old cards untouched. Card ids stay
+ * `g-<hash(question)>`, so practice counts follow a question that comes back with the same wording.
+ */
+export async function fillInterviewQaGeneral({ userDataPath, bank, replace = false, careerSnapshotId }) {
+  const incoming = (bank?.cards || []).filter(card => isAnsweredCard(card) && interviewQaSetOf(card) === 'foundation')
+    .map(card => generatedCard({ ...card, id: generalCardId(card.question) }));
+  return locked(userDataPath, 'foundation', null, async () => {
+    const store = await readStore(userDataPath, 'foundation', null);
+    if (!replace && store.cards.length) return { written: 0, kept: true, ...section(store, 'foundation'), ...generalMeta(store) };
+    store.cards = []; store.tombstones = [];
+    fillCards(store, incoming);
+    store.generatedAt = new Date().toISOString();
+    if (typeof careerSnapshotId === 'string' && SNAPSHOT_ID.test(careerSnapshotId)) store.careerSnapshotId = careerSnapshotId; else delete store.careerSnapshotId;
+    await writeStore(userDataPath, 'foundation', null, store);
+    return { written: store.cards.length, ...section(store, 'foundation'), ...generalMeta(store) };
+  });
+}
+
 // ------------------------------------------------------------ answer lines --
 
 /** Every stored answer line as `{ field, index, statement }` (object statements only). */
@@ -607,7 +643,8 @@ export async function fillInterviewQaGaps({ userDataPath, nodeId, generate, scop
   const existing = [];
   let needRole = false;
   // Every kept question and topic is read, so an added question never repeats one; only the listed tabs are written.
-  for (const scope of QA_SCOPES) {
+  // A General-only run has no interview: the posting's store is neither read nor written.
+  for (const scope of QA_SCOPES.filter(item => item === 'foundation' || nodeId)) {
     const store = await readStore(userDataPath, scope, nodeId);
     for (const card of store.cards) {
       existing.push(card.question);

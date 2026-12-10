@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { assert } from './testHelpers.js';
 import {
-  buildInterviewBrief, buildInterviewPreparedAnswers, captureInterviewPreparationBundle,
+  buildInterviewBrief, buildInterviewGeneralAnswers, buildInterviewPreparedAnswers, captureInterviewPreparationBundle,
   loadInterviewPreparedAnswerBank, publishInterviewPreparedAnswers, publishInterviewPreparedBrief,
   publishTypedJobBundle, registerInterviewPreparationHandlers, validateInterviewBriefAssessment,
 } from '../../electron/ipc/interviewPreparation.js';
@@ -111,6 +111,20 @@ function answerReply(value, prompt, opts) {
   const reply = sparseReply(value, prompt, opts);
   opts?.responseValidator?.(reply);
   return reply;
+}
+
+// The General writer's answer set: twelve general cards drawn from career text only. The introduction has no why-this-role line.
+function careerOnlyReply() {
+  const evidence = buildInterviewAnswerEvidence({ snapshot });
+  const statement = (item, text) => ({ text, evidenceIds: [item.id], quotes: [{ evidenceId: item.id, quote: item.text }] });
+  return { cards: INTENTS_GENERAL_ONLY.map((intent, index) => {
+    const topic = TOPICS[index]; const item = evidence[index];
+    return { id: `card-${index}`, set: 'general', kind: intent.kind, question: intent.question, variants: [...intent.variants], thinEvidence: true, extensions: [],
+      headline: statement(item, `I maintained the ${topic} system and created a ${topic} guide.`),
+      bullets: [`I tested the ${topic} system against a documented checklist.`, `I reviewed the ${topic} guide with internal staff.`].map(text => ({ stage: 'point', ...statement(item, text) })),
+      example: statement(item, `I automated the ${topic} status report for internal staff.`),
+      consistency: { consistentWithResume: false, resumeQuote: '' } };
+  }) };
 }
 
 const TYPED_RESULT = { kind: 'generated', job: { title: 'Engineer', company: 'Example Studio', location: 'Remote' }, organization: 'Example Studio',
@@ -491,7 +505,7 @@ export default [
     },
   },
   {
-    name: 'interview answer preparation: the writer is asked for the empty tabs only, and a saved answer set is reused only when it holds a card for every empty tab',
+    name: 'interview answer preparation: the writer is asked for the posting set only, and a saved answer set is reused for the empty posting tab',
     run: async () => {
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-answer-scoped-'));
       try {
@@ -509,25 +523,23 @@ export default [
         const run = request => handlers.get('build-interview-brief')({}, request);
         empty = ['company']; await run({ ...args });
         assert(asked.length === 1 && asked[0].join() === 'posting' && /write no general card/u.test(prompts[0]) && !prompts[0].includes('ALWAYS include exactly one intro card'), 'only the posting tab is empty: the writer is asked for posting cards, with no introduction');
-        // The saved set is posting-only. General is empty now, so it cannot serve; a new one is written for General alone.
+        // General is no longer written by Prepare: an empty General tab alone leaves nothing to write, so the saved
+        // posting set is only reported, no writer call is made and General is not asked for.
         empty = ['foundation'];
         const general = await run({ ...args, reuseExisting: true });
-        assert(!general.reused && asked.length === 2 && asked[1].join() === 'general' && /write no posting card/u.test(prompts[1]), 'a posting-only answer set is not reused for an empty General tab');
-        // The newest saved set is General-only, which cannot serve an empty posting tab either.
-        empty = ['company'];
-        const posting = await run({ ...args, reuseExisting: true });
-        assert(!posting.reused && asked.length === 3 && asked[2].join() === 'posting', 'a General-only answer set is not reused for an empty posting tab');
-        // Both tabs empty: both are written, and that set serves either tab afterwards.
-        empty = ['foundation', 'company']; await run({ ...args });
-        assert(asked[3].join() === 'foundation,company'.replace('foundation', 'general').replace('company', 'posting') && prompts[3].includes('ALWAYS include exactly one intro card'), 'both empty: the full set is asked for');
-        for (const scopes of [['foundation'], ['company']]) {
-          empty = scopes; const before = asked.length;
-          const reused = await run({ ...args, reuseExisting: true });
-          assert(reused.reused === true && asked.length === before, `a set that holds both tabs is reused for an empty ${scopes[0]} tab`);
-          // The empty tab is written from the saved set; it is not left empty under a notice that the saved preparation was used.
-          const last = filled.at(-1);
-          assert(last.scopes.join() === scopes.join() && last.cards >= 8 && !Object.hasOwn(reused, 'bank'), `the empty ${scopes[0]} tab is filled from the saved set (${JSON.stringify(last)})`);
-        }
+        assert(general.reused === true && general.qaKept === true && asked.length === 1, 'an empty General tab alone makes no writer call');
+        // Both tabs empty: still only the posting set is asked for, and only the posting tab is filled.
+        empty = ['foundation', 'company'];
+        await run({ ...args });
+        assert(asked.length === 1 || (asked.length === 2 && asked[1].join() === 'posting'), 'both tabs empty: the writer is still asked for the posting set alone');
+        assert(asked.every(sets => sets.join() === 'posting') && prompts.every(prompt => /write no general card/u.test(prompt) && !prompt.includes('ALWAYS include exactly one intro card')), 'the writer is never asked for a general card or an introduction');
+        assert(filled.every(item => item.scopes.join() === 'company'), 'the fill is limited to the posting tab');
+        // A saved posting set serves the empty posting tab.
+        empty = ['company']; const before = asked.length;
+        const reused = await run({ ...args, reuseExisting: true });
+        assert(reused.reused === true && asked.length === before && !Object.hasOwn(reused, 'bank'), 'a saved posting set is reused for an empty posting tab');
+        const last = filled.at(-1);
+        assert(last.scopes.join() === 'company' && last.cards >= 8, `the empty posting tab is filled from the saved set (${JSON.stringify(last)})`);
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
     },
   },
@@ -644,7 +656,7 @@ export default [
         assert(tasks.join(',') === 'interview-brief-research,interview-brief-assessment,interview-answer-bank', 'Prepare must generate the answers in one call after the two no-candidate research steps, with no review step');
         assert(reply.answerBankAvailable && reply.answerCardCount === 12 && !Object.hasOwn(reply, 'bank') && !JSON.stringify(reply.brief).includes('Fixture Labs'), 'only an opaque readiness summary reaches the canvas; career answers never enter the brief');
         assert(answerPrompt.includes('Release automation') && answerPrompt.includes('Led deployment automation.') && answerPrompt.includes('interview-answer-submitted-positioning') && !answerPrompt.includes('evidenceSegmentContents'), 'job themes, restricted approved evidence and captured positioning drive selection');
-        const bad = structuredClone(value); bad.cards[0].bullets[0].text += ' Saved $1 million.';
+        const bad = structuredClone(ONE_TAB.get(value).posting); bad.cards[0].bullets[0].text += ' Saved $1 million.';
         assert(answerValidator(bad).cards.length === 12, 'transport accepts internal drafts so card truth failures reach the sparse host loop');
         const invalid = inspectInterviewAnswerCards(bad.cards, { snapshot, brief: reply.brief,
           bundle: JSON.parse(await fs.promises.readFile(path.join(root, 'interview-helper-artifacts', `${args.bundleArtifactId}.json`), 'utf8')),
@@ -738,7 +750,7 @@ export default [
         assert(order.join() === 'qa,practice' && scoped.qa.length === 0 && changed === 0, `no Q&A writing step runs when no tab is empty, got ${order.join()}`);
         assert(asked.length === 2 && asked[0] === undefined && typeof asked[1] === 'string' && asked[1].length > 0, 'the tabs are checked before the run and again with the company name; with no empty tab there is no answer set to wait for');
         // A research-only preparation is not reused while a tab is empty: that tab needs answers.
-        empty = ['foundation'];
+        empty = ['company'];
         const needs = handlers.get('build-interview-brief');
         let refused = null;
         registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => { if (channel === 'build-interview-brief') refused = handler; }, aiTransport: syntheticAiTransport,
@@ -759,12 +771,12 @@ export default [
         assert(!posting.reused && !Object.hasOwn(posting, 'qaKept') && aiCalls > before && answerCalls > 0 && posting.answerBankAvailable === true, 'an empty tab makes Prepare again run and write the answer set');
         assert(order.join() === 'disclosures,qa,approaches,topics,gaps,practice' && changed === 1, `the posting tab gets every step, got ${order.join()}`);
         for (const name of ['qa', 'approaches', 'gaps']) assert(scoped[name].join() === 'company', `${name} is limited to the empty tab`);
-        // Only General is empty: past interview questions and technical topics belong to the posting and are skipped.
+        // Only General is empty: Prepare no longer writes General, so it is research only and no Q&A step runs.
         empty = ['foundation']; order.length = 0;
-        await run({ ...args });
-        assert(order.join() === 'qa,approaches,gaps,practice' && changed === 2, `General alone skips disclosures and topics, got ${order.join()}`);
-        for (const name of ['qa', 'approaches', 'gaps']) assert(scoped[name].join() === 'foundation', `${name} is limited to General`);
+        const generalOnly = await run({ ...args });
+        assert(order.length === 0 && changed === 1 && generalOnly.qaKept === true, `General alone is not written by Prepare, got ${order.join()}`);
         // A first Prepare may still reuse while a tab is empty; it does not claim the tabs were kept.
+        empty = ['company'];
         const first = await run({ ...args, reuseExisting: true });
         assert(first.reused === true && !Object.hasOwn(first, 'qaKept'), 'reuse with an empty tab leaves Prepare again able to write it');
         // A card added to the empty tab while the answer set is written keeps that tab as it is.
@@ -776,7 +788,7 @@ export default [
     },
   },
   {
-    name: 'interview answer preparation: disclosed questions are matched with the General questions that will exist, and the practice order learns which question is the introduction',
+    name: 'interview answer preparation: disclosed questions are matched with the saved General questions, and the practice order learns which question is the introduction',
     run: async () => {
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-answer-sets-'));
       try {
@@ -796,19 +808,17 @@ export default [
           fillApproaches: async () => {}, fillGaps: async () => {}, fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }),
           preparePractice: async request => { practice = request; } });
         const run = request => handlers.get('build-interview-brief')({}, request);
-        const general = value.cards.filter(card => card.set === 'general').map(card => card.question);
-        const posting = value.cards.filter(card => card.set === 'posting').map(card => card.question);
+        const saved = ['What do you want to be asked about first?', 'Tell me about yourself.'];
         await run({ ...args });
-        assert(JSON.stringify(disclosure.foundationQuestions) === JSON.stringify(general) && JSON.stringify(disclosure.companyQuestions) === JSON.stringify(posting),
-          'a Prepare that writes General offers the answer set\'s own general and posting questions to the mapping');
-        assert(general.length === 5 && posting.length === 7, 'the fixture has five general and seven posting questions');
+        const postingOnly = ONE_TAB.get(value).posting.cards.map(card => card.question);
+        // Prepare writes the posting set alone, so every reported question is matched with the saved General questions.
+        assert(JSON.stringify(disclosure.foundationQuestions) === JSON.stringify(saved) && JSON.stringify(disclosure.companyQuestions) === JSON.stringify(postingOnly),
+          'both tabs empty: the writer is asked for the posting set alone and the mapping sees the saved General questions');
+        assert(postingOnly.length === 12 && ONE_TAB.get(value).posting.cards.every(card => card.set === 'posting'), 'the posting-only answer set holds twelve posting cards');
         empty = ['company']; disclosure = null;
         await run({ ...args, reuseExisting: false });
-        // The writer is asked for the posting tab alone, so it returns posting cards only (twelve of them).
-        assert(disclosure.companyQuestions.length === 12 && disclosure.companyQuestions.join() !== posting.join(), 'the writer is asked for the posting set alone and returns twelve posting questions');
-        assert(JSON.stringify(disclosure.foundationQuestions) === JSON.stringify(['What do you want to be asked about first?', 'Tell me about yourself.'])
-          && ONE_TAB.get(value).posting.cards.every(card => card.set === 'posting'),
-        'with General already written, a reported question is matched with the saved General cards, not with questions that will not be written');
+        assert(JSON.stringify(disclosure.foundationQuestions) === JSON.stringify(saved) && disclosure.companyQuestions.length === 12,
+          'with General already written, a reported question is matched with the saved General cards');
         assert(practice.opening.length === 2 && practice.opening.includes(value.cards[11].question) && practice.opening.includes('Tell me about yourself.')
           && practice.questions.length === 4, 'the practice order is told which questions are the introduction: by kind, or by the old wording when a card has no kind');
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
@@ -933,6 +943,99 @@ export default [
         const tampered = JSON.parse(await fs.promises.readFile(source, 'utf8')); tampered.applicationPositioning.resume = 'Different submitted text.';
         await fs.promises.writeFile(source, JSON.stringify(tampered));
         assert(await load() === null, 'changed captured application content invalidates the bank through its content hash');
+      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+    },
+  },
+  {
+    name: 'interview answer preparation: the career-only writer asks for the General set from career text alone, with no brief, listing or why-this-role line, and seals nothing',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-general-writer-'));
+      try {
+        const reply = careerOnlyReply();
+        const prompts = []; const schemas = []; const rounds = [];
+        let bundleLoads = 0;
+        const { bank } = await buildInterviewGeneralAnswers({ snapshotId, userDataPath: root, loadSnapshot: async () => snapshot,
+          onValidationRound: round => rounds.push(round.phase),
+          callText: async (prompt, opts) => { prompts.push(prompt); schemas.push(opts.responseSchema); opts.responseValidator(reply); return reply; } });
+        assert(prompts.length === 1 && bundleLoads === 0, 'one call, no bundle');
+        const prompt = prompts[0];
+        for (const label of ['interview-answer-sealed-brief', 'interview-answer-original-listing', 'interview-answer-submitted-positioning', 'interview-answer-saved-general-questions']) {
+          assert(!prompt.includes(label), `a career-only prompt has no ${label} block`);
+        }
+        assert(!prompt.includes('INTEREST LINES') && !/why this role/iu.test(prompt) && !/research brief/iu.test(prompt) && !prompt.includes('typed-posting'), 'no research, listing or interest-line instructions');
+        assert(prompt.includes('ALWAYS include exactly one intro card') && /Every card is in the general set; write no posting card/u.test(prompt) && prompt.includes('no résumé is supplied'), 'the intro and the General set are asked for, with no résumé');
+        assert(schemas[0].properties.cards.items.properties.set.enum.join() === 'general', 'the schema allows only general cards');
+        assert(Object.keys(bank).sort().join() === 'cards,evidence' && bank.cards.length === 12 && bank.evidence.length > 0 && bank.evidence.every(item => item.kind === 'career'), 'the result is cards and the career evidence used, nothing sealed');
+        assert(bank.cards.every(card => card.set === 'general' && card.consistency.consistentWithResume === false && card.consistency.resumeQuote === ''), 'every card is general and not résumé-consistent');
+        assert(rounds.includes('final') && !isInterviewAnswerBank(bank) && (await fs.promises.readdir(root)).length === 0, 'no bank, binding or other store is written');
+        // The introduction without a why line passes the career-only checks; with research given the same card fails INTRO_WHY.
+        const intro = reply.cards.filter(card => card.kind === 'intro');
+        assert(intro.length === 1 && inspectInterviewAnswerCards(reply.cards, { snapshot }, { sets: ['general'], floors: true }).failures.length === 0, 'a career-only introduction passes every check');
+        const { brief, bundle, args } = await fixture(root);
+        const withBrief = inspectInterviewAnswerCards(reply.cards, { snapshot, brief, bundle, canonicalJobUrl, bundleArtifactId: args.bundleArtifactId }, { sets: ['general'] }).failures;
+        assert(withBrief.some(issue => issue.rule === 'INTERVIEW_ANSWER_INTRO_WHY'), 'with research given the introduction still needs its why-this-role line');
+        // A snapshot that is not the requested one is refused before any call.
+        let called = false;
+        const refused = await buildInterviewGeneralAnswers({ snapshotId: 'b'.repeat(64), userDataPath: root, loadSnapshot: async () => snapshot, callText: async () => { called = true; } }).catch(error => error);
+        assert(refused instanceof Error && !called, 'unavailable career data fails without a model call');
+        await buildInterviewGeneralAnswers({ snapshotId, userDataPath: root, signal: AbortSignal.abort(), loadSnapshot: async () => snapshot, callText: async () => { called = true; } }).catch(() => {});
+        assert(!called, 'a cancelled run makes no call');
+      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+    },
+  },
+  {
+    name: 'interview answer preparation: the career-only writer repairs, drops failing cards and keeps the eight-card floor',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-general-floor-'));
+      try {
+        for (const rejectedCount of [4, 5]) {
+          const invalid = careerOnlyReply();
+          invalid.cards.filter(card => card.kind !== 'intro').slice(0, rejectedCount).forEach(card => { card.headline.text += ' with 997 widgets.'; });
+          let calls = 0; const repairSizes = [];
+          let result; let error;
+          try {
+            result = await buildInterviewGeneralAnswers({ snapshotId, userDataPath: root, loadSnapshot: async () => snapshot,
+              callText: async (prompt, opts) => {
+                calls++;
+                const targets = promptData(prompt, 'interview-answer-failing-cards');
+                const reply = targets ? { cards: targets.map(({ card }) => structuredClone(invalid.cards.find(item => item.id === card.id))) } : invalid;
+                if (targets) repairSizes.push(reply.cards.length);
+                opts.responseValidator(reply); return reply;
+              } });
+          } catch (caught) { error = caught; }
+          assert(calls === 3 && repairSizes.length === 2 && repairSizes.every(count => count === rejectedCount), `two repairs target only the failing cards (${calls} calls)`);
+          if (rejectedCount === 4) assert(!error && result.bank.cards.length === 8 && result.bank.cards.some(card => card.kind === 'intro'), 'eight survivors are returned');
+          else assert(error?.correctionRuleIds?.includes('INTERVIEW_ANSWER_CARD_FLOOR') && !result, 'seven survivors fail the run with the floor error');
+        }
+      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+    },
+  },
+  {
+    name: 'interview answer preparation: Prepare never asks for the General set and always hands the saved General questions to the writer',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-answer-no-general-'));
+      try {
+        const { args, value } = await fixture(root);
+        const handlers = new Map(); const loadSnapshot = async () => snapshot;
+        const requests = []; const prompts = []; const disclosures = [];
+        const savedGeneral = ['Tell me about a project you are proud of.', 'How do you handle disagreement?'];
+        registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => handlers.set(channel, handler), aiTransport: syntheticAiTransport,
+          buildBrief: a => buildInterviewBrief({ ...a, callRaw: async () => research, callText: async (_prompt, opts) => { opts.responseValidator(assessment); return assessment; } }),
+          buildAnswers: a => { requests.push({ sets: [...a.sets], savedGeneral: a.savedGeneral }); return buildInterviewPreparedAnswers({ ...a, loadSnapshot, callText: async (prompt, opts) => { prompts.push(prompt); return answerReply(value, prompt, opts); } }); },
+          publishAnswers: a => publishInterviewPreparedAnswers({ ...a, loadSnapshot }),
+          loadAnswers: a => loadInterviewPreparedAnswerBank({ ...a, loadSnapshot }),
+          // Every scope is reported empty, General included: Prepare looks at the posting's tab only.
+          emptyQaScopes: async () => ['foundation', 'company'],
+          loadStoredQa: async () => ({ foundation: { cards: savedGeneral.map(question => ({ question })) }, company: { cards: [] } }),
+          mapDisclosures: async request => { disclosures.push(request.foundationQuestions); return []; },
+          fillQa: async request => { requests.push({ fillScopes: [...request.scopes] }); return { foundation: { cards: [] }, company: { cards: [] } }; },
+          fillApproaches: async request => { requests.push({ approaches: [...request.scopes] }); }, fillGaps: async request => { requests.push({ gaps: [...request.scopes] }); },
+          fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }), preparePractice: async () => {} });
+        await handlers.get('build-interview-brief')({}, { ...args });
+        assert(requests[0].sets.join() === 'posting' && JSON.stringify(requests[0].savedGeneral) === JSON.stringify(savedGeneral), 'the writer is asked for the posting set with the saved General questions');
+        assert(prompts[0].includes('interview-answer-saved-general-questions') && prompts[0].includes(savedGeneral[0]) && !prompts[0].includes('ALWAYS include exactly one intro card'), 'the prompt lists the General questions to avoid and asks for no introduction');
+        assert(requests.filter(item => item.fillScopes || item.approaches || item.gaps).every(item => Object.values(item).every(scopes => scopes.join() === 'company')), 'every Q&A step is limited to the posting tab');
+        assert(JSON.stringify(disclosures[0]) === JSON.stringify(savedGeneral), 'reported questions are matched with the saved General questions');
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
     },
   },

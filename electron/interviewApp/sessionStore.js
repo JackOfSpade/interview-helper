@@ -27,6 +27,19 @@ export function interviewSessionData(data) {
   return result;
 }
 
+export const GENERAL_QA_VIEW = 'general-qa';
+const SNAPSHOT_ID = /^[a-f0-9]{64}$/u;
+const MAX_CAREER_FILENAMES = 50;
+const MAX_FILENAME_CHARS = 180;
+
+/** The career data General Q&A is written from: a career snapshot and the names of its files. Anything invalid is none. */
+function normalizeGeneralCareer(value) {
+  if (!isRecord(value) || !SNAPSHOT_ID.test(value.snapshotId || '') || !Array.isArray(value.filenames)
+    || value.filenames.length > MAX_CAREER_FILENAMES
+    || !value.filenames.every(name => typeof name === 'string' && name.length <= MAX_FILENAME_CHARS)) return null;
+  return { snapshotId: value.snapshotId, filenames: [...value.filenames] };
+}
+
 function normalizeSession(value) {
   if (!isRecord(value) || !SESSION_ID.test(value.id || '')) return null;
   return {
@@ -50,8 +63,10 @@ export function normalizeInterviewSessionsState(value) {
   return {
     version: INTERVIEW_SESSIONS_VERSION,
     sessions,
-    selectedId: seen.has(value?.selectedId) ? value.selectedId : (sessions[0]?.id || null),
+    // The General Q&A page is selected by this sentinel; it is not a session id.
+    selectedId: value?.selectedId === GENERAL_QA_VIEW || seen.has(value?.selectedId) ? value.selectedId : (sessions[0]?.id || null),
     appliedJobsFolder: folder && path.isAbsolute(folder) ? folder : null,
+    generalCareer: normalizeGeneralCareer(value?.generalCareer),
   };
 }
 
