@@ -13,13 +13,39 @@ Settings live in code:
 
 ## Policy
 
-- **Hard exclusions.** Never use `max` effort, for Claude or for DeepSeek reasoning. Never use Fable. Always use the latest model: the Claude family aliases (`haiku`, `sonnet`, `opus`) and the newest DeepSeek Flash and Pro.
+**Shared rules (aligned 2026-12-08).** These rules are the same in the three records: this file, and the model-selection records of the study-app and job-search repositories. The rest of this section gives this app's detail.
+
+1. **Hard exclusions.** Never `max` effort, never Fable, always the latest model through its alias, never an older version.
+2. **Calls that are not live.** Use the cheapest setting, by measured cost per call with retries included, whose quality is within the noise floor of the best setting tested. Generation time does not count.
+3. **Live calls.** Use the fastest setting among those that meet the call's quality floor.
+4. **Every call gets a first test.** A setting chosen by reasoning or by analogy is a placeholder until it is measured, and the record says so.
+5. **Test budget.** A ladder or a settling run is run only when it can pay for itself or a serious fault is plausible (Test budget below).
+6. **Change triage and releases.** A changed call is triaged to level 1, 2 or 3 against its baseline; a new model release follows the release playbook.
+
+What differs by app is only which models are candidates and which calls are live: calls that are not live ladder DeepSeek Flash and Pro next to Claude, and the practice-call stages that run during a call are live.
+
+- **Hard exclusions.** Never use `max` effort, for Claude or for DeepSeek reasoning. Never use Fable. Always use the latest model: the Claude family aliases (`haiku`, `sonnet`, `opus`) and the newest DeepSeek Flash and Pro. Never test or pin an older version.
 - **Candidates.** A call that is not live is laddered across DeepSeek Flash and Pro (reasoning off, low, medium, high) as well as Claude Haiku, Sonnet and Opus. The exceptions stay on Claude: calls that use web tools (`qa-research`, `typed-job-research`), calls that read images (`career-file-to-text`) and truth checks (`qa-card-repair`). `interviewStageMayOffload` enforces this.
 - **No fallback.** A routed call is answered only by DeepSeek. If Offload credit runs out, the call fails with `OFFLOAD_CREDIT_EXHAUSTED`. A rejected reply is corrected by DeepSeek again.
 - **Calls that are not live.** Use the cheapest setting, by measured cost per call with retries included, whose quality is within the noise floor of the best tested setting. The noise floor comes from rerunning the reference setting. Generation time does not count.
 - **Live calls** (they run while a practice call is going on). Use the fastest setting by p95 among those that meet the call's quality floor. A faster setting that breaks the call's rules is not eligible. When the speed gain is insignificant and the quality loss significant, the better-quality setting wins.
-- **Every call is proven by a test.** A choice made by analogy is a placeholder until it is measured.
+- **Every call is proven by a test.** A choice made by analogy is a placeholder until it is measured. How far testing goes after the first test is decided by the Test budget below.
 - **When to test again:** a changed call goes through the change triage below. A new model release in a family and a new candidate provider still mean a re-test; a production signal goes straight to a level 2 check.
+
+**Test budget (adopted 2026-12-08, the owner's decision).** Testing exists to make calls cheaper at the same quality and to catch faults. A test that costs more than it can return is waste. Before a ladder, a confirmation run or a run that settles an open question, write down three numbers:
+
+1. **Test cost.** Runs x the measured cost per run, plus judging. Count Claude and DeepSeek runs at their reported price per call, whether paid from credit or covered by a subscription, so tests can be compared; agent time is a cost too, and on this app it is usually the larger one.
+2. **The most it could return in six months.** Calls per month (counted from the `ai-replay-samples` folders, or a stated estimate) x the cost gap per call between the current setting and the candidate, x 6. Six months because a new model release reopens the choice anyway.
+3. **Quality at stake.** Whether a serious fault is plausible at the current setting or at the cheaper candidate, or only a gap inside or near the noise floor.
+
+Then:
+
+- **The first test always runs.** Every call gets one proportionate test at its reasoned setting: the app's own validator and a blind read for serious faults. It is never skipped because the call's spend is small: reasoning picks a plausible cost tier, it does not predict faults.
+- **A ladder or a settling run runs only if** its cost is below the six-month return, or a serious fault is plausible.
+- **Otherwise it does not run.** The setting stays, chosen by reasoning from the nearest measured call or by the last measurement, and the question goes in Open gaps with the three numbers and the break-even time. A call that was never tested keeps its Needs test or Partial status.
+- A level 2 regression check and a release regression check are small and are not subject to this rule.
+
+For a live call the return is speed, not money: write the p95 gain a faster setting could give in place of the cost gap, and run the test only when that gain is one a person on the call would notice or a serious fault is plausible.
 
 ## Change triage (adopted 2026-11-20)
 
@@ -117,6 +143,10 @@ B is adopted: it halves the failure that was seen in the call at no cost in spee
 5. **DeepSeek routed stages are not recorded in `ai-replay-samples/`.** Only Claude attempts are, so a later re-test of a routed stage needs its prompts captured another way, or `INFINITE_CANVAS_OFFLOAD_STAGES=off` for a session.
 
 ## Log
+
+### 2026-12-08: shared rules and the test budget
+
+The owner's decision, made while closing the study-app optimisation pass: a test that costs more than it can return should not run. Policy gains **Shared rules** (the same six rules in this file and in the study-app and job-search records) and **Test budget**: a ladder or a settling run needs to pay for itself within six months at measured volume, or guard against a plausible serious fault; the first test of a call still always runs. The hard exclusions now also say never to test or pin an older version, as the other two records do. No call was tested and no setting changed.
 
 ### 2026-11-20 — change triage replaces the re-test trigger
 
