@@ -58,8 +58,8 @@ export function InterviewApplicationPicker({ nodeId, canvasFilePath = null, disa
     } else if (event.key === 'Enter' && open) { event.preventDefault(); if (!loading) void select(items[active]); }
   };
 
-  return <div className="relative" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}>
-    <label htmlFor={id} className="mb-1 block text-[10px] font-semibold text-white/60">Application under Applied Jobs</label>
+  return <div className="relative max-w-md" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}>
+    <label htmlFor={id} className="mb-1 block text-[10px] font-semibold text-white/60">Your application</label>
     <input id={id} role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={`${id}-list`}
       aria-activedescendant={open && !loading && items[active] ? `${id}-option-${active}` : undefined}
       aria-describedby={`${id}-help`} autoComplete="off" value={query} disabled={disabled || selecting}
@@ -67,7 +67,8 @@ export function InterviewApplicationPicker({ nodeId, canvasFilePath = null, disa
       onFocus={() => { void show(); }} onClick={() => { void show(); }} onKeyDown={keyDown}
       onChange={event => { setQuery(event.target.value); setActive(-1); void show(); }}
       className="nodrag nowheel w-full rounded-md border border-white/15 bg-[#0f0e14] px-2 py-2 text-xs text-white placeholder:text-white/50 focus-visible:outline-2 focus-visible:outline-blue-400" />
-    <p id={`${id}-help`} className="mt-1 text-[10px] text-white/60">{selecting ? 'Selecting application…' : selectedLabel ? `Selected: ${selectedLabel}` : 'Choose the application you submitted.'}</p>
+    <p id={`${id}-help`} className="sr-only">Search company, role or location, then choose the application you submitted.</p>
+    {selecting && <p role="status" className="mt-1 text-[10px] text-white/60">Selecting application…</p>}
     {open && <div className="absolute z-50 mt-1 max-h-56 w-full overflow-auto rounded-md border border-white/15 bg-[#1d1a26] p-1 shadow-xl nodrag nowheel">
       <ul id={`${id}-list`} role="listbox" aria-label="Application folders" aria-busy={loading || selecting}>
         {!loading && items.map((folder, index) => <li key={folder.token} id={`${id}-option-${index}`} role="option" aria-selected={active === index}

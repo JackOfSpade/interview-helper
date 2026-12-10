@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Plus, Search } from 'lucide-react';
+import { BookOpen, FileText, MoreHorizontal, Plus, Search } from 'lucide-react';
 import { CardForm, ClearAll, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
 import { careerChoices } from './sessions';
 import { CareerConversionList } from './CareerConversionList';
+import { PopoverMenu, menuItemClass } from './PopoverMenu';
 import { isPassThroughCareerName, planCareerConversionResults } from './careerConversionText';
 import { usePublishJobRunStatus } from '../hooks/usePublishJobRunStatus';
 import { filesToDropPayloads } from '../utils/fileDropUtils';
@@ -12,6 +13,9 @@ import { PREPARATION_FAILURE_CODE_RE, preparationFailureMessageFor } from '../ut
 export const GENERAL_CAREER_NODE_ID = 'general-qa';
 const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
 const GENERIC_FAILURE = 'General Q&A could not be written. Your cards were kept; try again.';
+const MIN_CARDS_FOR_SEARCH = 8;
+const MORE_BUTTON_ID = 'general-qa-more-actions';
+const REWRITE_NOTICE_ID = 'general-qa-rewrite-notice';
 const FILTERS = [['all', 'All'], ['no-answer', 'No answer yet'], ['gap', 'Honest gap'], ['unpractised', 'Not practised']];
 const NEW_CARD = Object.freeze({ scope: 'foundation', question: '', variants: [], headline: '', bullets: [], example: '', extensions: [], approach: [], origin: 'user', source: null, author: 'user', status: 'empty', thinEvidence: false });
 
@@ -21,8 +25,31 @@ const safeName = value => typeof value === 'string' && value.trim() && value.tri
 const runIdFor = () => `interview-general-${generateId()}`.replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 64);
 const matches = (card, query) => !query || [card.question, card.headline, ...(card.variants || [])].some(item => String(item || '').toLocaleLowerCase().includes(query));
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+const FILTER_TEST = { 'no-answer': noAnswer, gap: card => !!card.gap, unpractised: card => !(card.practiced > 0) };
+// careerChoices labels read "file names · where they came from": the chip shows the names, the tooltip the whole label.
+const namesOf = label => { const at = label.lastIndexOf(' · '); return at > 0 ? label.slice(0, at) : label; };
+const primaryButton = 'rounded-md bg-violet-500/25 px-3 py-1.5 text-sm text-violet-50 hover:bg-violet-500/35 focus-visible:outline-2 focus-visible:outline-violet-300 disabled:opacity-50';
+const quietButton = 'text-xs text-white/55 underline-offset-2 hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-violet-300 disabled:opacity-40';
 
-function Stat({ children }) { return <span className="rounded-full bg-white/5 px-2 py-0.5 tabular-nums">{children}</span>; }
+/** The career data in use, sized to its name and cut to one line; the full label is the tooltip. */
+function CareerChip({ choice, prefix = '' }) {
+  return <span className="inline-flex min-w-0 max-w-[22rem] items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-xs text-white/80" title={choice.label} data-testid="general-qa-career-chip">
+    {prefix && <span className="shrink-0 text-white/50">{prefix}</span>}<FileText size={13} className="shrink-0 text-violet-300" aria-hidden="true" /><span className="truncate">{namesOf(choice.label)}</span>
+  </span>;
+}
+
+// The ⋯ menu: the whole-set actions, with the career data choices one step in.
+function MoreMenuBody({ close, canRewrite, onRewrite, careerItems, count, disabled, onClear }) {
+  const [view, setView] = useState('main');
+  // Swapping the menu's contents unmounts the item that had focus: move it to the first new item.
+  const body = useRef(null);
+  useEffect(() => { body.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus(); }, [view]);
+  return <div ref={body} role="none" className="contents">{view === 'career' ? careerItems(close) : <>
+    {canRewrite && <button type="button" role="menuitem" className={menuItemClass} onClick={() => { close(); onRewrite(MORE_BUTTON_ID); }}>Write again…</button>}
+    <button type="button" role="menuitem" className={menuItemClass} onClick={() => setView('career')}>Use other career data…</button>
+    <button type="button" role="menuitem" className={menuItemClass} disabled={disabled || !count} onClick={() => { close(); onClear(); }}>Clear all</button>
+  </>}</div>;
+}
 
 /**
  * General Q&A as a page of its own: the questions asked at nearly every
@@ -33,6 +60,7 @@ function Stat({ children }) { return <span className="rounded-full bg-white/5 px
 export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCareerChange = null, visible = true, titleOf = session => session?.title || 'New interview' }) {
   const [qa, setQa] = useState({ status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null });
   const [loading, setLoading] = useState(true);
+  const [firstLoad, setFirstLoad] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [query, setQuery] = useState('');
@@ -43,6 +71,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState(null);
   const [confirmingRewrite, setConfirmingRewrite] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const rewriteOpener = useRef(null);
   const [choice, setChoice] = useState(null);
   const [converting, setConverting] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -55,10 +85,10 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const gridRef = useRef(null);
   const detailRef = useRef(null);
   const careerBusy = useRef(false);
-  const rewriteButton = useRef(null);
 
   const reload = useCallback(async () => {
-    if (!window.electronAPI?.loadGeneralQa || mutating.current || runRef.current) return;
+    if (!window.electronAPI?.loadGeneralQa) { setFirstLoad(false); return; }
+    if (mutating.current || runRef.current) return;
     const request = ++sequence.current;
     setLoading(true); setLoadError('');
     try {
@@ -67,7 +97,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       if (!Array.isArray(reply?.cards)) throw new Error('General Q&A response was invalid.');
       if (request === sequence.current) setQa({ status: reply.status || 'missing', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || null });
     } catch (failure) { if (request === sequence.current) setLoadError(failure?.message || 'Could not load General Q&A. Try again.'); }
-    finally { if (request === sequence.current) setLoading(false); }
+    finally { setFirstLoad(false); if (request === sequence.current) setLoading(false); }
   }, []);
   useEffect(() => {
     const initial = setTimeout(() => { void reload(); }, 0);
@@ -92,10 +122,15 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const snapshotId = chosen?.snapshotId || null;
   const differentCareer = cards.length > 0 && qa.careerSnapshotId && snapshotId && qa.careerSnapshotId !== snapshotId;
   const stats = useMemo(() => ({ practised: cards.filter(card => card.practiced > 0).length, empty: cards.filter(noAnswer).length }), [cards]);
+  const showSearch = cards.length >= MIN_CARDS_FOR_SEARCH;
+  // A filter is offered only while it would narrow the list; one that no longer would acts as All.
+  const filterCounts = useMemo(() => Object.fromEntries(Object.entries(FILTER_TEST).map(([key, test]) => [key, cards.filter(test).length])), [cards]);
+  const filterKeys = FILTERS.map(([key]) => key).filter(key => key !== 'all' && filterCounts[key] > 0 && filterCounts[key] < cards.length);
+  const activeFilter = filterKeys.includes(filter) ? filter : 'all';
   const visibleCards = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
-    return cards.filter(card => matches(card, needle) && (filter === 'all' || (filter === 'no-answer' && noAnswer(card)) || (filter === 'gap' && card.gap) || (filter === 'unpractised' && !(card.practiced > 0))));
-  }, [cards, query, filter]);
+    const needle = showSearch ? query.trim().toLocaleLowerCase() : '';
+    return cards.filter(card => matches(card, needle) && (activeFilter === 'all' || FILTER_TEST[activeFilter](card)));
+  }, [cards, query, activeFilter, showSearch]);
   const selected = adding ? null : visibleCards.find(card => card.id === selectedId) || visibleCards[0] || null;
 
   const guarded = async operation => {
@@ -211,6 +246,11 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     try { paths = await window.interviewAppAPI.chooseCareerFiles(); } catch { setCareerError('The file chooser could not be opened. Drop the files here instead.'); return; }
     void importFiles(paths);
   };
+  const onDragOver = event => {
+    if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault(); event.stopPropagation(); setDropActive(true);
+  };
+  const onDragLeave = event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropActive(false); };
   const onDrop = event => {
     event.preventDefault(); event.stopPropagation(); setDropActive(false);
     void importFiles(filesToDropPayloads(event.dataTransfer?.files).map(file => file.path));
@@ -234,66 +274,107 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     window.document.getElementById(`general-qa-option-${next.id}`)?.scrollIntoView?.({ block: 'nearest' });
   };
 
-  const noCareerReason = !choices.length ? 'Choose career files below, or import them in an interview, to write General Q&A.' : '';
   const canGenerate = !!snapshotId && !readOnly && !!window.electronAPI?.generateGeneralQa;
   const empty = cards.length === 0;
-  const closeRewrite = () => { setConfirmingRewrite(false); rewriteButton.current?.focus(); };
+  const askRewrite = openerId => { rewriteOpener.current = openerId; setConfirmingRewrite(true); };
+  // Cancelling returns focus to whatever opened the dialog.
+  const closeRewrite = () => { setConfirmingRewrite(false); const opener = rewriteOpener.current; setTimeout(() => window.document.getElementById(opener || MORE_BUTTON_ID)?.focus?.(), 0); };
+  const closeClear = () => { setConfirmingClear(false); setTimeout(() => window.document.getElementById(MORE_BUTTON_ID)?.focus?.(), 0); };
+  const canChoose = typeof window.interviewAppAPI?.chooseCareerFiles === 'function';
+  const otherChoices = choices.filter(item => item.snapshotId !== snapshotId);
+  const awaitingFirstLoad = firstLoad && loading && empty;
+  const needsDrop = !chosen && empty && !awaitingFirstLoad;
+  const writtenFrom = choices.find(item => item.snapshotId === qa.careerSnapshotId) || (qa.careerSnapshotId ? null : chosen);
+  const progress = converting ? 'Converting files to text…' : importing ? 'Reading career files…' : '';
+  const statsLine = [cards.length ? plural(cards.length, 'question') : '', stats.practised ? `${stats.practised} practised` : '', stats.empty ? `${stats.empty} without an answer` : ''].filter(Boolean).join(' · ');
+  const startAdding = () => { setAdding(true); };
+  const ownCardsLink = !adding && !readOnly && !awaitingFirstLoad && <button type="button" className={quietButton} onClick={startAdding}>or write your own cards</button>;
 
-  return <section hidden={!visible} aria-label="General Q&A" data-testid="general-qa-view" className={visible ? '@container flex flex-col lg:h-full lg:min-h-0' : ''}>
+  // What the career files did, wherever the person is looking: progress, a failure, and only the rows worth checking.
+  const careerStatus = <>
+    {progress && <p role="status" className="text-xs text-amber-100">{progress}</p>}
+    <div className="empty:hidden"><CareerConversionList rows={conversion} onOpen={token => { void window.interviewAppAPI?.revealConvertedCareerFile?.({ token }); }} /></div>
+    {careerError && <p role="alert" className="text-xs text-amber-100">{careerError}</p>}
+  </>;
+  const chooseItem = close => <button type="button" role="menuitem" className={menuItemClass} disabled={!canChoose} onClick={() => { close(); void chooseFiles(); }}>{chosen ? 'Choose other files…' : 'Choose files…'}</button>;
+  const careerChoiceItems = close => <>
+    {otherChoices.map(item => <button key={item.snapshotId} type="button" role="menuitem" className={menuItemClass} title={item.label} onClick={() => { close(); setChoice(item.snapshotId); }}>{item.label}</button>)}
+    {chooseItem(close)}
+  </>;
+  // The chip's Change menu: the other career data the app knows about, then a fresh choice of files.
+  const changeMenu = <PopoverMenu label="Change career data" trigger="Change" triggerClassName={quietButton} disabled={readOnly}>{({ close }) => careerChoiceItems(close)}</PopoverMenu>;
+  const moreMenu = <PopoverMenu id={MORE_BUTTON_ID} label="More General Q&A actions" trigger={<MoreHorizontal size={15} aria-hidden="true" />} triggerClassName="rounded-md border border-white/15 px-1.5 py-1 text-white/70 hover:bg-white/10" align="right" disabled={readOnly}>
+    {({ close }) => <MoreMenuBody close={close} canRewrite={canGenerate} onRewrite={askRewrite} careerItems={careerChoiceItems} count={cards.length} disabled={readOnly || busy} onClear={() => setConfirmingClear(true)} />}
+  </PopoverMenu>;
+  return <section hidden={!visible} aria-label="General Q&A" data-testid="general-qa-view" data-career-drop className={visible ? '@container relative flex flex-col lg:h-full lg:min-h-0' : ''}
+    onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+    {dropActive && !needsDrop && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-emerald-300/70 bg-[#111018]/85 text-sm text-emerald-100">Drop to use these career files</div>}
     <header className="shrink-0 space-y-3 px-5 pb-3 pt-5 lg:px-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><BookOpen size={18} className="text-violet-300" aria-hidden="true" />General Q&A</h2>
-          <p className="max-w-2xl text-sm text-white/60">Questions asked at nearly every interview, written from your career data. One set, used by every interview and practice call.</p>
-          <p data-testid="general-qa-stats" className="flex flex-wrap gap-1.5 pt-1 text-[11px] text-white/60"><Stat>{plural(cards.length, 'question')}</Stat><Stat>{stats.practised} practised</Stat><Stat>{stats.empty} without an answer</Stat></p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {running && <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button>}
-          {empty || running
-            ? <button type="button" className="rounded-md bg-violet-500/25 px-3 py-1.5 text-sm text-violet-50 hover:bg-violet-500/35 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-violet-300" disabled={!canGenerate} onClick={() => { void generate(false); }}>{running ? 'Generating…' : 'Generate General Q&A'}</button>
-            : <button ref={rewriteButton} type="button" className="rounded-md border border-violet-300/40 px-3 py-1.5 text-sm text-violet-100 hover:bg-violet-400/10 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-violet-300" disabled={!canGenerate} onClick={() => setConfirmingRewrite(true)}>Write again…</button>}
-        </div>
+      <div className="min-w-0 space-y-1">
+        <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><BookOpen size={18} className="text-violet-300" aria-hidden="true" />General Q&A</h2>
+        {needsDrop
+          ? <p className="max-w-2xl text-sm text-white/60">Answers to the questions almost every interview asks, written from your career data.</p>
+          : !empty && <p data-testid="general-qa-stats" className="text-xs tabular-nums text-white/60">{statsLine}</p>}
       </div>
-      {!running && !canGenerate && noCareerReason && <p data-testid="general-qa-reason" className="text-xs text-white/60">{noCareerReason}</p>}
-      {running && <p role="status" className="text-sm text-violet-100">Writing your General Q&A. This takes a few minutes.</p>}
+
+      {needsDrop && <div className={`space-y-2 rounded-lg border border-dashed px-4 py-5 ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-white/20 bg-white/[0.03]'}`}>
+        {progress ? null : <>
+          <p className="text-sm font-medium text-white">{dropActive ? 'Drop to use these career files' : 'Drop your career files'}</p>
+          <p className="text-xs text-white/60">Any format; use your original career notes, not application documents.</p>
+          <button type="button" className={buttonClass} disabled={readOnly || !canChoose} onClick={() => { void chooseFiles(); }}>Choose files…</button>
+        </>}
+        {careerStatus}
+      </div>}
+
+      {!needsDrop && !awaitingFirstLoad && empty && chosen && <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5"><CareerChip choice={chosen} />{changeMenu}</div>
+        {careerStatus}
+        {running
+          ? <div className="flex flex-wrap items-center gap-3"><p role="status" className="text-sm text-violet-100">Writing your General Q&A… this takes a few minutes.</p>
+            <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>
+          : !readOnly && canGenerate && <div className="space-y-1.5">
+            <button type="button" className={primaryButton} onClick={() => { void generate(false); }}>Generate General Q&A</button>
+            <p className="text-xs text-white/60">Writes answers to the questions almost every interview asks, from this career data. Takes a few minutes.</p>
+          </div>}
+        {!running && ownCardsLink}
+      </div>}
+
+      {needsDrop && ownCardsLink}
+
+      {!empty && <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {writtenFrom && <CareerChip choice={writtenFrom} prefix="Written from" />}
+          {moreMenu}
+        </div>
+        {careerStatus}
+        {differentCareer && !running && <p role="note" className="flex flex-wrap items-center gap-2 text-xs text-white/60">These questions were written from different career data than the one selected.
+          {canGenerate && <button id={REWRITE_NOTICE_ID} type="button" className={buttonClass} onClick={() => askRewrite(REWRITE_NOTICE_ID)}>Write again</button>}</p>}
+        {running && <div className="flex flex-wrap items-center gap-3"><p role="status" className="text-sm text-violet-100">Writing your General Q&A… this takes a few minutes.</p>
+          <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>}
+      </div>}
+
       {result && !running && <div className="space-y-1" aria-live="polite">
         <p role={result.kind === 'error' ? 'alert' : 'status'} className={`text-sm ${result.kind === 'error' ? 'text-amber-200' : result.kind === 'success' ? 'text-emerald-200' : 'text-white/70'}`}>{result.text}</p>
         {result.warning && <p role="status" className="text-xs text-amber-100">{result.warning}</p>}
       </div>}
-      <div data-career-drop className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-xs ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-white/10 bg-white/[0.03]'}`}
-        onDragOver={event => { event.preventDefault(); event.stopPropagation(); setDropActive(true); }} onDragLeave={() => setDropActive(false)} onDrop={onDrop}>
-        <label className="flex min-w-[min(100%,18rem)] flex-1 flex-wrap items-center gap-2 text-white/70" htmlFor="general-qa-career">Career data
-          <select id="general-qa-career" className="min-w-[10rem] max-w-full flex-1 rounded-md border border-white/15 bg-[#0f0e14] px-2 py-1.5 text-xs text-white disabled:opacity-50" value={snapshotId || ''} disabled={readOnly || !choices.length} onChange={event => setChoice(event.target.value)}>
-            {!choices.length && <option value="">No career data yet</option>}
-            {choices.map(item => <option key={item.snapshotId} value={item.snapshotId}>{item.label}</option>)}
-          </select></label>
-        <button type="button" className={buttonClass} disabled={readOnly || typeof window.interviewAppAPI?.chooseCareerFiles !== 'function'} onClick={() => { void chooseFiles(); }}>Choose files…</button>
-        <span className="text-white/40">{dropActive ? 'Drop to use these career files' : 'or drop files here'}</span>
-        {converting && <p role="status" className="w-full text-amber-100">Converting files to text…</p>}
-        {importing && <p role="status" className="w-full text-amber-100">Reading career files…</p>}
-        <div className="w-full empty:hidden"><CareerConversionList rows={conversion} onOpen={token => { void window.interviewAppAPI?.revealConvertedCareerFile?.({ token }); }} /></div>
-        {careerError && <p role="alert" className="w-full text-amber-100">{careerError}</p>}
-        {differentCareer && <p role="note" className="w-full text-white/50">These questions were written from different career data than the one selected. Write again to use the selected data.</p>}
-      </div>
     </header>
 
-    {(loading || loadError) && <div className="px-5 pb-2 lg:px-6">
+    {(loading || loadError) && !awaitingFirstLoad && <div className="px-5 pb-2 lg:px-6">
       {loading && <p role="status" className="text-xs text-white/60">Loading General Q&A…</p>}
       {loadError && <p role="alert" className="text-xs text-amber-200">{loadError} <button type="button" className="underline" disabled={loading || busy} onClick={() => { void reload(); }}>Retry loading Q&A</button></p>}
     </div>}
+    {awaitingFirstLoad && <p role="status" className="px-5 pb-2 text-xs text-white/60 lg:px-6">Loading General Q&A…</p>}
 
-    <div ref={gridRef} className="grid min-h-0 flex-1 gap-4 border-t border-white/10 px-5 pb-5 pt-4 @3xl:grid-cols-[2fr_3fr] lg:px-6">
-      <div className="flex min-h-0 flex-col gap-3">
+    {(!empty || adding) && <div ref={gridRef} className={`grid min-h-0 flex-1 gap-4 border-t border-white/10 px-5 pb-5 pt-4 lg:px-6 ${empty ? '' : '@3xl:grid-cols-[2fr_3fr]'}`}>
+      {!empty && <div className="flex min-h-0 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <label className="relative min-w-0 flex-1"><span className="sr-only">Search questions</span><Search size={13} className="pointer-events-none absolute left-2 top-2 text-white/40" aria-hidden="true" />
-            <input type="search" className="w-full rounded-md border border-white/15 bg-[#0f0e14] py-1.5 pl-7 pr-2 text-xs text-white placeholder:text-white/40" placeholder="Search questions" aria-label="Search questions" value={query} onChange={event => setQuery(event.target.value)} /></label>
-          <button type="button" className={`${buttonClass} flex items-center gap-1`} disabled={readOnly || busy || adding} onClick={() => setAdding(true)}><Plus size={12} aria-hidden="true" />Add card</button>
-          <ClearAll label="General Q&A" count={cards.length} disabled={readOnly || busy} onClear={() => mutate('clear', 'foundation')}
-            consequence="General Q&A is shared, so the cards go from every interview. Generate writes it again." />
+          {showSearch && <label className="relative min-w-[8rem] flex-1"><span className="sr-only">Search questions</span><Search size={13} className="pointer-events-none absolute left-2 top-2 text-white/40" aria-hidden="true" />
+            <input type="search" className="w-full rounded-md border border-white/15 bg-[#0f0e14] py-1.5 pl-7 pr-2 text-xs text-white placeholder:text-white/40" placeholder="Search questions" aria-label="Search questions" value={query} onChange={event => setQuery(event.target.value)} /></label>}
+          <button type="button" className={`${buttonClass} flex items-center gap-1`} disabled={readOnly || busy || adding} onClick={startAdding}><Plus size={12} aria-hidden="true" />Add card</button>
         </div>
-        <div role="group" aria-label="Filter questions" className="flex flex-wrap gap-1.5">
-          {FILTERS.map(([key, label]) => <button key={key} type="button" aria-pressed={filter === key} className={`rounded-full px-2.5 py-1 text-[11px] focus-visible:outline-2 focus-visible:outline-violet-300 ${filter === key ? 'bg-violet-500/25 text-white' : 'border border-white/10 text-white/60 hover:bg-white/5'}`} onClick={() => setFilter(key)}>{label}</button>)}
-        </div>
+        {filterKeys.length > 0 && <div role="group" aria-label="Filter questions" className="flex flex-wrap gap-1.5">
+          {[['all', 'All'], ...FILTERS.filter(([key]) => filterKeys.includes(key))].map(([key, label]) => <button key={key} type="button" aria-pressed={activeFilter === key} className={`rounded-full px-2.5 py-1 text-[11px] focus-visible:outline-2 focus-visible:outline-violet-300 ${activeFilter === key ? 'bg-violet-500/25 text-white' : 'border border-white/10 text-white/60 hover:bg-white/5'}`} onClick={() => setFilter(key)}>{`${label} ${key === 'all' ? cards.length : filterCounts[key]}`}</button>)}
+        </div>}
         {visibleCards.length > 0
           ? <ul role="listbox" tabIndex={0} aria-label="General questions" aria-activedescendant={selected ? `general-qa-option-${selected.id}` : undefined} onKeyDown={onListKeyDown}
             className="max-h-80 min-h-0 flex-1 space-y-1 overflow-y-auto rounded-lg border border-white/10 p-1 focus-visible:outline-2 focus-visible:outline-violet-300 lg:max-h-none">
@@ -307,23 +388,20 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
               </li>;
             })}
           </ul>
-          : <p className="rounded-lg border border-dashed border-white/10 p-3 text-xs text-white/50">{cards.length ? 'No question matches. Clear the search or choose All.' : 'No questions yet.'}</p>}
-      </div>
+          : <p className="rounded-lg border border-dashed border-white/10 p-3 text-xs text-white/50">No question matches. Clear the search or choose All.</p>}
+      </div>}
 
       <div ref={detailRef} className="min-h-0 min-w-0 scroll-mt-4 lg:overflow-y-auto" aria-label="Selected question" role="region">
         <div className="[&_.text-xs]:text-[0.8125rem] [&_.text-xs]:leading-5">
           {adding && <CardForm scope="foundation" card={NEW_CARD} busy={busy || readOnly} onCancel={() => setAdding(false)} onSave={async draft => { await mutate('add', 'foundation', draft); setAdding(false); }} />}
           {!adding && selected && <QaCard key={selected.id} card={selected} scope="foundation" company="" links={[]} mutate={mutate} busy={busy} readOnly={readOnly} alwaysOpen onDeleted={afterDelete} />}
-          {!adding && !selected && empty && !loading && <div className="space-y-2 rounded-lg border border-dashed border-white/15 p-6 text-sm text-white/70">
-            <p className="text-base font-medium text-white">Your General Q&A starts here</p>
-            <p>Generate writes answers to the questions almost every interviewer asks, such as introducing yourself and your strengths, using only your career data. Every interview and practice call then draws on them.</p>
-            <p className="text-white/60">Prefer your own wording? Add a card and write the answer yourself.</p>
-          </div>}
           {!adding && !selected && !empty && <p className="p-3 text-sm text-white/50">Choose a question to read its answer.</p>}
         </div>
       </div>
-    </div>
+    </div>}
 
+    <ClearAll label="General Q&A" count={cards.length} open={confirmingClear} onClosed={closeClear} onClear={() => mutate('clear', 'foundation')}
+      consequence="General Q&A is shared, so the cards go from every interview. Generate writes it again." />
     {confirmingRewrite && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) closeRewrite(); }} onKeyDown={event => { if (event.key === 'Escape') closeRewrite(); }}>
       <div role="alertdialog" aria-modal="true" aria-label="Write General Q&A again" className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">
         <p className="text-sm font-semibold">Write General Q&A again?</p>

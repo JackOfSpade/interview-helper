@@ -9,10 +9,9 @@ function QaSection({ section, company, foundationLinks, mutate, busy, readOnly }
   const scope = 'company';
   const title = `${company || 'This job'} Q&A · this company and posting`;
   return <section className="space-y-2" aria-label={title}>
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold">{title}</h3><div className="flex gap-2"><ClearAll label={`${company || 'this job'} Q&A`} count={section.cards.length} disabled={busy || readOnly} onClear={() => mutate('clear', scope)}
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold" title="Another interview for the same company and posting shows this same set.">{title}</h3><div className="flex gap-2"><ClearAll label={`${company || 'this job'} Q&A`} count={section.cards.length} disabled={busy || readOnly} onClear={() => mutate('clear', scope)}
       consequence="Another interview for the same posting loses them too. The next Prepare writes this tab again." /><button type="button" className={buttonClass} disabled={busy || readOnly || adding} onClick={() => setAdding(true)}>Add card</button></div></div>
-    <p className="text-[11px] text-white/60">Another interview for the same company and posting shows this same set.</p>
-    {!section.cards.length && <p className="text-xs text-white/60">No cards yet. Add your own question or Prepare to get started.</p>}
+    {!section.cards.length && <p className="text-xs text-white/60">No cards yet.</p>}
     {adding && <CardForm scope={scope} card={{ scope, question: '', variants: [], headline: '', bullets: [], example: '', extensions: [], approach: [], origin: 'user', source: null, author: 'user', status: 'empty', thinEvidence: false }} busy={busy || readOnly}
       onCancel={() => setAdding(false)} onSave={async draft => { await mutate('add', scope, draft); setAdding(false); }} />}
     {section.cards.map(card => <QaCard key={card.id} card={card} scope={scope} company={company} links={[]} mutate={mutate} busy={busy} readOnly={readOnly} />)}
@@ -33,10 +32,9 @@ function TopicsSection({ topics, company, mutateTopic, busy, readOnly }) {
     catch (failure) { setError(failure?.message || 'Could not change the topics. Try again.'); }
   };
   return <section className="space-y-2" aria-label="Technical topics">
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold">Technical topics · {company || 'this job'}</h3><ClearAll label="technical topics" count={topics.length} disabled={busy || readOnly} onClear={() => mutateTopic('clear')}
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold" title="Topics only, with no prepared answers: the right answer depends on how the question is asked. A practice interviewer makes up its own question on a topic each call.">Technical topics · {company || 'this job'}</h3><ClearAll label="technical topics" count={topics.length} disabled={busy || readOnly} onClear={() => mutateTopic('clear')}
       consequence="Prepare does not list topics again for this posting, so you would add new ones by hand." /></div>
-    <p className="text-[11px] text-white/60">Topics only, with no prepared answers: the right answer depends on how the question is asked. A practice interviewer makes up its own question on a topic each call.</p>
-    {!topics.length && <p className="text-xs text-white/60">No topics yet. Prepare lists them from the job posting, or add your own.</p>}
+    {!topics.length && <p className="text-xs text-white/60">No topics yet. Prepare lists them, or add your own.</p>}
     <ul className="space-y-1">{topics.map(topic => <li key={topic.id} className="flex items-center gap-2 rounded-lg border border-white/15 p-2 text-xs">
       <span className="min-w-0 flex-1">{topic.text}{topic.author === 'user' && <span className="ml-1 text-[10px] text-white/45">· added by you</span>}</span>
       <PractisedCount count={topic.practiced} />
@@ -64,9 +62,11 @@ const TABS = ['company', 'topics'];
 /**
  * The saved Q&A of one interview, always on screen beside its setup: the General
  * set, this company and posting's set, and its technical topics. Each question
- * shows how many practice calls asked it.
+ * shows how many practice calls asked it. It draws nothing until the interview is
+ * prepared (or preparing, `prepared`) or its Q&A or topics already hold something;
+ * its loading keeps running meanwhile so it can appear the moment they do.
  */
-export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArtifactId = null, refreshKey, disabled = false, onOpenGeneral = null }) {
+export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArtifactId = null, refreshKey, disabled = false, onOpenGeneral = null, prepared = false }) {
   const [qa, setQa] = useState(emptyQa);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -141,7 +141,9 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
   });
   const topics = qa.company.topics || [];
   const company = qa.company.company;
+  const visible = prepared || qa.company.cards.length > 0 || topics.length > 0;
   const labels = { company: `${company || 'This job'} ${qa.company.cards.length}`, topics: `Technical topics ${topics.length}` };
+  if (!visible) return null;
   return <aside aria-label="Interview Q&A" data-testid="interview-qa-panel" className="flex min-h-0 flex-col border-t border-white/10 lg:h-full lg:w-[440px] lg:shrink-0 lg:border-l lg:border-t-0">
     {generalCount !== null && <GeneralLine count={generalCount} onOpen={onOpenGeneral} />}
     <div role="tablist" aria-label="Saved Q&A" className="flex shrink-0 gap-1 border-b border-white/10 p-2">

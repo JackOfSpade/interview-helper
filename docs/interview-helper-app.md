@@ -19,6 +19,12 @@ with that repository at build or run time.
 | Main process | `electron/interviewApp/main.js` |
 | Renderer entry | `interview.html` → `src/interview-app/main.jsx` |
 
+**Screens show one step at a time** (2026-12-09): a control appears only when
+it can be used and is the next thing to do, and a finished step collapses to
+one line. The rules and each page's states are in
+[ui-progressive-disclosure.md](ui-progressive-disclosure.md); follow them for
+any new control.
+
 The launcher rebuilds only when a file the build read has changed
 (`dist-electron-interview/build-inputs.json`).
 

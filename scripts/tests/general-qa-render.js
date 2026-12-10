@@ -62,6 +62,10 @@ const CARDS = () => [
   card('g3', 'Describe a project you led.', { gap: true, author: 'user' }),
   card('g4', 'Why are you leaving?', { practiced: 1 }),
 ];
+const FILLERS = () => ['Where do you see yourself in five years?', 'How do you handle conflict?', 'What are you most proud of?', 'Why this company?'].map((question, index) => card(`g${5 + index}`, question, { practiced: 1 }));
+const BIG = () => [...CARDS(), ...FILLERS()];
+const moreTrigger = window => [...window.document.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === 'More General Q&A actions') || null;
+const openMore = async (bundle, window) => { await act(bundle, async () => { moreTrigger(window).click(); }); };
 const loaded = (cards = CARDS(), extra = {}) => ({ status: 'partial', cards, generatedAt: '2026-11-30T10:00:00.000Z', careerSnapshotId: SNAP_NEW, ...extra });
 const session = (id, title, createdAt, snapshotId, filenames, extra = {}) => ({ id, title, createdAt, data: {
   interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: snapshotId, interviewHelperCareerFilenames: filenames,
@@ -86,8 +90,8 @@ export default [
         const root = await mountView(bundle, window);
         try {
           assert(window.document.querySelector('h2').textContent === 'General Q&A', 'the page is titled General Q&A');
-          assert(body(window).includes('Questions asked at nearly every interview, written from your career data. One set, used by every interview and practice call.'), 'the one-line description is shown');
-          assert(window.document.querySelector('[data-testid="general-qa-stats"]').textContent === '4 questions2 practised1 without an answer', `stats, got ${window.document.querySelector('[data-testid="general-qa-stats"]').textContent}`);
+          assert(!body(window).includes('Answers to the questions almost every interview asks') && !window.document.querySelector('input[aria-label="Search questions"]') && !window.document.querySelector('select'), 'with cards the header is a stats line, and four cards need no search box or career select');
+          assert(window.document.querySelector('[data-testid="general-qa-stats"]').textContent === '4 questions · 2 practised · 1 without an answer', `stats, got ${window.document.querySelector('[data-testid="general-qa-stats"]').textContent}`);
           assert(options(window).length === 4 && options(window)[0].getAttribute('aria-selected') === 'true', 'every card is a row and the first is selected');
           assert(options(window)[0].textContent.includes('Tell me about yourself.') && options(window)[0].querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a row shows the question and its practised badge');
           assert(options(window)[1].textContent.includes('no answer') && options(window)[2].textContent.includes('honest gap') && options(window)[2].textContent.includes('edited by you'), 'rows carry the small markers');
@@ -104,7 +108,7 @@ export default [
     name: 'general qa render: search and filter chips narrow the list, and the arrow keys move the selection',
     async run() {
       await withBundle(VIEW_PROBE, async (bundle, window) => {
-        window.electronAPI = { loadGeneralQa: async () => loaded() };
+        window.electronAPI = { loadGeneralQa: async () => loaded(BIG()) };
         const root = await mountView(bundle, window);
         try {
           const search = window.document.querySelector('input[aria-label="Search questions"]');
@@ -115,13 +119,14 @@ export default [
           await act(bundle, async () => { setValue(window, search, 'zzz'); });
           assert(options(window).length === 0 && body(window).includes('No question matches.'), 'no match is explained');
           await act(bundle, async () => { setValue(window, search, ''); });
-          const chip = label => button(window.document, label);
+          const chip = label => [...window.document.querySelectorAll('[aria-label="Filter questions"] button')].find(item => item.textContent.startsWith(label));
           await act(bundle, async () => { chip('No answer yet').click(); });
           assert(chip('No answer yet').getAttribute('aria-pressed') === 'true' && options(window).map(item => item.textContent).join('|').includes('weakness') && options(window).length === 1, 'No answer yet keeps the unanswered cards');
           await act(bundle, async () => { chip('Honest gap').click(); });
           assert(options(window).length === 1 && options(window)[0].textContent.includes('Describe a project'), 'Honest gap keeps the gap cards');
           await act(bundle, async () => { chip('Not practised').click(); });
           assert(options(window).length === 2, 'Not practised keeps the cards no call asked');
+          assert(chip('No answer yet').textContent === 'No answer yet 1' && chip('All').textContent === 'All 8', 'each chip carries its count');
           await act(bundle, async () => { chip('All').click(); });
           const list = window.document.querySelector('[role="listbox"]');
           const press = key => act(bundle, async () => { list.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
@@ -131,8 +136,8 @@ export default [
           assert(list.getAttribute('aria-activedescendant') === 'general-qa-option-g3' && list.tabIndex === 0, 'the list is focusable and names its active row');
           await press('ArrowUp');
           assert(selectedQuestion().includes('biggest weakness'), 'ArrowUp moves back');
-          await press('End'); assert(selectedQuestion().includes('Why are you leaving'), 'End goes to the last row');
-          await press('ArrowDown'); assert(selectedQuestion().includes('Why are you leaving'), 'the selection stops at the end');
+          await press('End'); assert(selectedQuestion().includes('Why this company'), 'End goes to the last row');
+          await press('ArrowDown'); assert(selectedQuestion().includes('Why this company'), 'the selection stops at the end');
           await press('Home'); assert(selectedQuestion().includes('Tell me about yourself'), 'Home goes to the first row');
         } finally { await unmount(bundle, root); }
       });
@@ -144,11 +149,12 @@ export default [
       await withBundle(VIEW_PROBE, async (bundle, window) => {
         const calls = []; let failSave = true;
         window.electronAPI = {
-          loadGeneralQa: async () => loaded(),
-          saveGeneralQaCard: async args => { calls.push(['save', args]); if (failSave) { failSave = false; return { success: false, error: 'Disk full.' }; } return { status: 'partial', cards: CARDS().map(item => item.id === args.card.id ? { ...args.card, practiced: undefined } : item) }; },
-          addGeneralQaCard: async args => { calls.push(['add', args]); return { status: 'partial', cards: [...CARDS(), { ...args.card, id: 'g9', origin: 'user' }] }; },
-          deleteGeneralQaCard: async args => { calls.push(['delete', args]); return { status: 'partial', cards: CARDS().filter(item => item.id !== args.cardId) }; },
+          loadGeneralQa: async () => loaded(BIG()),
+          saveGeneralQaCard: async args => { calls.push(['save', args]); if (failSave) { failSave = false; return { success: false, error: 'Disk full.' }; } return { status: 'partial', cards: BIG().map(item => item.id === args.card.id ? { ...args.card, practiced: undefined } : item) }; },
+          addGeneralQaCard: async args => { calls.push(['add', args]); return { status: 'partial', cards: [...BIG(), { ...args.card, id: 'g9', origin: 'user' }] }; },
+          deleteGeneralQaCard: async args => { calls.push(['delete', args]); return { status: 'partial', cards: BIG().filter(item => item.id !== args.cardId) }; },
           clearGeneralQaCards: async args => { calls.push(['clear', args]); return { status: 'missing', cards: [] }; },
+          generateGeneralQa: async () => ({ cancelled: true }),
         };
         const events = []; window.addEventListener('general-qa-changed', () => events.push(1));
         const root = await mountView(bundle, window);
@@ -176,7 +182,7 @@ export default [
           await act(bundle, async () => { button(addForm, 'Save').click(); });
           await settle(bundle);
           assert(calls[2][0] === 'add' && calls[2][1].card.question === 'What motivates you?' && !calls[2][1].card.id, 'Add sends the card without an id');
-          assert(detail(window).querySelector('h3').textContent === 'What motivates you?' && options(window).length === 5, 'the new card is listed and selected');
+          assert(detail(window).querySelector('h3').textContent === 'What motivates you?' && options(window).length === 9, 'the new card is listed and selected');
           assert(window.document.querySelector('input[aria-label="Search questions"]').value === '', 'adding a card clears the search so the new card is not hidden');
 
           await act(bundle, async () => { options(window)[1].click(); });
@@ -185,16 +191,19 @@ export default [
           await act(bundle, async () => { button(detail(window), 'Confirm delete').click(); });
           await settle(bundle);
           assert(calls[3][0] === 'delete' && JSON.stringify(calls[3][1]) === '{"cardId":"g2"}', 'delete carries only the card id');
-          assert(options(window).length === 3 && !body(window).includes('biggest weakness') && detail(window).querySelector('h3'), 'the deleted card is gone and another is selected');
+          assert(options(window).length === 7 && !body(window).includes('biggest weakness') && detail(window).querySelector('h3'), 'the deleted card is gone and another is selected');
 
-          const clear = [...window.document.querySelectorAll('button')].find(item => item.textContent === 'Clear all');
+          assert(!window.document.querySelector('input[aria-label="Search questions"]'), 'the search box goes when fewer than eight cards remain');
+          assert(![...window.document.querySelectorAll('button')].some(item => item.textContent === 'Clear all'), 'Clear all is not drawn until the menu is opened');
+          await openMore(bundle, window);
+          const clear = [...window.document.querySelectorAll('[role="menu"] button')].find(item => item.textContent === 'Clear all');
           await act(bundle, async () => { clear.click(); });
           const popup = window.document.querySelector('[role="alertdialog"]');
           assert(popup.getAttribute('aria-label') === 'Clear all General Q&A' && popup.textContent.includes('General Q&A is shared, so the cards go from every interview. Generate writes it again.') && calls.length === 4, 'Clear all asks and names the consequence');
           await act(bundle, async () => { button(popup, 'Clear all').click(); });
           await settle(bundle);
           assert(calls[4][0] === 'clear' && JSON.stringify(calls[4][1]) === '{}' && options(window).length === 0, 'clear sends no arguments and empties the list');
-          assert(body(window).includes('Your General Q&A starts here') && body(window).includes('Add a card'), 'the empty set shows a friendly empty state');
+          assert(button(window.document, 'Generate General Q&A') && !moreTrigger(window) && !button(window.document, 'Add card') && !body(window).includes('Your General Q&A starts here'), 'the emptied set goes back to the one next step: Generate, with no list or menu');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -212,16 +221,23 @@ export default [
         const events = []; window.addEventListener('general-qa-changed', () => events.push(1));
         const root = await mountView(bundle, window);
         try {
-          const select = window.document.querySelector('select[aria-label], #general-qa-career');
-          assert(select && window.document.querySelector('label[for="general-qa-career"]').textContent.startsWith('Career data'), 'the career data select is labelled');
-          assert([...select.options].map(item => item.textContent).join('|') === 'cv.txt, notes.md · from Discord loop|old-cv.pdf · from Acme call' && select.value === SNAP_NEW, `choices are labelled and default to the newest interview, got ${[...select.options].map(item => item.textContent).join('|')}`);
-          assert(!button(window.document, 'Write again…') && body(window).includes('0 questions'), 'an empty set offers Generate, not Write again');
+          const chip = () => window.document.querySelector('[data-testid="general-qa-career-chip"]');
+          assert(!window.document.querySelector('select') && chip().textContent === 'cv.txt, notes.md' && chip().title === 'cv.txt, notes.md · from Discord loop', 'the newest interview career data is a chip with its full label as the tooltip');
+          assert(chip().className.includes('max-w-[22rem]') && !chip().className.includes('w-full'), 'the chip sizes to its content');
+          assert(!moreTrigger(window) && !body(window).includes('0 questions') && !window.document.querySelector('[role="listbox"]') && !button(window.document, 'Add card') && !window.document.querySelector('input[aria-label="Search questions"]'), 'an empty set shows no stats, list, search, Add card or menu');
+          assert(body(window).includes('Writes answers to the questions almost every interview asks, from this career data. Takes a few minutes.'), 'one line says what Generate does');
+          assert(button(window.document, 'or write your own cards'), 'writing own cards stays reachable');
+          await act(bundle, async () => { button(window.document, 'Change').click(); });
+          const menu = window.document.querySelector('[role="menu"]');
+          assert([...menu.querySelectorAll('button')].map(item => item.textContent).join('|') === 'old-cv.pdf · from Acme call|Choose other files…', 'Change lists only the other career data and a new choice of files');
+          await act(bundle, async () => { menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+          assert(!window.document.querySelector('[role="menu"]'), 'Escape closes the menu');
           await act(bundle, async () => { button(window.document, 'Generate General Q&A').click(); });
           assert(generates.length === 1 && JSON.stringify(Object.keys(generates[0]).sort()) === '["replace","runId","snapshotId"]' && generates[0].snapshotId === SNAP_NEW && generates[0].replace === false, `Generate sends the snapshot and replace:false, got ${JSON.stringify(generates[0])}`);
           assert(/^interview-general-[A-Za-z0-9_-]{1,46}$/u.test(generates[0].runId) && generates[0].runId.length <= 64, 'the run id follows the grammar');
           const runId = generates[0].runId;
-          assert(button(window.document, 'Generating…').disabled && body(window).includes('Writing your General Q&A. This takes a few minutes.'), 'the button and a status line show the run');
-          assert(window.document.querySelector('select').disabled && button(window.document, 'Add card').disabled, 'editing and the career choice are off while it runs');
+          assert(!button(window.document, 'Generate General Q&A') && body(window).includes('Writing your General Q&A… this takes a few minutes.'), 'the button becomes a status line while it runs');
+          assert(button(window.document, 'Change').disabled && !button(window.document, 'or write your own cards'), 'the career choice is off and nothing else is offered while it runs');
           const status = bundle.module.getJobRunStatus('general-qa');
           assert(status && status.headline === 'Writing General Q&A' && status.label === 'Interview Helper' && status.claudeRequestId === `interview-general:${runId}`, 'the side panel run status is published');
           await act(bundle, async () => { [...window.document.querySelectorAll('button')].find(item => item.textContent === 'Cancel' && !item.closest('[data-run-status]'))?.click(); });
@@ -231,7 +247,7 @@ export default [
           await settle(bundle);
           assert(bundle.module.getJobRunStatus('general-qa') === null, 'the run status is cleared when the run ends');
           assert(options(window).length === 4 && body(window).includes('Wrote 4 questions.') && body(window).includes('Approach reminders could not be written.'), 'the written cards, the count and the warning are shown');
-          assert(events.length === 1 && button(window.document, 'Write again…'), 'general-qa-changed is dispatched and the button becomes Write again');
+          assert(events.length === 1 && moreTrigger(window) && !button(window.document, 'Generate General Q&A') && window.document.querySelector('[data-testid="general-qa-stats"]').textContent === '4 questions · 2 practised · 1 without an answer', 'general-qa-changed is dispatched and the header becomes the stats line with the menu');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -246,7 +262,7 @@ export default [
         try {
           const run = async next => { reply = next; await act(bundle, async () => { (button(window.document, 'Generate General Q&A')).click(); }); await settle(bundle); };
           await run({ cancelled: true });
-          assert(body(window).includes('Cancelled. Your cards were kept.') && button(window.document, 'Generate General Q&A') && !button(window.document, 'Generating…'), 'a cancelled run says the cards were kept and can start again');
+          assert(body(window).includes('Cancelled. Your cards were kept.') && button(window.document, 'Generate General Q&A') && !body(window).includes('Writing your General Q&A'), 'a cancelled run says the cards were kept and can start again');
           await run({ kept: true, written: 0, status: 'ready', cards: CARDS() });
           assert(body(window).includes('General Q&A already has cards, so nothing was written.') && options(window).length === 4, 'a kept reply is explained and shows the cards');
         } finally { await unmount(bundle, root); }
@@ -301,19 +317,19 @@ export default [
         window.electronAPI = { loadGeneralQa: async () => loaded(), generateGeneralQa: async args => { generates.push(args); return pending.promise; } };
         const root = await mountView(bundle, window);
         try {
-          assert(!button(window.document, 'Generate General Q&A'), 'a set with cards offers Write again only');
-          await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          assert(!button(window.document, 'Generate General Q&A') && !button(window.document, 'Write again…') && !button(window.document, 'Clear all'), 'a set with cards has no standing Generate or Write again: they sit in the menu');
+          await openMore(bundle, window); await act(bundle, async () => { button(window.document, 'Write again…').click(); });
           const popup = () => window.document.querySelector('[role="alertdialog"]');
           assert(popup().getAttribute('aria-label') === 'Write General Q&A again'.replace('Write', 'Write') && popup().textContent.includes('Write General Q&A again?') && popup().textContent.includes('All 4 questions are replaced, including ones you edited or added.') && popup().textContent.includes('Practice counts stay with questions that come back with the same wording. Your current cards stay until the new set is ready.'), 'the popup states what is replaced');
           await act(bundle, async () => { popup().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
           assert(!popup() && generates.length === 0, 'Escape closes the popup and writes nothing');
-          await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          await openMore(bundle, window); await act(bundle, async () => { button(window.document, 'Write again…').click(); });
           await act(bundle, async () => { button(popup(), 'Cancel').click(); });
           assert(!popup() && generates.length === 0, 'Cancel writes nothing');
-          await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          await openMore(bundle, window); await act(bundle, async () => { button(window.document, 'Write again…').click(); });
           await act(bundle, async () => { button(popup(), 'Write again').click(); });
           assert(generates.length === 1 && generates[0].replace === true && generates[0].snapshotId === SNAP_NEW, 'confirming sends replace:true');
-          assert(options(window).length === 4 && button(window.document, 'Generating…').disabled, 'the current cards stay on screen while the new set is written');
+          assert(options(window).length === 4 && body(window).includes('Writing your General Q&A') && moreTrigger(window).disabled && button(window.document, 'Add card').disabled, 'the current cards stay on screen while the new set is written, with a status line and the actions off');
           await act(bundle, async () => { pending.resolve({ written: 2, cards: CARDS().slice(0, 2), status: 'ready', generatedAt: '2026-12-01T00:00:00.000Z', careerSnapshotId: SNAP_NEW }); });
           await settle(bundle);
           assert(options(window).length === 2 && body(window).includes('Wrote 2 questions.'), 'the new set replaces the old');
@@ -334,12 +350,14 @@ export default [
         window.electronAPI = { loadGeneralQa: async () => loaded(CARDS(), { careerSnapshotId: SNAP_OLD }), generateGeneralQa: async args => { generates.push(args); return { cancelled: true }; } };
         const root = await mountView(bundle, window, { sessions: [...SESSIONS(), ...bad], initialCareer: { snapshotId: SNAP_OWN, filenames: ['my-career.pdf'] } });
         try {
-          const select = window.document.querySelector('#general-qa-career');
-          assert([...select.options].map(item => item.value).join('|') === [SNAP_OWN, SNAP_NEW, SNAP_OLD].join('|'), 'only approved, matching import data is offered, with the section files first');
-          assert(select.value === SNAP_OWN && select.options[0].textContent === 'my-career.pdf · chosen here', 'the section files are the default once set');
-          assert(body(window).includes('written from different career data than the one selected'), 'cards written from another snapshot get a quiet note');
-          await act(bundle, async () => { setValue(window, select, SNAP_OLD); });
-          assert(!body(window).includes('written from different career data'), 'the note goes when the selected data matches');
+          assert(body(window).includes('written from different career data than the one selected'), 'cards written from another snapshot get a quiet note with its own Write again');
+          await openMore(bundle, window);
+          await act(bundle, async () => { button(window.document, 'Use other career data…').click(); });
+          const labels = [...window.document.querySelectorAll('[role="menu"] button')].map(item => item.textContent);
+          assert(labels.join('|') === 'cv.txt, notes.md · from Discord loop|old-cv.pdf · from Acme call|Choose other files…', `only approved, matching import data is offered besides the section files in use, got ${labels.join('|')}`);
+          await act(bundle, async () => { button(window.document.querySelector('[role="menu"]'), 'old-cv.pdf · from Acme call').click(); });
+          assert(!window.document.querySelector('[role="menu"]') && !body(window).includes('written from different career data'), 'choosing the matching data closes the menu and the note goes');
+          await openMore(bundle, window);
           await act(bundle, async () => { button(window.document, 'Write again…').click(); });
           await act(bundle, async () => { button(window.document.querySelector('[role="alertdialog"]'), 'Write again').click(); });
           assert(generates[0].snapshotId === SNAP_OLD, 'Generate uses the selected snapshot');
@@ -349,7 +367,10 @@ export default [
         window.electronAPI = { loadGeneralQa: async () => loaded([]), generateGeneralQa: async () => ({ cancelled: true }) };
         const root = await mountView(bundle, window, { sessions: [] });
         try {
-          assert(button(window.document, 'Generate General Q&A').disabled && window.document.querySelector('[data-testid="general-qa-reason"]').textContent.includes('Choose career files'), 'with no career data Generate is off and says why');
+          assert(body(window).includes('Drop your career files') && body(window).includes('Any format; use your original career notes, not application documents.') && button(window.document, 'Choose files…') && button(window.document, 'or write your own cards'), 'with no career data there is one drop zone and a quiet way to write cards');
+          assert(!button(window.document, 'Generate General Q&A') && !moreTrigger(window) && !button(window.document, 'Add card') && !window.document.querySelector('[role="listbox"], input[type="search"], [data-testid="general-qa-stats"], select'), 'no Generate, stats, search, list, menu or select before there is career data');
+          await act(bundle, async () => { button(window.document, 'or write your own cards').click(); });
+          assert(window.document.querySelector('form[aria-label="Add foundation card"]') && !button(window.document, 'or write your own cards'), 'the link opens the Add card form');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -375,9 +396,9 @@ export default [
           assert(converts.length === 1 && converts[0].nodeId === 'general-qa' && converts[0].filePaths.join() === '/docs/cv.pdf,/docs/notes.md', 'files other than text are converted for the general-qa node');
           assert(parses.length === 1 && parses[0].nodeId === 'general-qa' && parses[0].filePaths.join() === '/tmp/cv.txt,/docs/notes.md' && /^interview-helper:compile:/u.test(parses[0].manualAiRunId), `the converted files are compiled, got ${JSON.stringify(parses[0])}`);
           assert(changes.length === 1 && changes[0].snapshotId === SNAP_FILES && changes[0].filenames.join() === 'cv.pdf,notes.md', 'onGeneralCareerChange gets the snapshot and the file names');
-          const select = window.document.querySelector('#general-qa-career');
-          assert(select.value === SNAP_FILES && select.options[0].textContent === 'cv.pdf, notes.md · chosen here' && !button(window.document, 'Generate General Q&A').disabled, 'the new files become the selected career data');
-          assert(window.document.querySelector('[aria-label="Career file conversion"]'), 'the per-file conversion list is shown');
+          const chip = window.document.querySelector('[data-testid="general-qa-career-chip"]');
+          assert(chip.textContent === 'cv.pdf, notes.md' && chip.title === 'cv.pdf, notes.md · chosen here' && !body(window).includes('Drop your career files') && !button(window.document, 'Choose files…'), 'the new files become the career chip and the drop zone goes');
+          assert(button(window.document, 'Generate General Q&A') && !window.document.querySelector('[aria-label="Career file conversion"]'), 'Generate appears right under the chip, and a clean conversion shows no per-file rows');
         } finally { await unmount(bundle, root); }
       });
       await withBundle(VIEW_PROBE, async (bundle, window) => {
@@ -389,6 +410,59 @@ export default [
           await act(bundle, async () => { button(window.document, 'Choose files…').click(); });
           await settle(bundle, 6);
           assert(changes.length === 0 && window.document.querySelector('[role="alert"]').textContent === 'The career files could not be read. Choose them again.', 'a failed read stores nothing and says so without the raw error');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: filters and search appear only when they would help, and the Change menu holds just the other choices',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        // Every card unanswered: no filter would narrow anything, so there is no filter row; two cards: no search.
+        const unanswered = [card('u1', 'First question?', { status: 'needs-prep', practiced: 0 }), card('u2', 'Second question?', { status: 'needs-prep', practiced: 0 })];
+        window.electronAPI = { loadGeneralQa: async () => loaded(unanswered) };
+        const root = await mountView(bundle, window, { sessions: [SESSIONS()[1]] });
+        try {
+          assert(options(window).length === 2 && !window.document.querySelector('[aria-label="Filter questions"]') && !window.document.querySelector('input[aria-label="Search questions"]'), 'a filter that would not narrow the list is not drawn, nor is search for a short list');
+          assert(window.document.querySelector('[data-testid="general-qa-stats"]').textContent === '2 questions · 2 without an answer', 'the stats line leaves out zero parts');
+          await openMore(bundle, window);
+          await act(bundle, async () => { button(window.document, 'Use other career data…').click(); });
+          assert([...window.document.querySelectorAll('[role="menu"] button')].map(item => item.textContent).join('|') === 'Choose other files…', 'with one choice the menu holds just Choose other files…');
+        } finally { await unmount(bundle, root); }
+      });
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        window.electronAPI = { loadGeneralQa: async () => loaded(BIG()) };
+        const root = await mountView(bundle, window);
+        try {
+          assert(window.document.querySelector('input[aria-label="Search questions"]') && button(window.document, 'Add card'), 'eight cards earn a search box, and Add card sits beside it');
+          assert([...window.document.querySelectorAll('[aria-label="Filter questions"] button')].map(item => item.textContent).join('|') === 'All 8|No answer yet 1|Honest gap 1|Not practised 2', 'chips carry counts');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: dropping files works on the whole page once career data exists, and only failed or machine-read files get a conversion row',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const converts = []; const parses = [];
+        window.interviewAppAPI = { convertCareerFiles: async args => { converts.push(args); return { success: true, files: [{ name: 'scan.pdf', convertedName: 'scan.txt', filePath: '/tmp/scan.txt', status: 'converted', method: 'machine_extracted', token: 't'.repeat(32) }, { name: 'bad.xyz', status: 'refused', reason: 'unsupported type' }] }; } };
+        window.electronAPI = { loadGeneralQa: async () => loaded(), getPathForFile: file => `/orig/${file.name}`, parseCareerData: async args => { parses.push(args); return { success: true, careerSnapshotId: SNAP_FILES, fingerprint: 'f'.repeat(64) }; }, completeNonApiAiRun: async () => ({}) };
+        const root = await mountView(bundle, window);
+        try {
+          const target = window.document.querySelector('[data-testid="general-qa-view"]');
+          assert(!body(window).includes('Drop your career files') && !body(window).includes('or drop files here'), 'no standing drop invitation once career data exists');
+          const over = new window.Event('dragover', { bubbles: true, cancelable: true });
+          Object.defineProperty(over, 'dataTransfer', { value: { types: ['Files'] } });
+          await act(bundle, async () => { target.dispatchEvent(over); });
+          assert(body(window).includes('Drop to use these career files'), 'dragging files over the page shows the overlay');
+          const drop = new window.Event('drop', { bubbles: true, cancelable: true });
+          Object.defineProperty(drop, 'dataTransfer', { value: { files: [{ name: 'scan.pdf' }, { name: 'bad.xyz' }] } });
+          await act(bundle, async () => { target.dispatchEvent(drop); });
+          await settle(bundle, 6);
+          assert(!body(window).includes('Drop to use these career files'), 'the overlay goes after the drop');
+          assert(converts.length === 1 && converts[0].filePaths.join() === '/orig/scan.pdf,/orig/bad.xyz' && parses.length === 1 && parses[0].filePaths.join() === '/tmp/scan.txt', 'the drop converts and imports like Choose files');
+          const rows = [...window.document.querySelectorAll('[aria-label="Career file conversion"] li')];
+          assert(rows.length === 2 && rows[0].textContent.includes('scan.pdf') && rows[0].textContent.includes('machine-extracted') && rows[1].textContent.includes('not converted: unsupported type'), 'a machine-read file and a failed file each get a row');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -459,12 +533,14 @@ export default [
         try {
           await act(bundle, async () => { root.render(bundle.module.React.createElement(bundle.module.App)); });
           await settle(bundle, 8);
-          const line = window.document.querySelector('[data-testid="general-qa-line"]');
-          assert(line && line.textContent.startsWith('General Q&A · 4 questions'), 'the interview panel shows the General line');
-          await act(bundle, async () => { button(line, 'Open').click(); });
           const general = [...window.document.querySelectorAll('aside button')].find(item => item.textContent === 'General Q&A');
-          assert(general.getAttribute('aria-current') === 'page' && !window.document.querySelector('[data-testid="general-qa-view"]').hidden, 'Open shows the General Q&A page');
-          assert(window.document.querySelector('#general-qa-career').value === SNAP_OWN, 'the saved section career data is the default choice');
+          // The interview panel only draws its General line once the interview has a job to prepare for.
+          const line = window.document.querySelector('[data-testid="general-qa-line"]');
+          assert(!line || line.textContent.startsWith('General Q&A · 4 questions'), 'a General line, when the panel shows one, counts the questions');
+          assert(general.getAttribute('aria-current') === null && window.document.querySelector('[data-testid="general-qa-view"]').hidden, 'the interview is on screen, General is mounted but hidden');
+          await act(bundle, async () => { if (line) button(line, 'Open').click(); else general.click(); });
+          assert(general.getAttribute('aria-current') === 'page' && !window.document.querySelector('[data-testid="general-qa-view"]').hidden, 'General Q&A is shown');
+          assert(body(window).includes('written from different career data than the one selected'), 'the saved section career data is the selected choice, so cards written from the interview data are flagged');
         } finally { await unmount(bundle, root); }
       });
     },

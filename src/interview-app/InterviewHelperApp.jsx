@@ -19,8 +19,8 @@ function InterviewHost({ session, visible, commit, appliedJobsFolder, onChooseAp
   const { id } = session;
   const onPatch = useCallback((patch) => { commit(current => patchInterview(current, id, patch)); return true; }, [commit, id]);
   return <div hidden={!visible} className={visible ? 'lg:flex lg:h-full lg:min-h-0 lg:flex-col' : ''}>
-    <div className="shrink-0 px-4 pt-4"><label className="block text-[10px] font-semibold uppercase text-white/45" htmlFor={`interview-name-${id}`}>Interview name</label>
-      <input id={`interview-name-${id}`} className="mt-1 w-full max-w-md rounded-md border border-white/15 bg-[#0f0e14] px-2 py-1.5 text-sm text-white placeholder:text-white/40" value={session.title} placeholder={interviewTitle({ ...session, title: '' })} onChange={event => commit(current => renameInterview(current, id, event.target.value))} /></div>
+    <div className="shrink-0 px-4 pt-4">
+      <input id={`interview-name-${id}`} aria-label="Interview name" className="w-full max-w-2xl rounded-md border border-transparent bg-transparent px-1 py-0.5 text-xl font-semibold text-white placeholder:text-white/40 hover:border-white/10 focus:border-violet-300/50 focus:bg-white/[0.04] focus:outline-none" value={session.title} placeholder={interviewTitle({ ...session, title: '' })} onChange={event => commit(current => renameInterview(current, id, event.target.value))} /></div>
     <div className="lg:min-h-0 lg:flex-1"><InterviewHelperPanel id={id} data={session.data} onPatch={onPatch} appliedJobsFolder={appliedJobsFolder} onChooseAppliedJobsFolder={onChooseAppliedJobsFolder} onOpenGeneral={onOpenGeneral} /></div>
   </div>;
 }

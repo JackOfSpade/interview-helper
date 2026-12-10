@@ -59,6 +59,9 @@ function setInput(window, input, value) {
   input.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }));
 }
 
+// Career files already imported: the step after it (the job) only appears once this is done.
+const CAREER_READY = { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A } };
+
 const BUNDLE_ID = 'b'.repeat(64);
 const BUNDLE_DIGEST = 'c'.repeat(64);
 const BRIEF_RECORD_ID = 'f'.repeat(64);
@@ -153,7 +156,14 @@ const SWITCH_APPLICATION_API = {
   listInterviewApplicationFolders: async () => ({ root: '/Applied Jobs', folders: FOLDERS }),
   selectInterviewApplicationFolder: async () => publicBundle(OTHER_BUNDLE_ID, '8'.repeat(64)),
 };
+// A chosen job is one summary line; Change opens the chooser again.
+async function openChooser(bundle, window) {
+  if (window.document.querySelector('[role="combobox"]')) return;
+  const change = button(window, 'Change');
+  if (change) await bundle.module.act(async () => { change.click(); await flush(); });
+}
 async function switchApplication(bundle, window) {
+  await openChooser(bundle, window);
   await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
   await settle(bundle);
   await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
@@ -199,7 +209,7 @@ async function mountTyped(bundle, window, resolve, { initialData = {}, updates =
     selectInterviewApplicationFolder: async () => ({ ...publicBundle(OTHER_BUNDLE_ID), jobUrl: JOB_URL }),
     ...extra,
   };
-  return mount(bundle, window, { nodes: sourceNodes(), initialData, onPersist: patch => updates.push(patch) });
+  return mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY, ...initialData }, onPersist: patch => updates.push(patch) });
 }
 const typedBox = window => window.document.querySelector('textarea[aria-label="Job link, or company and role"]');
 async function submitTyped(bundle, window, value) {
@@ -218,10 +228,12 @@ const TYPED_JOB_TESTS = [
           const root = await mountTyped(bundle, window, async args => { calls.push(args); return typedReply(kind); }, { updates, extra: { loadInterviewApplicationBundle: async () => ({ bundle: typedReply(kind).bundle }) } });
           try {
             await settle(bundle);
-            assert(text(window).includes('Or type a job link, or a company and role'), 'the typed job box must be labelled');
+            assert(typedBox(window).placeholder === 'Paste a job link, or type company and role', 'the typed job box says what to paste or type');
             assert(typedBox(window).maxLength === 2000, 'the box must cap the text at 2000 characters');
-            assert(button(window, 'Use this job').disabled, 'the button must wait for text');
-            assert(window.document.querySelector('[aria-label="Job listing source"]')?.dataset.listingSource === 'none', 'with nothing chosen the indicator says there is no listing yet');
+            assert(!button(window, 'Use this job'), 'the button is not drawn until there is text');
+            assert(!window.document.querySelector('input[aria-label="Make up a listing instead of using a real posting"]'), 'the make-up option waits for text');
+            assert(!window.document.querySelector('[aria-label="Job listing source"]'), 'with nothing chosen there is no listing tag');
+            assert(!window.document.querySelector('[aria-label="Prepare"]') && !button(window, 'Prepare interview'), 'the prepare step is not drawn before a job is chosen');
             await submitTyped(bundle, window, 'Engineer at Acme');
             assert(calls.length === 1 && calls[0].nodeId === 'interview-helper' && calls[0].text === 'Engineer at Acme', 'the typed text must be sent with the node id');
             const patch = updates.find(item => item.interviewHelperApplicationBundle);
@@ -230,12 +242,14 @@ const TYPED_JOB_TESTS = [
             assert(patch.interviewHelperTypedJob === 'Engineer at Acme' && patch.interviewHelperTypedJobKind === kind, 'the typed text and kind must be kept on the session');
             const generated = window.document.querySelector('[data-testid="typed-job-generated"]');
             if (kind === 'generated') {
-              assert(generated && /AI as a realistic stand-in/u.test(generated.textContent), 'a generated listing must be unmistakable');
+              assert(generated && /AI-written listing/u.test(generated.textContent) && /written by AI as a stand-in/u.test(generated.title), 'a generated listing must be unmistakable, with its full explanation in the tooltip');
               assert(text(window).includes('Acme · Engineer (generated listing)') && text(window).includes('No open posting for this role was found, so this listing is generated.'), 'the label and note must show');
             } else assert(!generated, 'only a generated listing carries the generated warning');
-            const source = window.document.querySelector('[aria-label="2. Application"] [aria-label="Job listing source"]');
-            const expected = { link: 'Job listing: given', found: 'Job listing: found', generated: 'Job listing: generated' }[kind];
-            assert(source?.textContent.startsWith(expected), `the Application section must say the listing is ${expected.slice(13)}`);
+            const source = window.document.querySelector('[aria-label="The job"] [aria-label="Job listing source"]');
+            const expected = { link: 'given', found: 'found online', generated: 'AI-written listing' }[kind];
+            assert(source?.textContent === expected && source.title.startsWith('Job listing:'), `the job step must tag the listing as ${expected}`);
+            assert(!window.document.querySelector('[role="combobox"]') && !typedBox(window), 'a chosen job collapses to one summary line: no chooser, no typed box');
+            assert(button(window, 'Prepare interview'), 'with the job chosen, Prepare appears right below it');
           } finally { await bundle.module.act(async () => root.unmount()); }
         });
       }
@@ -280,15 +294,14 @@ const TYPED_JOB_TESTS = [
           await settle(bundle);
           await bundle.module.act(async () => { setTextarea(window, typedBox(window), 'Engineer at Acme'); await flush(); });
           await bundle.module.act(async () => { button(window, 'Use this job').click(); await flush(); });
-          assert(button(window, 'Finding the job…')?.disabled && typedBox(window).disabled, 'the button and box must be disabled while running');
-          assert(text(window).includes('Starting… This can take a minute.'), 'a running line must show');
+          assert(!button(window, 'Use this job') && typedBox(window).disabled, 'the submit button is gone and the box is disabled while running');
+          assert(text(window).includes('Starting…'), 'a running line must show');
           assert(button(window, 'Cancel'), 'a running job can be cancelled');
           assert(/^typed-[A-Za-z0-9_-]{1,58}$/u.test(calls[0].runId), 'each run is named so its activity and Cancel are its own');
-          await bundle.module.act(async () => { button(window, 'Finding the job…').click(); await flush(); });
-          assert(calls.length === 1, 'a second click must not start another run');
+          assert(calls.length === 1, 'there is no button left to start another run');
           await bundle.module.act(async () => { gate.resolve(typedReply('link')); await flush(); });
           await settle(bundle, 6);
-          assert(button(window, 'Use this job') && !button(window, 'Use this job').disabled, 'the box must unlock when done');
+          assert(text(window).includes('Job · Acme') && !typedBox(window) && !button(window, 'Cancel'), 'when done the job collapses to its summary line and the running controls go');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -330,6 +343,8 @@ const TYPED_JOB_TESTS = [
           await settle(bundle);
           await submitTyped(bundle, window, 'Engineer at Acme');
           assert(window.document.querySelector('[data-testid="typed-job-generated"]'), 'the generated warning must show first');
+          assert(!window.document.querySelector('[role="combobox"]'), 'the chooser is closed behind the summary line');
+          await openChooser(bundle, window);
           const combobox = window.document.querySelector('[role="combobox"]');
           await bundle.module.act(async () => { combobox.click(); await flush(); });
           await settle(bundle);
@@ -339,7 +354,9 @@ const TYPED_JOB_TESTS = [
           assert(patch.interviewHelperApplicationBundle.artifactId === OTHER_BUNDLE_ID, 'the picked bundle must replace the typed one');
           assert(patch.interviewHelperTypedJobKind === null && patch.interviewHelperTypedJobNotes === null, 'the typed result marks must clear');
           assert(!window.document.querySelector('[data-testid="typed-job-generated"]'), 'the generated warning must go');
-          assert(typedBox(window).value === 'Engineer at Acme', 'the typed text itself stays in the box');
+          assert(!window.document.querySelector('[role="combobox"]'), 'picking a job closes the chooser again');
+          await openChooser(bundle, window);
+          assert(typedBox(window).value === '' && !text(window).includes('Use this job'), 'Change opens an empty box, so Use this job is not offered until something is typed');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -352,12 +369,18 @@ const TYPED_JOB_TESTS = [
         const root = await mountTyped(bundle, window, async args => { seen.push(args); return typedReply('generated'); }, { updates, initialData: { interviewHelperTypedJobGenerate: true } });
         try {
           await settle(bundle);
-          const box = window.document.querySelector('input[aria-label="Make up a listing instead of using a real posting"]');
-          assert(box && box.checked, 'the saved choice is shown');
+          const boxNow = () => window.document.querySelector('input[aria-label="Make up a listing instead of using a real posting"]');
+          assert(!boxNow(), 'the option is not drawn before anything is typed');
+          await bundle.module.act(async () => { setTextarea(window, typedBox(window), 'https://jobs.example.test/role'); await flush(); });
+          assert(!boxNow(), 'the option is not offered for a link, which is always read as given');
+          await bundle.module.act(async () => { setTextarea(window, typedBox(window), 'Python engineer at Acme'); await flush(); });
+          assert(boxNow() && boxNow().checked, 'the saved choice is shown once a company and role is typed');
+          await bundle.module.act(async () => { boxNow().click(); await flush(); });
+          assert(updates.some(patch => patch.interviewHelperTypedJobGenerate === false), 'unticking it is saved');
+          await bundle.module.act(async () => { boxNow().click(); await flush(); });
+          assert(updates.at(-1).interviewHelperTypedJobGenerate === true, 'ticking it again is saved');
           await submitTyped(bundle, window, 'Python engineer at Acme');
           assert(seen.length === 1 && seen[0].generate === true, 'the choice goes with the request');
-          await bundle.module.act(async () => { box.click(); await flush(); });
-          assert(updates.some(patch => patch.interviewHelperTypedJobGenerate === false), 'unticking it is saved');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
       await withDomBundledProbe(async (bundle, window) => {
@@ -398,8 +421,9 @@ const TYPED_JOB_TESTS = [
         const root = await mountTyped(bundle, window, async () => typedReply('link'), { initialData: { interviewHelperTypedJob: 'Engineer at Acme', interviewHelperTypedJobKind: 'generated', interviewHelperTypedJobNotes: ['Generated for Acme.'], interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme · Engineer (generated listing)', digest: BUNDLE_DIGEST } } });
         try {
           await settle(bundle);
-          assert(typedBox(window).value === 'Engineer at Acme', 'the typed text must be restored');
           assert(window.document.querySelector('[data-testid="typed-job-generated"]') && text(window).includes('Generated for Acme.'), 'the generated mark and notes must be restored');
+          await openChooser(bundle, window);
+          assert(typedBox(window).value === '' && !text(window).includes('Use this job'), 'a reopened chooser starts empty and offers no Use this job');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -421,8 +445,9 @@ const QA_SETUP_TESTS = [
         const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A } }, onPersist: patch => updates.push(patch) });
         try {
           await settle(bundle);
-          assert(button(window, 'Prepare interview brief').disabled, 'Prepare must stay disabled until an application is selected');
-          assert(window.document.body.textContent.includes("Writes this job's Q&A only while its tab has no cards. Cards you have are never changed; delete every card in the tab to have it written again."), 'the empty-tab-only note must appear near Prepare');
+          assert(!button(window, 'Prepare interview') && !window.document.querySelector('[aria-label="Prepare"]'), 'Prepare is not drawn until an application is selected');
+          assert(!window.document.querySelector('[data-career-drop]')?.textContent.includes('Drop your career files'), 'with career data in, the drop invitation has collapsed to the summary line');
+          assert(!window.document.body.textContent.includes('Writes this job') && !window.document.body.textContent.includes('Prepare the interview first'), 'no standing hints about later steps');
           assert(!window.document.querySelector('[aria-label="Original job listing URL"]'), 'the editable job URL field must be gone; the bundle URL is the only source');
           const combobox = window.document.querySelector('[role="combobox"]');
           assert(combobox && combobox.getAttribute('aria-expanded') === 'false', 'the application combobox must start collapsed');
@@ -447,8 +472,10 @@ const QA_SETUP_TESTS = [
           assert(bundlePatch?.interviewHelperApplicationBundle.artifactId === BUNDLE_ID && bundlePatch.interviewHelperApplicationBundle.digest === BUNDLE_DIGEST, 'the folder bundle must persist like the picker bundle');
           assert(bundlePatch.interviewHelperJobUrl === JOB_URL, 'the bundle job URL must be persisted');
           assert(!window.document.querySelector('[aria-label="Original job listing URL"]'), 'no editable job URL field may remain');
-          assert(combobox.getAttribute('aria-expanded') === 'false', 'selection must close the listbox');
-          assert(!button(window, 'Prepare interview brief').disabled, 'Prepare must enable once career data and application are ready');
+          assert(!combobox.isConnected, 'selection must close the chooser behind a summary line');
+          assert(text(window).includes('Job · Acme application'), 'the chosen job is one summary line');
+          assert(!button(window, 'Prepare interview').disabled, 'Prepare must appear and be enabled once career data and application are ready');
+          assert(window.document.body.textContent.includes('Researches the job and writes this job\'s Q&A from your career data. Takes a few minutes.'), 'one line says what Prepare does, next to it');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -465,7 +492,7 @@ const QA_SETUP_TESTS = [
           selectInterviewApplicationFolder: async () => ({ ...publicBundle(), jobUrl: 'https://jobs.example.test/other' }),
         };
         const existing = 'https://jobs.example.test/existing';
-        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperJobUrl: existing }, onPersist: patch => updates.push(patch) });
+        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY, interviewHelperJobUrl: existing }, onPersist: patch => updates.push(patch) });
         try {
           await settle(bundle);
           const combobox = window.document.querySelector('[role="combobox"]');
@@ -510,7 +537,7 @@ const QA_SETUP_TESTS = [
           await settle(bundle);
           assert(loads.length >= 1 && loads.every(call => call.nodeId === 'interview-helper'), 'Q&A must load for this node on mount');
           assert(loads.at(-1).snapshotId === SNAPSHOT_A, 'Q&A must load with the active career snapshot');
-          const prepareButton = button(window, 'Prepare interview brief');
+          const prepareButton = button(window, 'Prepare interview');
           assert(prepareButton && !prepareButton.disabled, 'Prepare must be enabled with career data, URL and application ready');
           await bundle.module.act(async () => { prepareButton.click(); await flush(); });
           await settle(bundle);
@@ -727,7 +754,7 @@ const QA_SETUP_TESTS = [
           await bundle.module.act(async () => { within(popup(), 'Clear all').click(); await flush(); });
           await settle(bundle);
           assert(JSON.stringify(clears[2]) === JSON.stringify(['topics', { nodeId: 'interview-helper' }]), 'the topics clear carries only its reviewed fields');
-          assert(!popup() && tabs(window)[1] === 'Technical topics 0', 'the topics are gone');
+          assert(!popup() && !window.document.querySelector('[data-testid="interview-qa-panel"]'), 'with nothing left in either tab, and no preparation, the Q&A panel is not drawn');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -772,7 +799,7 @@ const QA_SETUP_TESTS = [
         const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
         try {
           await settle(bundle);
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           await settle(bundle, 6);
           assert(calls.length === 1 && calls[0].reuseExisting === true, `a first Prepare passes reuseExisting: true, got ${JSON.stringify(calls[0])}`);
           assert(text(window).includes('Used the preparation already saved for this posting.'), 'a reused reply explains itself');
@@ -820,10 +847,11 @@ export default [
           selectInterviewApplicationFolder: async () => { if (selectReply instanceof Error) throw selectReply; return selectReply; },
           loadInterviewApplicationBundle: async () => publicBundle(),
         };
-        const root = await mount(bundle, window, { nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
+        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY }, onPersist: (patch, next) => updates.push({ patch, next }) });
         try {
           await bundle.module.act(async () => { await flush(); });
           const choose = async () => {
+            await openChooser(bundle, window);
             const combobox = window.document.querySelector('[role="combobox"]');
             await bundle.module.act(async () => { combobox.click(); await flush(); });
             await settle(bundle);
@@ -845,11 +873,11 @@ export default [
       });
       await withDomBundledProbe(async (bundle, window) => {
         window.electronAPI = { loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }) };
-        const root = await mount(bundle, window, { initialData: { interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes() });
+        const root = await mount(bundle, window, { initialData: { ...CAREER_READY, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes() });
         try {
           await bundle.module.act(async () => { await flush(); });
           assert(text(window).includes('cannot be checked in this app version'), 'a persisted bundle must fail closed if reload IPC is unavailable');
-          assert(button(window, 'Prepare interview brief').disabled, 'preparation must remain disabled without authoritative bundle reload');
+          assert(!button(window, 'Prepare interview'), 'preparation must not be offered without authoritative bundle reload');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -864,9 +892,11 @@ export default [
           parseCareerData: async args => { parseArgs = args; return pendingParse.promise; },
           listInterviewApplicationFolders: async () => ({ root: '/Applied Jobs', folders: FOLDERS }),
           selectInterviewApplicationFolder: async () => publicBundle(),
+          loadInterviewApplicationBundle: async () => publicBundle(),
           completeNonApiAiRun: async () => ({ cleared: true }),
         };
-        const root = await mount(bundle, window, { onPersist: (patch, next) => updates.push({ patch, next }) });
+        // A saved job keeps the job step on screen while the career files compile.
+        const root = await mount(bundle, window, { initialData: { interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: OTHER_BUNDLE_ID, label: 'Old application', digest: '8'.repeat(64) } }, onPersist: (patch, next) => updates.push({ patch, next }) });
         try {
           const target = window.document.querySelector('[data-career-drop]');
           const event = new window.Event('drop', { bubbles: true });
@@ -880,6 +910,7 @@ export default [
           assert(!bubbledToCanvas, 'career-file drops must not bubble to the canvas document-drop handler');
           // A separate bundle picker must not cancel an in-flight career
           // compilation merely because both actions update setup state.
+          await openChooser(bundle, window);
           await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
           await settle(bundle);
           await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); pendingParse.resolve({ success: true, careerSnapshotId: SNAPSHOT_A, fingerprint: 'fingerprint', profile: { identity: { name: 'Private Candidate' } }, careerData: 'raw private source' }); await flush(); });
@@ -983,8 +1014,11 @@ export default [
               assert(JSON.stringify(parseArgs?.filePaths) === JSON.stringify(scenario.paths), `${scenario.label}: compile must get converted and pass-through paths in dropped order`);
               assert(updates.some(item => JSON.stringify(item.patch.interviewHelperCareerFilenames) === JSON.stringify(scenario.paths.map(path => path.split('/').pop()))), `${scenario.label}: saved filenames must be the converted names`);
               const button = window.document.querySelector('button[aria-label^="Open converted text"]');
-              await bundle.module.act(async () => { button.click(); await flush(); });
-              assert(opened.length === 1 && opened[0].token && Object.keys(opened[0]).length === 1, `${scenario.label}: Open text must pass the token`);
+              if (scenario.label === 'mixed') {
+                await bundle.module.act(async () => { button.click(); await flush(); });
+                assert(opened.length === 1 && opened[0].token && Object.keys(opened[0]).length === 1, `${scenario.label}: Open text must pass the token`);
+              } else if (scenario.label === 'one refusal') assert(button && !button.closest('details'), `${scenario.label}: text copied out by AI is listed for a check, with its Open text`);
+              else assert(!button || (button.closest('details') && !button.closest('details').open), `${scenario.label}: a clean conversion shows no row; its text is opened from a collapsed list`);
             } else {
               assert(parseArgs === null, 'nothing may compile when no file converted');
             }
@@ -1058,7 +1092,7 @@ export default [
         const preparationRoot = await mount(bundle, window, { nodeId, initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST }, interviewHelperJobUrl: JOB_URL }, nodes: sourceNodes() });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           assert(preparationArgs?.nodeId === nodeId && preparationArgs.manualAiRunId.length <= 160, 'preparation must reach IPC with a bounded run id even for a 160-character node id');
         } finally { await bundle.module.act(async () => preparationRoot.unmount()); }
       });
@@ -1081,7 +1115,7 @@ export default [
         try {
           await bundle.module.act(async () => { await flush(); });
           assert(!button(window, 'Cancel'), 'there is nothing to cancel before Prepare starts');
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           assert(!button(window, 'Cancel preparation'), 'the panel has no cancel button of its own');
           const cancel = button(window, 'Cancel'); const pause = button(window, 'Pause & save');
           assert(cancel && pause, 'the status card of a running Prepare offers Pause & save and Cancel');
@@ -1094,7 +1128,7 @@ export default [
           assert(!button(window, 'Cancel') && text(window).includes('Preparation cancelled.'), 'the Cancel button goes and the panel says what happened');
           await bundle.module.act(async () => { pending.resolve({ success: true, cancelled: true }); await flush(); });
           assert(!updates.some(item => item.patch.interviewHelperPreparation?.status === 'failed'), 'a cancelled Prepare is not reported as a failure');
-          const again = button(window, 'Prepare interview brief');
+          const again = button(window, 'Prepare interview');
           assert(again && !again.disabled, 'Prepare can be started again once the cancelled run has ended');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
@@ -1111,10 +1145,10 @@ export default [
           prepareInterviewBrief: async () => pending.promise,
           ...SWITCH_APPLICATION_API,
         };
-        const root = await mount(bundle, window, { initialData: { interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
+        const root = await mount(bundle, window, { initialData: { ...CAREER_READY, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           // Switching to an application without a posting link clears the
           // canonical URL, which must fence the in-flight preparation so its
           // late response cannot land.
@@ -1142,14 +1176,17 @@ export default [
           await bundle.module.act(async () => { await flush(); });
           assert(!button(window, 'Open cue card'), 'the cue card is gone: no launch button is offered');
           const readyPanel = window.document.querySelector('[aria-label="Interview preparation ready"]');
-          assert(readyPanel?.textContent.includes('Research ready · Product Manager at Acme')
-            && readyPanel.textContent.includes('Research is prepared. Your answers are in the This job tab; to have Prepare write it again, delete every card in it first.') && !/cue card/iu.test(readyPanel.textContent), 'ready copy for research alone points to the Q&A tabs');
-          assert(readyPanel.textContent.includes('Confirm this career source matches the application you submitted.')
-            && readyPanel.textContent.includes('This bundle is a captured copy; replace it after editing the documents.'), 'ready copy must explain application alignment and how to refresh frozen document content');
-          assert(!readyPanel.textContent.includes('Job listing:') && window.document.querySelector('[aria-label="2. Application"] [data-listing-source="given"]:last-child')?.textContent.startsWith('Job listing: given'), 'the listing source shows in the Application section, not the preparation card');
-          assert(readyPanel.textContent.includes('Submitted wording — reference, not career evidence'), 'submitted application wording must stay visibly separate from approved career evidence');
-          assert(window.document.querySelector('[aria-label="3. Interview preparation"]')
-            && !text(window).includes('Worker preparation'), 'the setup section must use interview terminology');
+          assert(readyPanel?.textContent.includes('Prepared · Research ready · Product Manager at Acme') && !/cue card/iu.test(readyPanel.textContent), 'a finished preparation is one summary line');
+          assert(!!button(window, 'Prepare again'), 'Prepare again stays as a quiet action on that line');
+          const prepareStep = window.document.querySelector('[aria-label="Prepare"]');
+          const found = prepareStep.querySelector('details');
+          assert(found && !found.open && found.querySelector('summary').textContent === 'What the research found', 'the research sits in a closed details');
+          assert(found.textContent.includes('Confirm this career source matches the application you submitted.')
+            && found.textContent.includes('This bundle is a captured copy; replace it after editing the documents.'), 'the research explains application alignment and how to refresh frozen document content');
+          assert(found.textContent.includes('Submitted wording — reference, not career evidence'), 'submitted application wording must stay visibly separate from approved career evidence');
+          const source = window.document.querySelector('[aria-label="The job"] [data-listing-source="given"]');
+          assert(source?.textContent === 'given' && !readyPanel.textContent.includes('Job listing:'), 'the listing source is a tag on the job line, not in the preparation card');
+          assert(!text(window).includes('Worker preparation') && !text(window).includes('Research is prepared. Your answers are in the This job tab'), 'the setup uses interview terminology and no standing explanations');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
@@ -1165,11 +1202,11 @@ export default [
           try {
             await bundle.module.act(async () => { await flush(); await flush(); });
             const panel = window.document.querySelector('[aria-label="Interview preparation ready"]');
-            assert(text(window).includes("then writes this job's Q&A and technical topics from your career data. General questions live in General Q&A, shared by every interview."), 'preparation must explain the separate answer step before the interview');
+            assert(!text(window).includes('General questions live in General Q&A, shared by every interview.'), 'no standing explanation of the separate answer step');
             if (bankAvailable) {
-              assert(panel?.textContent.includes('16 prepared answers ready') && !/cue card/iu.test(panel.textContent), 'a verified answer bank must announce its real count');
+              assert(panel?.textContent.includes('Prepared · 16 answers') && !/cue card/iu.test(panel.textContent), 'a verified answer bank must announce its real count');
             } else {
-              assert(panel?.textContent.includes('Research ready') && panel.textContent.includes('Your answers are in the This job tab') && !panel.textContent.includes('20 prepared answers'), 'research-only preparation keeps research-only copy and ignores renderer-supplied answer counts');
+              assert(panel?.textContent.includes('Prepared · Research ready') && !panel.textContent.includes('20 answers'), 'research-only preparation keeps research-only copy and ignores renderer-supplied answer counts');
             }
           } finally { await bundle.module.act(async () => root.unmount()); }
         });
@@ -1195,7 +1232,7 @@ export default [
         }, nodes: sourceNodes() });
         try {
           await bundle.module.act(async () => { await flush(); });
-          assert(text(window).includes('Checking saved brief…') && button(window, 'Prepare interview brief')?.disabled && !window.document.querySelector('[aria-label="Interview preparation ready"]'), 'cached brief content must remain hidden and preparation disabled while main verification is pending');
+          assert(text(window).includes('Checking saved brief…') && !button(window, 'Prepare interview') && !button(window, 'Prepare again') && !window.document.querySelector('[aria-label="Interview preparation ready"]'), 'cached brief content must remain hidden and preparation not offered while main verification is pending');
           await bundle.module.act(async () => { pending.resolve({ brief: null }); await flush(); });
           assert(text(window).includes('Saved brief could not be verified; prepare again.') && !text(window).includes('Research ready · Product Manager') && !window.document.querySelector('[aria-label="Interview preparation ready"]'), 'a missing/mismatched main record must not create a renderer preview or launch path');
         } finally { await bundle.module.act(async () => root.unmount()); }
@@ -1278,6 +1315,7 @@ export default [
           'switching the application must retire a settled preparation recovery before replacing its opaque reference and job URL');
         });
         await mountCase('interview-helper:prepare:interview-helper:none-option', async (updates, completions) => {
+          await openChooser(bundle, window);
           await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
           await settle(bundle);
           const options = [...window.document.querySelectorAll('[role="option"]')];
@@ -1287,7 +1325,7 @@ export default [
           assert(completions[0] === 'interview-helper:prepare:interview-helper:none-option'
             && updates.some(item => item.patch.interviewHelperApplicationBundle === null && item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null),
           'choosing None must retire a settled preparation recovery before clearing the application and its job URL');
-          assert(window.document.querySelector('[role="combobox"]').getAttribute('aria-expanded') === 'false', 'choosing None must close the listbox');
+          assert(!window.document.querySelector('[role="listbox"]'), 'choosing None must close the listbox');
         });
         await mountCase('interview-helper:prepare:interview-helper:clear-source', async (updates, completions) => {
           await bundle.module.act(async () => { window.document.querySelector('[aria-label="Clear imported career source"]').click(); await flush(); });
@@ -1316,7 +1354,7 @@ export default [
         });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           const failure = updates.find(item => item.patch.interviewHelperPreparation?.status === 'failed');
           assert(failure?.patch.interviewHelperPreparation?.error === 'Preparation did not complete. Resume or change setup to try again.'
             && !JSON.stringify(failure?.patch).includes(rawError)
@@ -1344,7 +1382,7 @@ export default [
         });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           const failure = updates.find(item => item.patch.interviewHelperPreparation?.status === 'failed');
           assert(failure?.patch.interviewHelperPreparation?.code === 'CLAUDE_SAFEGUARD_BLOCKED'
             && text(window).includes("Claude's safety filter stopped this preparation"),
@@ -1375,7 +1413,7 @@ export default [
         });
         try {
           await bundle.module.act(async () => { await flush(); });
-          assert(text(window).includes('Career data ready · career.md')
+          assert(text(window).includes('Career data · career.md')
             && !text(window).includes(hostileFilename)
             && text(window).includes('Selected application bundle')
             && !text(window).includes(hostileLabel)
@@ -1410,14 +1448,14 @@ export default [
         const root = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           await switchApplication(bundle, window);
           assert(completions.length === 0, 'input invalidation must not retire an in-flight manual worker before its response is terminal');
           await bundle.module.act(async () => { pending.resolve({ brief: publicBrief() }); await flush(); });
           assert(completions.length === 1, 'a terminal stale response must be retired exactly once');
           const failedReceipt = updates.find(item => item.patch.interviewHelperManualAiCleanup?.status === 'failed');
           assert(failedReceipt?.patch.interviewHelperManualAiCleanup?.kind === 'preparation', 'a failed terminal cleanup must persist an exact preparation receipt');
-          assert(button(window, 'Prepare interview brief').disabled, 'a pending cleanup must block a new manual worker operation');
+          assert(!button(window, 'Prepare interview'), 'a pending cleanup must block a new manual worker operation: Prepare is not offered');
           cleanupOutcome = 'invalid';
           await bundle.module.act(async () => { button(window, 'Retry manual-AI cleanup').click(); await flush(); });
           assert(!updates.some(item => item.patch.interviewHelperManualAiCleanup === null), 'an unacknowledged cleanup retry must retain its receipt');
@@ -1518,7 +1556,7 @@ export default [
         try {
           await bundle.module.act(async () => { await flush(); });
           assert(text(window).includes('A restored deletion cleanup is still pending')
-            && button(window, 'Resume preparation').disabled
+            && text(window).includes('once the pending cleanup above is done') && !window.document.querySelector('button[aria-label="Resume preparation"]') && ![...window.document.querySelectorAll('button')].some(item => item.textContent === 'Resume preparation')
             && button(window, 'Choose files…').disabled,
           'only strictly valid restored deletion receipts must block new career and preparation work with an explicit recovery alert');
 
@@ -1624,7 +1662,7 @@ export default [
         const staleRoot = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes() });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           await switchApplication(bundle, window);
           await bundle.module.act(async () => {
             assert(staleCompletions.length === 0, 'changing input must not retire a genuinely local preparing worker before it settles');
@@ -1644,7 +1682,7 @@ export default [
         const currentRoot = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes() });
         try {
           await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); currentPending.reject(new Error('retryable preparation rejection')); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); currentPending.reject(new Error('retryable preparation rejection')); await flush(); });
           assert(currentCompletions.length === 0, 'a current rejected preparation must retain its resumable worker identity');
           assert(button(window, 'Resume preparation') && !button(window, 'Resume preparation').disabled, 'a current rejected preparation must remain resumable');
         } finally { await bundle.module.act(async () => currentRoot.unmount()); }
@@ -1734,6 +1772,7 @@ export default [
           status: 'preparing',
           // Re-picking the same application after its posting link is gone.
           action: async () => {
+            await openChooser(bundle, window);
             await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
             await settle(bundle);
             await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
@@ -1744,6 +1783,7 @@ export default [
           suffix: 'bundle',
           picked: publicBundle('9'.repeat(64), '8'.repeat(64)),
           action: async () => {
+            await openChooser(bundle, window);
             await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
             await settle(bundle);
             await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
@@ -1818,12 +1858,13 @@ export default [
         });
         try {
           await bundle.module.act(async () => { await flush(); });
-          assert(text(window).includes('Career data ready'), 'fixture must show the imported career data before setup changes');
+          assert(text(window).includes('✓ Career data'), 'fixture must show the imported career data before setup changes');
+          await openChooser(bundle, window);
           await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
           await settle(bundle);
           await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
           assert(updates.some(item => item.patch.interviewHelperJobUrl === null), 'choosing another bundle must rewrite the job URL from the chosen bundle');
-          assert(text(window).includes('Career data ready'), 'bundle setup changes must not clear the imported career data');
+          assert(text(window).includes('✓ Career data'), 'bundle setup changes must not clear the imported career data');
           assert(!updates.some(item => Object.hasOwn(item.patch, 'interviewHelperCareerSnapshotId') || Object.hasOwn(item.patch, 'interviewHelperCareerMode')), 'bundle updates must clear only preparation state, never career evidence');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
@@ -1893,9 +1934,10 @@ export default [
         });
         try {
           await bundle.module.act(async () => { await flush(); await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           const runId = updates.map(item => item.patch.interviewHelperPreparationRunId).find(Boolean);
           assert(/^interview-helper:prepare:/u.test(runId || ''), 'prepare must record its durable run id');
+          await openChooser(bundle, window);
           await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
           await settle(bundle);
           await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
@@ -1934,6 +1976,7 @@ export default [
           await bundle.module.act(async () => { await flush(); await flush(); });
           assert(window.document.querySelector('[aria-label="Interview preparation ready"]'), 'fixture must start with a ready brief');
           const before = updates.length;
+          await openChooser(bundle, window);
           await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
           await settle(bundle);
           await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); await flush(); await flush(); });
@@ -2040,6 +2083,7 @@ export default [
           assert(!text(window).includes('Choose application bundle') && !text(window).includes('Replace application bundle'), 'the Finder bundle button must be gone');
           assert(!text(window).includes('Or choose an application bundle manually'), 'the manual Finder bundle copy must be gone');
           assert(!window.document.querySelector('[aria-label="Original job listing URL"]'), 'the editable job URL field must be gone');
+          await openChooser(bundle, window);
           const combobox = window.document.querySelector('[role="combobox"]');
           await bundle.module.act(async () => { combobox.click(); await flush(); });
           await settle(bundle);
@@ -2067,13 +2111,14 @@ export default [
         });
         try {
           await settle(bundle);
+          await openChooser(bundle, window);
           const combobox = window.document.querySelector('[role="combobox"]');
           await bundle.module.act(async () => { combobox.click(); await flush(); });
           await settle(bundle);
           await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
           await settle(bundle, 6);
           assert(text(window).includes('This application has no job posting link, so preparation cannot research it. Regenerate the application, then choose it again.'), 'a bundle without a job URL must explain that preparation cannot research it');
-          assert(button(window, 'Prepare interview brief').disabled, 'preparation must stay disabled without a canonical job URL');
+          assert(!button(window, 'Prepare interview'), 'preparation is not offered without a canonical job URL');
           assert(updates.some(patch => patch.interviewHelperJobUrl === null), 'a bundle without a URL must clear the previously saved job URL');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
@@ -2094,7 +2139,7 @@ export default [
           const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
           try {
             await settle(bundle);
-            await bundle.module.act(async () => { button(window, 'Prepare interview brief').click(); await flush(); });
+            await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
             await settle(bundle, 6);
             const expected = reply.reused
               ? "This job's Q&A tab already has cards, so nothing was generated. To have Prepare write it again, delete every card in it first."
@@ -2103,6 +2148,90 @@ export default [
           } finally { await bundle.module.act(async () => root.unmount()); }
         });
       }
+    },
+  },
+  {
+    name: 'interview helper render: steps appear one at a time, in order, and a finished step collapses to one line',
+    async run() {
+      const emptyQa = { foundation: { status: 'missing', cards: [] }, company: { status: 'missing', company: '', topics: [], foundationLinks: [], cards: [] } };
+      const api = { loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }), loadInterviewApplicationBundle: async () => publicBundle(), loadInterviewQa: async () => emptyQa, startPracticeCall: async () => ({ success: true }), listPracticeCalls: async () => [] };
+      const bundleData = { interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } };
+      const qaPanel = window => window.document.querySelector('[data-testid="interview-qa-panel"]');
+      // 1. Nothing done: only the career drop zone.
+      await withDomBundledProbe(async (bundle, window) => {
+        window.electronAPI = { ...api };
+        const root = await mount(bundle, window, { nodes: sourceNodes() });
+        try {
+          await settle(bundle);
+          assert(text(window).includes('Drop your career files') && text(window).includes('Any format; use your original career notes, not application documents.') && button(window, 'Choose files…'), 'step 1 is the drop zone with the trimmed copy');
+          assert(!window.document.querySelector('[aria-label="The job"]') && !window.document.querySelector('[role="combobox"]') && !typedBox(window), 'the job step is not drawn before career data');
+          assert(!button(window, 'Use this job') && !button(window, 'Prepare interview') && !button(window, 'Start practice call') && !window.document.querySelector('[aria-label="Practice interview"]'), 'no later step has any control');
+          assert(!qaPanel(window), 'the Q&A panel is not drawn for an interview with nothing in it');
+          assert(!text(window).includes('Prepare the interview first') && !text(window).includes('Interview name'), 'no do-this-first hints');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+      // 2. Career data ready: one summary line, then the job chooser, nothing after it.
+      await withDomBundledProbe(async (bundle, window) => {
+        window.electronAPI = { ...api };
+        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY, interviewHelperCareerFilenames: ['resume.pdf', 'notes.md'] } });
+        try {
+          await settle(bundle);
+          const line = window.document.querySelector('[data-career-drop]');
+          assert(line.textContent.includes('✓ Career data · resume.pdf, notes.md') && line.title === '' && line.querySelector('p').title === 'resume.pdf, notes.md', 'the finished step is one line with the names, full text in the tooltip');
+          assert(!text(window).includes('Drop your career files') && button(window, 'Replace…') && line.querySelector('button[aria-label="Clear imported career source"]'), 'the invitation is gone; Replace and remove stay');
+          assert(window.document.querySelector('[role="combobox"]') && window.document.querySelector('label').textContent === 'Your application' && typedBox(window).placeholder === 'Paste a job link, or type company and role', 'the job step is now drawn');
+          assert(text(window).includes('from Applied Jobs') && !text(window).includes('Application under Applied Jobs'), 'the folder is one quiet line');
+          assert(!button(window, 'Use this job') && !button(window, 'Prepare interview') && !window.document.querySelector('[aria-label="Practice interview"]'), 'neither Use this job, Prepare nor Practice is drawn yet');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+      // 3. Job chosen: its summary line, Prepare right below it, still no practice and no Q&A panel.
+      await withDomBundledProbe(async (bundle, window) => {
+        window.electronAPI = { ...api };
+        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY, ...bundleData } });
+        try {
+          await settle(bundle);
+          const summary = window.document.querySelector('[data-testid="job-summary"]');
+          assert(summary.textContent.includes('✓ Job · Acme application') && summary.querySelector('p').title === 'Acme application', 'the chosen job is one line');
+          assert(!window.document.querySelector('[role="combobox"]') && !typedBox(window), 'the chooser collapses');
+          const prepare = button(window, 'Prepare interview');
+          assert(prepare && !prepare.disabled && (summary.compareDocumentPosition(prepare) & window.Node.DOCUMENT_POSITION_FOLLOWING), 'Prepare sits below the job line');
+          assert(!window.document.querySelector('[aria-label="Practice interview"]') && !button(window, 'Start practice call'), 'practice is not drawn before the interview is prepared');
+          assert(!qaPanel(window), 'an empty, unprepared interview has no Q&A panel');
+          // Change opens the chooser again; Keep current job closes it without choosing.
+          await bundle.module.act(async () => { button(window, 'Change').click(); await flush(); });
+          assert(window.document.querySelector('[role="combobox"]') && typedBox(window) && button(window, 'Keep current job') && !button(window, 'Change'), 'Change opens the chooser with a way back');
+          await bundle.module.act(async () => { button(window, 'Keep current job').click(); await flush(); });
+          assert(!window.document.querySelector('[role="combobox"]') && button(window, 'Change'), 'Keep current job closes it');
+          // The remove icon clears the job and brings the chooser (and not Prepare) back.
+          await bundle.module.act(async () => { window.document.querySelector('button[aria-label="Remove job"]').click(); await flush(); });
+          await settle(bundle);
+          assert(window.document.querySelector('[role="combobox"]') && !button(window, 'Prepare interview'), 'removing the job returns to the chooser and hides Prepare');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+      // 4. Prepared: the summary line, the research folded away, practice and the Q&A panel appear.
+      await withDomBundledProbe(async (bundle, window) => {
+        const ready = publicBrief();
+        window.electronAPI = { ...api, loadInterviewPreparedBrief: async () => ({ brief: ready, answerBankAvailable: true, answerCardCount: 12 }) };
+        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY, ...bundleData, interviewHelperPreparation: ready, interviewHelperPreparationRecordId: BRIEF_RECORD_ID, interviewHelperPreparationInputBinding: `v1:${SNAPSHOT_A}:${JOB_URL}:${BUNDLE_ID}` } });
+        try {
+          await settle(bundle, 6);
+          assert(text(window).includes('✓ Prepared · 12 answers · Product Manager at Acme') && button(window, 'Prepare again') && !button(window, 'Prepare interview'), 'a prepared interview is one line with a quiet Prepare again');
+          assert(!text(window).includes('Researches the job and writes'), 'the Prepare explanation is gone once it has run');
+          assert(button(window, 'Start practice call') && button(window, 'Add a focus') && !window.document.querySelector('textarea[placeholder^="e.g. a first"]'), 'practice appears with its focus box folded away');
+          assert(!text(window).includes('No past calls yet'), 'no empty past-calls list');
+          assert(qaPanel(window), 'the Q&A panel is drawn once the interview is prepared');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
+      // 5. Saved Q&A alone is enough to draw the panel, even without a preparation.
+      await withDomBundledProbe(async (bundle, window) => {
+        window.electronAPI = { ...api, loadInterviewQa: async () => qaFixture() };
+        const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { ...CAREER_READY } });
+        try {
+          await settle(bundle);
+          assert(qaPanel(window), 'a Q&A that already holds cards stays on screen');
+          assert(!text(window).includes('Another interview for the same company and posting shows this same set.') && qaPanel(window).querySelector('h3[title^="Another interview"]'), 'the sharing note is a tooltip, not a standing paragraph');
+        } finally { await bundle.module.act(async () => root.unmount()); }
+      });
     },
   },
 ];

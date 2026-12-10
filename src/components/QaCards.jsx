@@ -9,8 +9,12 @@ export function PractisedCount({ count }) {
   return <span data-practised={n} title={n ? `Asked in ${n} practice call${n === 1 ? '' : 's'}` : 'Not asked in a practice call yet'} className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${n ? 'bg-emerald-500/20 text-emerald-100' : 'bg-white/10 text-white/50'}`}>Practised ×{n}</span>;
 }
 /** A Clear all button and the popup that asks before it empties a tab. `onClear` rejects with the reason when it fails. */
-export function ClearAll({ label, count, consequence, onClear, disabled }) {
-  const [asking, setAsking] = useState(false);
+export function ClearAll({ label, count, consequence, onClear, disabled, open, onClosed }) {
+  // Given `open`, the caller owns the dialog and draws no button of its own (a menu item opens it).
+  const controlled = open !== undefined;
+  const [askingLocal, setAskingLocal] = useState(false);
+  const asking = controlled ? !!open : askingLocal;
+  const setAsking = value => { if (controlled) { if (!value) onClosed?.(); } else setAskingLocal(value); };
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const close = () => { if (!working) { setAsking(false); setError(''); } };
@@ -21,7 +25,7 @@ export function ClearAll({ label, count, consequence, onClear, disabled }) {
     finally { setWorking(false); }
   };
   return <>
-    <button type="button" className={buttonClass} disabled={disabled || !count} onClick={() => setAsking(true)}>Clear all</button>
+    {!controlled && <button type="button" className={buttonClass} disabled={disabled || !count} onClick={() => setAsking(true)}>Clear all</button>}
     {asking && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) close(); }} onKeyDown={event => { if (event.key === 'Escape') close(); }}>
       <div role="alertdialog" aria-modal="true" aria-label={`Clear all ${label}`} className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">
         <p className="text-sm font-semibold">Clear all {label}?</p>

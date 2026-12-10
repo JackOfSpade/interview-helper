@@ -258,13 +258,22 @@ export default [
         assert.equal(started.length, 3);
         assert.equal(started[2].steering, 'Go easy on me');
         assert.equal('repeatInterviewId' in started[2], false);
-        // The steer box stays editable while a call cannot start (not ready, disabled, or starting).
+        // The steer box stays editable while a call cannot start yet (the current task is busy).
         const steerBox = () => panel().querySelector('textarea');
-        for (const blocked of [{ ready: false }, { disabled: true }]) {
-          await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PanelProbe, { ...props, ...blocked })); await new Promise(resolve => setTimeout(resolve, 5)); });
-          assert.equal(steerBox().disabled, false, `the steer box is editable when ${JSON.stringify(blocked)}`);
-        }
-        await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PanelProbe, props)); await new Promise(resolve => setTimeout(resolve, 5)); });
+        await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PanelProbe, { ...props, disabled: true })); await new Promise(resolve => setTimeout(resolve, 5)); });
+        assert.equal(steerBox().disabled, false, 'the steer box is editable while the call cannot start');
+        assert.ok(panel().textContent.includes('Available once the current task finishes.'), 'the busy reason shows only while busy');
+        // Until the interview is prepared there is no practice step at all: no heading, no button, no hint.
+        await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PanelProbe, { ...props, ready: false })); await new Promise(resolve => setTimeout(resolve, 5)); });
+        assert.equal(panel(), null, 'the practice step is not drawn before the interview is prepared');
+        assert.equal(window.document.body.textContent.includes('Prepare the interview first'), false, 'no do-this-first hint stands in for the step');
+        // Without a saved focus the box is a link until asked for.
+        await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PanelProbe, { ...props, steering: '' })); await new Promise(resolve => setTimeout(resolve, 5)); });
+        assert.equal(steerBox(), null, 'no focus box before it is asked for');
+        await click(buttonNamed('Add a focus'));
+        assert.ok(steerBox(), 'Add a focus reveals the box');
+        assert.equal(buttonNamed('Add a focus'), undefined, 'the link goes once the box is open');
+        await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PanelProbe, { ...props, steering: 'Go easy on me' })); await new Promise(resolve => setTimeout(resolve, 5)); });
         // While choosing, the focus box is hidden: a repeat keeps the focus it was planned with.
         await click(buttonNamed('Start practice call'));
         assert.equal(steerBox(), null, 'the focus box is hidden while choosing');

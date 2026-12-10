@@ -2,7 +2,7 @@ import { claudeInterviewPauseKey, resumeClaude } from '../utils/claudePauseFlow'
 import { usePublishJobRunStatus } from '../hooks/usePublishJobRunStatus';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getClaudeTaskActivity, subscribeClaudeTaskActivity } from '../utils/claudeTaskActivityStore';
-import { BriefcaseBusiness } from 'lucide-react';
+import { BriefcaseBusiness, X } from 'lucide-react';
 
 import { InterviewApplicationPicker } from '../components/InterviewApplicationPicker';
 import { InterviewQaPanel } from '../components/InterviewQaPanel';
@@ -59,6 +59,7 @@ const LISTING_SOURCE_TEXT = Object.freeze({
   generated: "Job listing: generated · written by AI as a stand-in, not the employer's text",
   none: 'Job listing: none yet · choose an application or type a job above',
 });
+const LISTING_SOURCE_TAG = Object.freeze({ given: 'given', found: 'found online', generated: 'AI-written listing' });
 const MAX_MANUAL_AI_RETIREMENT_RECEIPTS = 32;
 const safeReceiptError = () => 'The career files could not be read. Choose them again.';
 const safePreparationRecoveryError = () => 'Preparation did not complete. Resume or change setup to try again.';
@@ -153,6 +154,8 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
   const [typedRunId, setTypedRunId] = useState(null);
   const typedRunRef = useRef(null);
   const [typedError, setTypedError] = useState(null);
+  // The job chooser is open again over a chosen job (Change).
+  const [jobChoosing, setJobChoosing] = useState(false);
   const [verifiedPreparation, setVerifiedPreparation] = useState({ key: null, status: 'idle', brief: null, recordId: null });
   const [manualAiBusy, setManualAiBusy] = useState(false);
   const [manualAiCleanupBusy, setManualAiCleanupBusy] = useState(false);
@@ -663,43 +666,127 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
   const typedKind = persistedBundle ? typedJobKind(data.interviewHelperTypedJobKind) : null;
   const listingSourceShown = persistedBundle?.listingSource || null;
   const shownTypedNotes = typedKind ? typedJobNotes(data.interviewHelperTypedJobNotes) : [];
+  const hasJob = !!data.interviewHelperApplicationBundle;
+  // A job that was removed or replaced by any route closes a chooser that was open over the old one.
+  const jobKey = persistedBundle?.artifactId || null;
+  const [seenJobKey, setSeenJobKey] = useState(jobKey);
+  if (seenJobKey !== jobKey) { setSeenJobKey(jobKey); if (jobChoosing) setJobChoosing(false); }
+  const jobChooserOpen = !hasJob || jobChoosing;
+  const typedIsLink = /^(https?:\/\/|www\.)\S+$/iu.test(typedText.trim());
+  const folderName = appliedJobsFolder ? String(appliedJobsFolder).split(/[\\/]/u).filter(Boolean).pop() || appliedJobsFolder : '';
+  const careerSummaryShown = importReady && !careerConverting;
+  const careerNames = displayedCareerFilenames.join(', ');
+  // Steps appear in order, and any step that already holds something stays on screen.
+  const showJobStep = importReady || hasJob || typedBusy || !!typedError;
+  const showPrepareStep = (importReady && hasJob) || !!data.interviewHelperPreparation || !!candidatePrepBrief || !!prepareNotice;
+  const resumable = preparationStatus === 'preparing' || (preparationStatus === 'failed' && !!data.interviewHelperPreparationRunId);
+  const verifyingSavedBrief = !!candidatePrepBrief && !prepBrief && preparationVerificationStatus === 'loading';
+  const savedBriefUnverified = !!candidatePrepBrief && !prepBrief && preparationVerificationStatus === 'error';
+  // A button is drawn only when it can run; while it cannot, the reason is text.
+  const showPrepareButton = !locallyPreparing && canPrepare && !verifyingSavedBrief;
+  const prepareBlockedText = resumable && !prepBrief && !locallyPreparing && !canPrepare && manualAiStartBlocked ? 'Preparation can be resumed once the pending cleanup above is done.' : '';
+  const showPrepareSection = showPrepareStep && (!!prepBrief || locallyPreparing || showPrepareButton || verifyingSavedBrief || savedBriefUnverified || preparationStatus === 'failed' || !!prepareNotice || !!prepareBlockedText);
+  const prepareLabel = resumable ? 'Resume preparation' : prepBrief ? 'Prepare again' : 'Prepare interview';
+  const qaPrepared = hasJob && (preparationStatus === 'preparing' || !!candidatePrepBrief);
+  const roleLine = prepBrief?.role?.title ? `${prepBrief.role.title}${prepBrief.role.company ? ` at ${prepBrief.role.company}` : ''}` : '';
+  const quietButton = 'rounded-md border border-violet-300/30 px-2 py-0.5 text-[11px] text-violet-100 hover:bg-violet-400/10 disabled:opacity-40';
+  const iconButton = 'rounded-md p-1 text-white/55 hover:bg-white/10 hover:text-white disabled:opacity-40';
+  // Where focus goes once the job step has redrawn, so a keyboard user is not dropped at the top of the page.
+  const jobFocusRef = useRef(null);
+  const chooserRef = useRef(null);
+  const changeJobRef = useRef(null);
+  const typedBoxRef = useRef(null);
+  useEffect(() => {
+    const target = jobFocusRef.current;
+    if (!target) return;
+    const node = target === 'chooser' ? chooserRef.current?.querySelector('select, button, input, textarea') : target === 'change' ? changeJobRef.current : typedBoxRef.current;
+    if (node) { node.focus(); jobFocusRef.current = null; }
+  }, [jobChoosing, hasJob]);
+  const closeChooser = () => { jobFocusRef.current = 'change'; setTypedText(''); setJobChoosing(false); };
+  const openChooser = () => { jobFocusRef.current = 'chooser'; setTypedText(''); setJobChoosing(true); };
+  const chooseBundleAndClose = async token => { const accepted = await chooseBundle(token); if (accepted !== false) closeChooser(); return accepted; };
+  const removeJob = async () => { const removed = await clearBundle(); if (removed) { jobFocusRef.current = 'textarea'; setTypedText(''); setJobChoosing(false); } return removed; };
+  const runTypedJob = useTypedJob;
+  const submitTypedJob = async () => { if (await runTypedJob()) closeChooser(); };
+  const listingTag = listingSourceShown || (typedKind === 'generated' ? 'generated' : null);
   return <div className="relative text-white lg:flex lg:h-full lg:min-h-0" data-testid="interview-helper-panel">
-    {/* Setup and practice on the left; the saved Q&A stays on screen in the side panel. */}
-    <div className="min-w-0 lg:flex-1 lg:overflow-y-auto"><div className="p-4 [column-fill:balance] [&>*]:mb-3" style={{ columnWidth: 348, columnGap: 20 }}>
-      {retirementRunIds.length > 0 && <p role="alert" className="break-inside-avoid rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-xs text-amber-100">A restored deletion cleanup is still pending. Retry it before starting another worker task. <button type="button" className="ml-1 underline disabled:opacity-50" onClick={retryManualAiRetirementCleanup} disabled={data.locked || manualAiRetirementCleanupBusy}>{manualAiRetirementCleanupBusy ? 'Retrying…' : 'Retry restored cleanup'}</button></p>}
-      {cleanupMarker && <p role="alert" className="break-inside-avoid rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-xs text-amber-100">A completed {cleanupMarker.kind === 'career' ? 'career compilation' : 'interview preparation'} worker could not be retired. {cleanupRunStillActive ? 'Wait for that worker to reach a terminal state.' : 'Retry cleanup before starting another worker task.'} {!cleanupRunStillActive && <button type="button" className="ml-1 underline disabled:opacity-50" onClick={retryManualAiCleanup} disabled={data.locked || manualAiCleanupBusy}>{manualAiCleanupBusy ? 'Retrying…' : 'Retry manual-AI cleanup'}</button>}</p>}
-      <section className="break-inside-avoid space-y-2" aria-label="1. Career data"><p className="text-[11px] font-medium text-violet-200">1. Career data</p>{importReady && !careerConverting ? <div data-career-drop className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-xs ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-emerald-400/30 bg-emerald-500/10'}`} onDragOver={nativeDragOver} onDragLeave={() => setDropActive(false)} onDrop={nativeDrop}><p className="min-w-0 flex-1 break-words text-emerald-200"><span aria-hidden="true">✓ </span>Career data ready{displayedCareerFilenames.length ? ` · ${displayedCareerFilenames.join(', ')}` : ''}</p>{dropActive && <p role="status" className="w-full font-semibold text-emerald-50">Drop to replace with these career files</p>}<button type="button" className="rounded-md border border-violet-300/40 px-2 py-1 text-violet-100 hover:bg-violet-400/10 disabled:opacity-40" onClick={chooseCareerFiles} disabled={data.locked || manualAiStartBlocked}>Replace files…</button><button type="button" className="text-violet-200 underline disabled:opacity-50" onClick={clearImportedCareerSource} disabled={data.locked} aria-label="Clear imported career source">Remove</button></div> : <div data-career-drop className={`rounded-lg border-2 border-dashed p-4 text-sm ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15 text-emerald-50' : 'border-violet-400/60 bg-violet-500/10 text-violet-100'}`} onDragOver={nativeDragOver} onDragLeave={() => setDropActive(false)} onDrop={nativeDrop}><p className="font-semibold">Drop career files here</p>{dropActive && <p role="status" className="mt-1 text-xs font-semibold">Drop to use these career files</p>}<p className="mt-1 text-xs text-white/60">Any file type works: each file is converted to text and used as written. Use your original career data, not application documents.</p><button type="button" className="mt-2 rounded-md border border-violet-300/40 px-2 py-1 text-xs hover:bg-violet-400/10 disabled:opacity-40" onClick={chooseCareerFiles} disabled={data.locked || manualAiStartBlocked || careerConverting}>Choose files…</button></div>}{careerConverting && <p role="status" className="text-xs text-amber-100">Converting files to text…</p>}<CareerConversionList rows={careerConversion} onOpen={openConvertedText} />{data.interviewHelperCareerMode === 'import' && !(importReady && !careerConverting) && <button type="button" className="text-xs text-violet-200 underline disabled:opacity-50" onClick={clearImportedCareerSource} disabled={data.locked} aria-label="Clear imported career source">Clear imported career source</button>}{careerInputError && <p role="alert" className="text-xs text-amber-100">{careerInputError}</p>}{careerRecoveryDiscard && <button type="button" className="text-xs text-violet-200 underline" onClick={discardCareerRecovery} disabled={data.locked || manualAiBusy}>Discard previous career recovery</button>}{importReceipt?.status === 'compiling' && <p role="status" className="text-xs text-amber-100">{localCareerRunRef.current === importReceipt.manualAiRunId ? 'Reading career files…' : 'Reading the career files was interrupted. Choose the same files again.'}</p>}{importReceipt?.status === 'failed' && <p role="alert" className="text-xs text-red-200">{safeReceiptError()} <button type="button" className="underline" onClick={chooseCareerFiles} disabled={data.locked || manualAiStartBlocked}>Retry</button></p>}{importReady && careerConverting && <p className="text-xs text-emerald-200">Career data ready{displayedCareerFilenames.length ? ` · ${displayedCareerFilenames.join(', ')}` : ''}</p>}</section>
-      {activeSnapshotId && loaded.status === 'loading' && <p role="status" className="text-xs text-white/50">Loading your career data…</p>}{activeSnapshotId && loaded.status === 'error' && <p role="alert" className="text-xs text-red-200">Your career data could not be read. Choose the files again.</p>}
-      <section className="break-inside-avoid space-y-2 border-t border-white/10 pt-3" aria-label="2. Application">
-        <p className="text-[11px] font-medium text-violet-200">2. Application</p>
-        <p className="text-[11px] text-white/60">{appliedJobsFolder ? <>Folder: <span className="break-all text-white/80">{appliedJobsFolder}</span></> : 'Choose the Applied Jobs folder that holds your generated applications.'}{onChooseAppliedJobsFolder && <button type="button" className="ml-1 text-violet-200 underline disabled:opacity-50" onClick={onChooseAppliedJobsFolder} disabled={data.locked}>{appliedJobsFolder ? 'Change' : 'Choose folder…'}</button>}</p>
-        <InterviewApplicationPicker key={appliedJobsFolder || 'no-folder'} nodeId={id} selectedLabel={persistedBundle?.label} disabled={data.locked} hasSelection={Boolean(data.interviewHelperApplicationBundle)} onSelect={chooseBundle} onClear={clearBundle} />
-        <label className="block space-y-1"><span className="text-[10px] font-semibold uppercase text-white/45">Or type a job link, or a company and role</span>
-          <textarea className="nodrag w-full rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/30 disabled:opacity-50" rows={3} maxLength={TYPED_JOB_MAX} value={typedText} disabled={data.locked || typedBusy} placeholder="https://… or: Product Manager at Acme, Toronto" aria-label="Job link, or company and role"
-            onChange={event => { const next = event.target.value.slice(0, TYPED_JOB_MAX); setTypedText(next); setTypedError(null); persist({ interviewHelperTypedJob: next }); }} /></label>
-        <label className="flex items-start gap-1.5 text-[11px] text-white/70"><input type="checkbox" className="mt-0.5" checked={generateListing} disabled={data.locked || typedBusy} aria-label="Make up a listing instead of using a real posting" onChange={event => persist({ interviewHelperTypedJobGenerate: event.target.checked })} /><span>Make up a listing, don't use a real posting<span className="block text-white/45">For a company and role only; a link is always read as given.</span></span></label>
-        <button type="button" className="rounded-md bg-violet-500/20 px-2 py-1 text-xs text-violet-100 disabled:opacity-50" onClick={useTypedJob} disabled={data.locked || typedBusy || !typedText.trim() || !window.interviewAppAPI?.resolveInterviewTypedJob}>{typedBusy ? 'Finding the job…' : 'Use this job'}</button>
-        {typedBusy && typedRunId && <button type="button" className="ml-2 rounded-md border border-white/15 px-2 py-1 text-xs text-white/70 hover:bg-white/10" onClick={cancelTypedJob}>Cancel</button>}
-        {typedBusy && <p role="status" className="text-[11px] text-white/60">{typedStage}… This can take a minute.</p>}
-        {typedError && <div role="alert" data-testid="typed-job-error" className="rounded-md border border-amber-400/40 bg-amber-500/10 p-2 text-[11px] text-amber-100"><p className="font-semibold">This job was not used.</p><p>{typedError}</p>{persistedBundle?.label && <p className="mt-1 text-amber-100/70">Still selected: {persistedBundle.label}</p>}</div>}
-        {typedKind === 'generated' && <p role="status" data-testid="typed-job-generated" className="rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-[11px] text-amber-100">Generated listing: this job description was written by AI as a realistic stand-in. It is not the employer's text.</p>}
-        {shownTypedNotes.map((note, index) => <p key={index} role="status" className="text-[11px] text-white/60">{note}</p>)}
-        {data.interviewHelperApplicationBundle && <p className="text-[11px] text-white/60">{persistedBundle?.label || 'Selected application bundle'}{persistedBundle?.integritySummary ? ` · ${persistedBundle.integritySummary}` : ''}{bundleLoadStatus === 'loading' ? ' · checking…' : ''}</p>}
-        {bundlePickerError && <p role="alert" className="text-[11px] text-red-200">{bundlePickerError}</p>}{bundleLoadStatus === 'error' && <p role="alert" className="text-[11px] text-red-200">The selected application bundle is unavailable, changed, or cannot be checked in this app version. Replace it to prepare.</p>}
-        {persistedBundle && !canonicalInterviewJobUrl(data.interviewHelperJobUrl) && <p role="status" className="text-[11px] text-amber-100">This application has no job posting link, so preparation cannot research it. Regenerate the application, then choose it again.</p>}
-        {/* Which listing Prepare will use, for whatever is selected now. */}
-        <p role="status" aria-label="Job listing source" data-listing-source={listingSourceShown || 'none'} className={`rounded-md border px-2 py-1 text-[11px] ${listingSourceShown === 'generated' ? 'border-amber-400/25 bg-amber-500/10 text-amber-100' : listingSourceShown ? 'border-emerald-400/20 bg-emerald-500/5 text-emerald-200' : 'border-white/10 text-white/50'}`}>{LISTING_SOURCE_TEXT[listingSourceShown || 'none']}</p>
-        {listingSummary.artifactId && listingSummary.artifactId === summaryArtifactId && listingSummary.status !== 'none' && <div role="status" aria-label="Job listing summary" data-testid="listing-summary" className="rounded-md border border-white/10 bg-white/5 p-2 text-[11px] text-white/75">
-          <p className="text-[10px] font-semibold uppercase text-white/45">The job at a glance</p>
-          {listingSummary.status === 'loading' && <p className="text-white/55">Summarising the listing…</p>}
-          {listingSummary.status === 'error' && <p className="text-amber-100">The listing summary could not be written. <button type="button" className="underline" onClick={() => setListingSummaryAttempt(value => value + 1)}>Try again</button></p>}
-          {listingSummary.status === 'ready' && <><p>{listingSummary.summary.text}</p>{listingSummary.summary.points.length > 0 && <ul className="mt-1 list-disc space-y-0.5 pl-4">{listingSummary.summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul>}</>}
+    {/* Setup and practice on the left, one step after another; the saved Q&A sits in the side panel once there is something to show. */}
+    <div className="min-w-0 lg:flex-1 lg:overflow-y-auto"><div className="max-w-2xl space-y-4 p-4">
+      {retirementRunIds.length > 0 && <p role="alert" className="rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-xs text-amber-100">A restored deletion cleanup is still pending. Retry it before starting another worker task. <button type="button" className="ml-1 underline disabled:opacity-50" onClick={retryManualAiRetirementCleanup} disabled={data.locked || manualAiRetirementCleanupBusy}>{manualAiRetirementCleanupBusy ? 'Retrying…' : 'Retry restored cleanup'}</button></p>}
+      {cleanupMarker && <p role="alert" className="rounded-md border border-amber-400/25 bg-amber-500/10 p-2 text-xs text-amber-100">A completed {cleanupMarker.kind === 'career' ? 'career compilation' : 'interview preparation'} worker could not be retired. {cleanupRunStillActive ? 'Wait for that worker to reach a terminal state.' : 'Retry cleanup before starting another worker task.'} {!cleanupRunStillActive && <button type="button" className="ml-1 underline disabled:opacity-50" onClick={retryManualAiCleanup} disabled={data.locked || manualAiCleanupBusy}>{manualAiCleanupBusy ? 'Retrying…' : 'Retry manual-AI cleanup'}</button>}</p>}
+      <section className="space-y-2" aria-label="Career data">{careerSummaryShown
+        ? <div data-career-drop className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-emerald-400/30 bg-emerald-500/10'}`} onDragOver={nativeDragOver} onDragLeave={() => setDropActive(false)} onDrop={nativeDrop}>
+          <p className="min-w-0 flex-1 truncate text-emerald-200" title={careerNames || undefined}><span aria-hidden="true">✓ </span>Career data{careerNames ? ` · ${careerNames}` : ''}</p>
+          {dropActive && <p role="status" className="shrink-0 font-semibold text-emerald-50">Drop to replace</p>}
+          <button type="button" className={`${quietButton} shrink-0`} onClick={chooseCareerFiles} disabled={data.locked || manualAiStartBlocked}>Replace…</button>
+          <button type="button" className={`${iconButton} shrink-0`} onClick={clearImportedCareerSource} disabled={data.locked} aria-label="Clear imported career source" title="Remove career data"><X size={14} aria-hidden="true" /></button>
+        </div>
+        : <div data-career-drop className={`rounded-lg border-2 border-dashed p-4 text-sm ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15 text-emerald-50' : 'border-violet-400/60 bg-violet-500/10 text-violet-100'}`} onDragOver={nativeDragOver} onDragLeave={() => setDropActive(false)} onDrop={nativeDrop}>
+          <p className="font-semibold">Drop your career files</p>
+          {dropActive && <p role="status" className="mt-1 text-xs font-semibold">Drop to use these career files</p>}
+          {!careerConverting && importReceipt?.status !== 'compiling' && <p className="mt-1 text-xs text-white/60">Any format; use your original career notes, not application documents.</p>}
+          <button type="button" className="mt-2 rounded-md border border-violet-300/40 px-2 py-1 text-xs hover:bg-violet-400/10 disabled:opacity-40" onClick={chooseCareerFiles} disabled={data.locked || manualAiStartBlocked || careerConverting}>Choose files…</button>
         </div>}
-      </section>
-      <section className="break-inside-avoid space-y-2 border-t border-white/10 pt-3" aria-label="3. Interview preparation"><p className="text-[11px] font-medium text-violet-200">3. Interview preparation</p><p className="text-[11px] text-white/60">Prepare researches the job, then writes this job's Q&A and technical topics from your career data. General questions live in General Q&A, shared by every interview.</p>{candidatePrepBrief && !prepBrief && preparationVerificationStatus === 'loading' && <p role="status" className="text-[11px] text-white/55">Checking saved brief…</p>}{candidatePrepBrief && !prepBrief && preparationVerificationStatus === 'error' && <p role="alert" className="text-[11px] text-amber-100">Saved brief could not be verified; prepare again.</p>}<button type="button" className="w-full rounded-md bg-violet-500/20 px-2 py-1.5 text-xs text-violet-100 disabled:opacity-50" onClick={prepare} disabled={!canPrepare || locallyPreparing}>{locallyPreparing ? 'Preparing…' : preparationStatus === 'preparing' || (preparationStatus === 'failed' && data.interviewHelperPreparationRunId) ? 'Resume preparation' : prepBrief ? 'Prepare again' : 'Prepare interview brief'}</button><p className="text-[11px] text-white/60">Writes this job's Q&A only while its tab has no cards. Cards you have are never changed; delete every card in the tab to have it written again.</p>{preparationStatus === 'failed' && <p role="alert" className="text-[11px] text-red-200">{preparationError}</p>}{prepareNotice && preparationStatus !== 'failed' && <p role="status" className="text-[11px] text-amber-100">{prepareNotice}</p>}</section>
-      {prepBrief && <section className="break-inside-avoid space-y-2 rounded-lg border border-emerald-400/20 bg-emerald-500/5 p-2" aria-label="Interview preparation ready"><p className="text-xs font-medium text-emerald-100"><BriefcaseBusiness size={13} className="mr-1 inline" />{answerCardCount ? `${answerCardCount} prepared answers ready` : 'Research ready'}{prepBrief.role?.title ? ` · ${prepBrief.role.title}${prepBrief.role.company ? ` at ${prepBrief.role.company}` : ''}` : ''}</p>{!answerCardCount && <p className="text-[11px] text-white/70">Research is prepared. Your answers are in the This job tab; to have Prepare write it again, delete every card in it first.</p>}<p className="text-[11px] text-amber-100">Confirm this career source matches the application you submitted. This bundle is a captured copy; replace it after editing the documents.</p>{[['Researched themes', prepBrief.roleThemes], ['Likely questions', prepBrief.likelyQuestions], ['Submitted wording — reference, not career evidence', prepBrief.applicationPositioning], ['Source warnings', prepBrief.warnings]].map(([label, items]) => <div key={label}><p className="text-[10px] font-semibold uppercase text-white/45">{label}</p><p className="text-[11px] text-white/70">{items.slice(0, 3).map(briefItemText).filter(Boolean).join(' · ') || 'None'}</p></div>)}</section>}
+        {careerConverting && <p role="status" className="text-xs text-amber-100">Converting files to text…</p>}<CareerConversionList rows={careerConversion} onOpen={openConvertedText} />{data.interviewHelperCareerMode === 'import' && !careerSummaryShown && <button type="button" className="text-xs text-violet-200 underline disabled:opacity-50" onClick={clearImportedCareerSource} disabled={data.locked} aria-label="Clear imported career source">Clear imported career source</button>}{careerInputError && <p role="alert" className="text-xs text-amber-100">{careerInputError}</p>}{careerRecoveryDiscard && <button type="button" className="text-xs text-violet-200 underline" onClick={discardCareerRecovery} disabled={data.locked || manualAiBusy}>Discard previous career recovery</button>}{importReceipt?.status === 'compiling' && <p role="status" className="text-xs text-amber-100">{localCareerRunRef.current === importReceipt.manualAiRunId ? 'Reading career files…' : 'Reading the career files was interrupted. Choose the same files again.'}</p>}{importReceipt?.status === 'failed' && <p role="alert" className="text-xs text-red-200">{safeReceiptError()} <button type="button" className="underline" onClick={chooseCareerFiles} disabled={data.locked || manualAiStartBlocked}>Retry</button></p>}</section>
+      {activeSnapshotId && loaded.status === 'loading' && <p role="status" className="text-xs text-white/50">Loading your career data…</p>}{activeSnapshotId && loaded.status === 'error' && <p role="alert" className="text-xs text-red-200">Your career data could not be read. Choose the files again.</p>}
+      {showJobStep && <section className="space-y-2" aria-label="The job">
+        {hasJob && <>
+          <div data-testid="job-summary" className="flex items-center gap-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs" title={persistedBundle?.integritySummary || undefined}>
+            <p className="min-w-0 flex-1 truncate text-emerald-200" title={persistedBundle?.label || undefined}><span aria-hidden="true">✓ </span>Job · {persistedBundle?.label || 'Selected application bundle'}{bundleLoadStatus === 'loading' ? ' · checking…' : ''}</p>
+            {listingTag && <span role="status" aria-label="Job listing source" data-listing-source={listingTag} data-testid={listingTag === 'generated' ? 'typed-job-generated' : undefined} title={LISTING_SOURCE_TEXT[listingTag]} className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${listingTag === 'generated' ? 'border-amber-400/30 bg-amber-500/10 text-amber-100' : 'border-emerald-400/20 text-emerald-100/80'}`}>{LISTING_SOURCE_TAG[listingTag]}</span>}
+            {!jobChoosing && <button ref={changeJobRef} type="button" className={`${quietButton} shrink-0`} onClick={openChooser} disabled={data.locked || typedBusy}>Change</button>}
+            <button type="button" className={`${iconButton} shrink-0`} onClick={removeJob} disabled={data.locked || typedBusy} aria-label="Remove job" title="Remove job"><X size={14} aria-hidden="true" /></button>
+          </div>
+          {shownTypedNotes.map((note, index) => <p key={index} role="status" className="text-[11px] text-white/60">{note}</p>)}
+          {persistedBundle && !canonicalInterviewJobUrl(data.interviewHelperJobUrl) && <p role="status" className="text-[11px] text-amber-100">This application has no job posting link, so preparation cannot research it. Regenerate the application, then choose it again.</p>}
+          {bundleLoadStatus === 'error' && <p role="alert" className="text-[11px] text-red-200">The selected application bundle is unavailable, changed, or cannot be checked in this app version. Replace it to prepare.</p>}
+          {!jobChooserOpen && listingSummary.artifactId && listingSummary.artifactId === summaryArtifactId && listingSummary.status !== 'none' && <details key={prepBrief ? 'prepared' : 'open'} open={!prepBrief} role="status" aria-label="Job listing summary" data-testid="listing-summary" className="rounded-md border border-white/10 bg-white/5 p-2 text-[11px] text-white/75">
+            <summary className="cursor-pointer text-[10px] font-semibold uppercase text-white/45">The job at a glance</summary>
+            {listingSummary.status === 'loading' && <p className="mt-1 text-white/55">Summarising the listing…</p>}
+            {listingSummary.status === 'error' && <p className="mt-1 text-amber-100">The listing summary could not be written. <button type="button" className="underline" onClick={() => setListingSummaryAttempt(value => value + 1)}>Try again</button></p>}
+            {listingSummary.status === 'ready' && <div className="mt-1"><p>{listingSummary.summary.text}</p>{listingSummary.summary.points.length > 0 && <ul className="mt-1 list-disc space-y-0.5 pl-4">{listingSummary.summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul>}</div>}
+          </details>}
+        </>}
+        {jobChooserOpen && <div ref={chooserRef} className="space-y-2">
+          {appliedJobsFolder
+            ? <>
+              <InterviewApplicationPicker key={appliedJobsFolder} nodeId={id} selectedLabel={persistedBundle?.label} disabled={data.locked || typedBusy} hasSelection={hasJob} onSelect={chooseBundleAndClose} onClear={removeJob} />
+              <p className="truncate text-[11px] text-white/50" title={appliedJobsFolder}>from {folderName}{onChooseAppliedJobsFolder && <> · <button type="button" className="text-violet-200 underline disabled:opacity-50" onClick={onChooseAppliedJobsFolder} disabled={data.locked}>Change folder</button></>}</p>
+            </>
+            : onChooseAppliedJobsFolder && <div><button type="button" className={quietButton} title="Choose the folder that holds your generated applications" onClick={onChooseAppliedJobsFolder} disabled={data.locked}>Choose Applied Jobs folder…</button></div>}
+          {(appliedJobsFolder || onChooseAppliedJobsFolder) && <p className="text-[11px] text-white/40" aria-hidden="true">or</p>}
+          <textarea ref={typedBoxRef} className="nodrag block w-full max-w-md resize-none rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-xs text-white placeholder:text-white/40 disabled:opacity-50" style={{ fieldSizing: 'content' }} rows={1} maxLength={TYPED_JOB_MAX} value={typedText} disabled={data.locked || typedBusy} placeholder="Paste a job link, or type company and role" aria-label="Job link, or company and role"
+            onChange={event => { const next = event.target.value.slice(0, TYPED_JOB_MAX); setTypedText(next); setTypedError(null); persist({ interviewHelperTypedJob: next }); }} />
+          {typedText.trim() && !typedIsLink && !typedBusy && <label className="flex items-center gap-1.5 text-[11px] text-white/70"><input type="checkbox" checked={generateListing} disabled={data.locked} aria-label="Make up a listing instead of using a real posting" onChange={event => persist({ interviewHelperTypedJobGenerate: event.target.checked })} /><span>Make up a listing, don't use a real posting</span></label>}
+          {typedText.trim() && !typedBusy && <button type="button" className="rounded-md bg-violet-500/30 px-3 py-1.5 text-xs font-medium text-violet-50 hover:bg-violet-500/40 disabled:opacity-50" onClick={submitTypedJob} disabled={data.locked || !window.interviewAppAPI?.resolveInterviewTypedJob}>Use this job</button>}
+          {typedBusy && <div className="flex items-center gap-2"><p role="status" className="min-w-0 flex-1 text-[11px] text-white/60">{typedStage}…</p>{typedRunId && <button type="button" className="rounded-md border border-white/15 px-2 py-1 text-xs text-white/70 hover:bg-white/10" onClick={cancelTypedJob}>Cancel</button>}</div>}
+          {typedError && <div role="alert" data-testid="typed-job-error" className="rounded-md border border-amber-400/40 bg-amber-500/10 p-2 text-[11px] text-amber-100"><p className="font-semibold">This job was not used.</p><p>{typedError}</p>{persistedBundle?.label && <p className="mt-1 text-amber-100/70">Still selected: {persistedBundle.label}</p>}</div>}
+          {hasJob && jobChoosing && !typedBusy && <button type="button" className="text-[11px] text-violet-200 underline" onClick={closeChooser}>Keep current job</button>}
+        </div>}
+        {bundlePickerError && <p role="alert" className="text-[11px] text-red-200">{bundlePickerError}</p>}
+      </section>}
+      {showPrepareSection && <section className="space-y-2" aria-label="Prepare">
+        {verifyingSavedBrief && <p role="status" className="text-[11px] text-white/55">Checking saved brief…</p>}{savedBriefUnverified && <p role="alert" className="text-[11px] text-amber-100">Saved brief could not be verified; prepare again.</p>}
+        {prepBrief
+          ? <div aria-label="Interview preparation ready" role="group" className="flex items-center gap-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs">
+            <p className="min-w-0 flex-1 truncate text-emerald-200" title={`${answerCardCount ? `${answerCardCount} answers` : 'Research ready'}${roleLine ? ` · ${roleLine}` : ''}`}><BriefcaseBusiness size={13} className="mr-1 inline" aria-hidden="true" /><span aria-hidden="true">✓ </span>Prepared · {answerCardCount ? `${answerCardCount} answers` : 'Research ready'}{roleLine ? ` · ${roleLine}` : ''}</p>
+            {showPrepareButton && <button type="button" className={`${quietButton} shrink-0`} onClick={prepare}>{prepareLabel}</button>}
+          </div>
+          : locallyPreparing
+            ? <p role="status" className="text-xs text-violet-100">Preparing…</p>
+            : prepareBlockedText ? <p role="status" className="text-[11px] text-amber-100">{prepareBlockedText}</p>
+            : showPrepareButton && <div className="space-y-1">
+              <button type="button" className="rounded-md bg-violet-500/40 px-3 py-2 text-xs font-semibold text-violet-50 hover:bg-violet-500/50 disabled:opacity-50" onClick={prepare}>{prepareLabel}</button>
+              {!resumable && <p className="text-[11px] text-white/60">Researches the job and writes this job's Q&A from your career data. Takes a few minutes.</p>}
+            </div>}
+        {preparationStatus === 'failed' && <p role="alert" className="text-[11px] text-red-200">{preparationError}</p>}{prepareNotice && preparationStatus !== 'failed' && <p role="status" className="text-[11px] text-amber-100">{prepareNotice}</p>}
+        {prepBrief && prepBrief.warnings?.length > 0 && <p className="text-[11px] text-amber-100">Source warnings: {prepBrief.warnings.slice(0, 3).map(briefItemText).filter(Boolean).join(' · ')}</p>}
+        {prepBrief && <details className="text-[11px] text-white/70"><summary className="cursor-pointer text-white/60">What the research found</summary>
+          <div className="mt-1 space-y-1.5">{[['Researched themes', prepBrief.roleThemes], ['Likely questions', prepBrief.likelyQuestions], ['Submitted wording — reference, not career evidence', prepBrief.applicationPositioning]].map(([label, items]) => <div key={label}><p className="text-[10px] font-semibold uppercase text-white/45">{label}</p><p>{items.slice(0, 3).map(briefItemText).filter(Boolean).join(' · ') || 'None'}</p></div>)}
+            <p className="text-amber-100">Confirm this career source matches the application you submitted. This bundle is a captured copy; replace it after editing the documents.</p></div></details>}
+      </section>}
       <InterviewPracticePanel nodeId={id} briefRecordId={verifiedPreparation.recordId || null} snapshotId={activeSnapshotId || null} canonicalJobUrl={canonicalInterviewJobUrl(data.interviewHelperJobUrl) || null} bundleArtifactId={persistedBundle?.artifactId || null} bundleArtifactDigest={persistedBundle?.digest || null} ready={!!prepBrief && !!verifiedPreparation.recordId && bundleLoadStatus === 'ready' && !!activeSnapshotId && !!canonicalInterviewJobUrl(data.interviewHelperJobUrl)} disabled={data.locked || manualAiBusy || locallyPreparing} steering={typeof data.practiceSteering === 'string' ? data.practiceSteering : ''} onSteeringChange={text => onPatch({ practiceSteering: text })} />
     </div></div>
-    <InterviewQaPanel onOpenGeneral={onOpenGeneral} nodeId={id} snapshotId={activeSnapshotId} jobUrl={canonicalInterviewJobUrl(data.interviewHelperJobUrl) || null} bundleArtifactId={persistedBundle?.artifactId || null} refreshKey={`${preparationStatus}:${data.interviewHelperPreparationRecordId || ''}:${locallyPreparing}`} disabled={data.locked || manualAiBusy || locallyPreparing} />
+    <InterviewQaPanel onOpenGeneral={onOpenGeneral} nodeId={id} prepared={qaPrepared} snapshotId={activeSnapshotId} jobUrl={canonicalInterviewJobUrl(data.interviewHelperJobUrl) || null} bundleArtifactId={persistedBundle?.artifactId || null} refreshKey={`${preparationStatus}:${data.interviewHelperPreparationRecordId || ''}:${locallyPreparing}`} disabled={data.locked || manualAiBusy || locallyPreparing} />
   </div>;
 });

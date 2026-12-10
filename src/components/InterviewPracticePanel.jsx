@@ -74,6 +74,9 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
   const [choosing, setChoosing] = useState(false);
   // The saved interview whose Remove was pressed once: a second press removes it for good.
   const [confirmForget, setConfirmForget] = useState(null);
+  // The focus box stays out of the way until asked for, unless a focus is already saved.
+  const [focusOpen, setFocusOpen] = useState(false);
+  const showFocus = focusOpen || steeringText.trim().length > 0;
   const api = typeof window !== 'undefined' ? window.electronAPI : null;
   const savedReady = typeof api?.listSavedPracticeInterviews === 'function';
   const loadSaved = useCallback(async () => {
@@ -153,19 +156,18 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
 
   // The in-app call is the only practice path; without it the panel has nothing to show.
   if (typeof api?.startPracticeCall !== 'function') return null;
+  // The step is drawn once there is something to do in it: a prepared interview, a call starting, or calls to replay.
+  if (!ready && !practiceBusy && !choosing && pastCalls.length === 0) return null;
   const canCall = ready && !disabled && !practiceBusy;
-  const whyNot = !ready ? 'Prepare the interview first: the call asks the prepared questions.' : disabled && !practiceBusy ? 'Available once the current task finishes.' : '';
-  const primary = 'nodrag w-full rounded-md bg-violet-500/40 px-2 py-2 text-[12px] font-semibold text-violet-50 hover:bg-violet-500/50 disabled:opacity-50';
+  const whyNot = ready && disabled && !practiceBusy ? 'Available once the current task finishes.' : '';
+  const primary = 'nodrag rounded-md bg-violet-500/40 px-4 py-2 text-[12px] font-semibold text-violet-50 hover:bg-violet-500/50 disabled:opacity-50';
   const small = 'nodrag rounded border border-white/10 px-1.5 py-0.5 text-[11px] hover:bg-white/5 disabled:opacity-40';
-  return <section className="space-y-2 border-t border-white/10 pt-3" aria-label="Practice interview">
-    <div>
-      <p className="text-[12px] font-medium text-violet-200"><Mic size={12} className="mr-1 inline" aria-hidden="true" />Practice interview</p>
-      <p className="text-[11px] text-white/60">An AI interviewer calls you for a mock interview, with feedback when it ends.</p>
-    </div>
-    <div className="space-y-2 rounded-md border border-white/10 bg-black/20 p-2">
-      {choosing ? <div className="space-y-1.5" role="group" aria-label="Choose an interview">
+  return <section className="space-y-2" aria-label="Practice interview">
+    <p className="text-[12px] font-medium text-violet-200"><Mic size={12} className="mr-1 inline" aria-hidden="true" />Practice interview</p>
+    <div className="space-y-2">
+      {choosing ? <div className="space-y-1.5 rounded-md border border-white/10 bg-black/20 p-2" role="group" aria-label="Choose an interview">
         <p className="text-[11px] text-white/75">You’ve practised this job before. Start a new interview, or repeat an earlier one with the same interviewers and questions.</p>
-        <button type="button" className={primary} onClick={() => launch(null)} disabled={!canCall} autoFocus>{practiceBusy ? 'Getting ready in the call window…' : 'New interview'}</button>
+        <button type="button" className={`${primary} w-full`} onClick={() => launch(null)} disabled={!canCall} autoFocus>{practiceBusy ? 'Getting ready in the call window…' : 'New interview'}</button>
         <ul className="space-y-1" aria-label="Earlier interviews">{savedInterviews.map(item => {
           const who = item?.lead?.name || 'this interviewer';
           return <li key={item.id} className="rounded-md border border-white/10 bg-black/20 p-1.5">
@@ -190,27 +192,29 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
         })}</ul>
         <button type="button" className="nodrag text-[11px] text-white/55 underline hover:text-white/75" onClick={() => { setChoosing(false); setConfirmForget(null); }}>Back</button>
       </div>
-        : <>
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-white/60">Focus (optional)</span>
-            {/* Always editable: the text only takes effect at Start, so typing it while a call cannot start yet is harmless. */}
-            <textarea className="nodrag w-full rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/40" rows={2} maxLength={1000} value={steeringText} onChange={event => setSteeringText(event.target.value)} placeholder="e.g. a first recruiter screen, light on technical questions" />
-          </label>
+        : ready && <>
           <button type="button" className={primary} onClick={startCall} disabled={!canCall}>{practiceBusy ? 'Getting ready in the call window…' : 'Start practice call'}</button>
+          {showFocus
+            // Always editable: the text only takes effect at Start, so typing it while a call cannot start yet is harmless.
+            ? <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-white/60">Focus</span>
+              <textarea className="nodrag w-full max-w-md rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/40" rows={2} maxLength={1000} value={steeringText} onChange={event => setSteeringText(event.target.value)} placeholder="e.g. a first recruiter screen, light on technical questions" autoFocus={!steeringText} />
+            </label>
+            : <p><button type="button" className="nodrag text-[11px] text-violet-200 underline" onClick={() => setFocusOpen(true)}>Add a focus</button></p>}
         </>}
       {whyNot && <p className="text-[11px] text-white/50">{whyNot}</p>}
       {pastNotice && <p role="alert" className="text-[11px] text-red-200">{pastNotice}</p>}
-      <div aria-label="Past calls" role="group">
+      {pastCalls.length > 0 && <div aria-label="Past calls" role="group">
         <p className="text-[11px] font-medium text-white/60">Past calls</p>
-        {pastCalls.length === 0 ? <p className="text-[11px] text-white/45">No past calls yet.</p> : <ul className="mt-0.5 space-y-0.5">{pastCalls.map(call => {
+        <ul className="mt-0.5 space-y-0.5">{pastCalls.map(call => {
           const id = call?.callId || call?.id;
           const label = `${when(call?.startedAt) || 'Undated call'} · ${durationLabel(callLengthMs(call))} · ${call?.persona?.name || 'Interviewer'}`;
           return <li key={id || label} className="flex items-center justify-between gap-2 text-[11px] text-white/70">
             <span className="min-w-0 truncate" title={label}>{label}</span>
             <button type="button" className={`${small} text-violet-200`} onClick={() => openReplay(id)} disabled={!id} aria-label={`Replay ${call?.persona?.name || 'practice'} call from ${when(call?.startedAt) || 'unknown date'}`}>Replay</button>
           </li>;
-        })}</ul>}
-      </div>
+        })}</ul>
+      </div>}
     </div>
   </section>;
 }

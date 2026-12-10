@@ -474,6 +474,9 @@ const tests = [
             await act(async () => { root.render(bundle.module.React.createElement(bundle.module.InterviewHelperApp)); await new Promise(resolve => setTimeout(resolve, 20)); });
             const input = window.document.querySelector('#interview-name-i1');
             assert.ok(input, 'the name box renders for the loaded interview');
+            assert.equal(input.getAttribute('aria-label'), 'Interview name', 'the inline title is named for assistive tech');
+            assert.ok(!window.document.querySelector('label[for="interview-name-i1"]'), 'there is no separate label row above the title');
+            assert.ok(/border-transparent/u.test(input.className), 'the title input is borderless until hovered or focused');
             const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
             await act(async () => {
               for (const text of ['A', 'Ac', 'Acm', 'Acme']) { setter.call(input, text); input.dispatchEvent(new window.Event('input', { bubbles: true })); }
