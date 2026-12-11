@@ -3,7 +3,6 @@ import { assert } from './testHelpers.js';
 import { interviewRequiredFallbackCandidates, interviewWhyFallbackCandidates, interviewHasPassingWording } from '../../electron/ipc/interviewRequiredFallback.js';
 import { buildInterviewAnswerEvidence, inspectInterviewAnswerCards,
   interviewAnswerBankApplicationDigest } from '../../electron/ipc/interviewAnswerBank.js';
-import { INTERVIEW_LEGACY_QUESTION_CATALOG } from '../../src/utils/interviewAnswerQuestions.js';
 
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 function contextFixture(text = 'I built an internal reporting hub. I tested the reporting workflow.') {
@@ -19,11 +18,16 @@ function contextFixture(text = 'I built an internal reporting hub. I tested the 
   role: { title: 'Engineer', company: 'Example Labs' }, roleThemes: [], companyFacts: [], recentContext: [] };
   return { snapshot, bundle, brief, canonicalJobUrl, bundleArtifactId };
 }
-function cardFixture(context, question = 'Walk me through a project.') {
+const CARD_SHAPES = {
+  'Walk me through a project.': ['general', 'other'], 'Why are you interested in this role?': ['posting', 'motivation'],
+  'Why are you interested in this company?': ['posting', 'motivation'], 'Tell me about yourself.': ['general', 'intro'],
+  'Describe a challenge you faced.': ['general', 'problem'],
+};
+function cardFixture(context, question = 'Tell me about yourself.') {
   const source = buildInterviewAnswerEvidence(context).find(item => item.kind === 'career');
   const claim = text => ({ text, evidenceIds: [source.id], quotes: [{ evidenceId: source.id, quote: source.text }] });
-  const catalog = INTERVIEW_LEGACY_QUESTION_CATALOG.find(item => item.question === question);
-  return { id: 'required-answer', question, variants: [...catalog.variants], thinEvidence: false,
+  const [set, kind] = CARD_SHAPES[question];
+  return { id: 'required-answer', question, set, kind, thinEvidence: false,
     headline: claim('I built 900 reporting hubs.'),
     bullets: [{ stage: 'point', ...claim('I tested the reporting workflow.') }],
     example: claim('I built 800 reporting hubs.'), consistency: { consistentWithResume: false, resumeQuote: '' } };
@@ -40,23 +44,22 @@ export default [
       const research = evidence.find(source => source.kind === 'research');
       const career = evidence.find(source => source.kind === 'career');
       const claim = (source, text) => ({ text, evidenceIds: [source.id], quotes: [{ evidenceId: source.id, quote: source.text }] });
-      for (const shape of ['legacy', 'current']) {
+      {
         const card = cardFixture(context, 'Why are you interested in this role?');
-        if (shape === 'current') { Object.assign(card, { set: 'posting', kind: 'motivation', question: 'What draws you to this role?' }); delete card.variants; }
+        card.question = 'What draws you to this role?';
         const connection = claim(career, 'I tested the reporting workflow.');
         card.bullets = []; card.example = connection;
         // A reason that speaks of the candidate's past, or as the company, is never pooled.
         const unsafe = [claim(research, `I built ${research.text}`), claim(research, `This role interests me because we build ${research.text}`)];
-        assert(interviewWhyFallbackCandidates(card, context, [...unsafe, connection]).length === 0, `${shape}: a reason that fails the interest rule cannot answer the question`);
+        assert(interviewWhyFallbackCandidates(card, context, [...unsafe, connection]).length === 0, `a reason that fails the interest rule cannot answer the question`);
         const ownReason = claim(research, `I am drawn to this role because ${research.text}`);
         card.bullets = [{ stage: 'point', ...ownReason }];
         const candidates = interviewWhyFallbackCandidates(card, context, [...unsafe, connection, claim(research, research.text)]);
-        assert(candidates.length && candidates[0].bullets[0].text === ownReason.text, `${shape}: the card's own safe research reason precedes a pooled third-person fact`);
+        assert(candidates.length && candidates[0].bullets[0].text === ownReason.text, `the card's own safe research reason precedes a pooled third-person fact`);
         assert(candidates.every(candidate => inspectInterviewAnswerCards([candidate], context).failures.length === 0
           && candidate.question === card.question
-          && (shape === 'legacy' ? !('kind' in candidate) && JSON.stringify(candidate.variants) === JSON.stringify(card.variants) && card.variants.length > 0
-            : candidate.kind === 'motivation' && candidate.set === 'posting' && !('variants' in candidate))),
-        `${shape}: every candidate keeps the card's identity and passes every factual guard`);
+          && candidate.kind === 'motivation' && candidate.set === 'posting' && !('variants' in candidate)),
+        `every candidate keeps the card's identity and passes every factual guard`);
       }
     },
   },
@@ -122,7 +125,8 @@ export default [
       const source = buildInterviewAnswerEvidence(context)[0];
       assert(candidates.every(candidate => candidate.headline.quotes[0].quote === source.text), 'source sentence extraction preserves the complete quoted evidence separately');
       const unsafe = contextFixture('I built a reporting hub (inherited from another engineer). Tech used: ExampleDB.');
-      assert(interviewRequiredFallbackCandidates(cardFixture(unsafe), unsafe).length === 0, 'a source note or inherited creation claim cannot be salvaged by dropping qualifiers');
+      const salvaged = interviewRequiredFallbackCandidates(cardFixture(unsafe), unsafe);
+      assert(!salvaged.some(candidate => /\bI built\b|ExampleDB/u.test(JSON.stringify(candidate.headline.text))), 'a source note or inherited creation claim cannot be salvaged by dropping qualifiers');
     },
   },
   {
@@ -153,18 +157,6 @@ export default [
       assert(interviewRequiredFallbackCandidates(noneUsable, context).length === 0, 'with a question that fails there is no fallback, and the required-answer failure applies');
       const other = { ...card, kind: 'other', set: 'posting' };
       assert(interviewRequiredFallbackCandidates(other, context).length === 0, 'only the introduction is required of a current card');
-    },
-  },
-  {
-    name: 'interview required fallback: a card with no set or kind keeps its catalog wording and its two required questions',
-    run() {
-      const context = contextFixture();
-      for (const question of ['Tell me about yourself.', 'Walk me through a project.']) {
-        const card = cardFixture(context, question);
-        const candidates = interviewRequiredFallbackCandidates(card, context);
-        assert(candidates.length > 0 && candidates.every(candidate => candidate.question === question && !('set' in candidate)
-          && JSON.stringify(candidate.variants) === JSON.stringify(card.variants)), `${question} falls back with the words it was saved with`);
-      }
     },
   },
 ];

@@ -4,7 +4,7 @@ import { buildInterviewAnswerEvidence, inspectInterviewAnswerCards, interviewQue
   isNarrowRequiredInterviewCard } from './interviewAnswerBank.js';
 import { deriveInterviewResumeConsistency } from './interviewResumeCoverage.js';
 import { roleEnd } from './interviewSpokenClaims.js';
-import { cardKind, isRequiredInterviewCard, HAS_NEW_SHAPE } from './interviewCardKinds.js';
+import { cardKind, isRequiredInterviewCard } from './interviewCardKinds.js';
 import { interviewInterestFailures } from './interviewInterest.js';
 import { interviewQuestionFailure, interviewQuestionCareerText } from './interviewQuestionText.js';
 
@@ -20,16 +20,13 @@ function statement(value) {
     quotes: value.quotes.map(quote => ({ evidenceId: quote?.evidenceId, quote: quote?.quote })) };
 }
 
-/** What makes the candidate the same card: its identity, wording and, for a current card, its set and kind. */
+/** What makes the candidate the same card: its identity, wording, set and kind. */
 function cardIdentity(card, wording) {
-  // A current card has no variants; a card written by an earlier version keeps them as saved.
-  return { id: card.id, question: wording.question, ...(HAS_NEW_SHAPE(card) ? { set: card.set, kind: card.kind } : { variants: wording.variants }) };
+  return { id: card.id, question: wording.question, set: card.set, kind: card.kind };
 }
 
 /** The card's own question when it passes the question rule; a failing question leaves no wording. */
 function questionWording(card, context, evidence) {
-  // A card written by an earlier version keeps its catalog wording as it is.
-  if (!HAS_NEW_SHAPE(card)) return { question: card.question, variants: [...(Array.isArray(card.variants) ? card.variants : [])] };
   if (typeof card.question !== 'string') return null;
   const { researchText } = interviewQuestionContext(context);
   const careerText = interviewQuestionCareerText(evidence);

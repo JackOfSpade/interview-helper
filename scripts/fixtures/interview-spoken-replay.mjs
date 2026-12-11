@@ -1,9 +1,28 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { buildInterviewAnswerEvidence, interviewAnswerBankApplicationDigest } from '../../electron/ipc/interviewAnswerBank.js';
-import { legacyQuestionEntry } from '../../electron/ipc/interviewCardKinds.js';
 import { interviewQuestionFailure } from '../../electron/ipc/interviewQuestionText.js';
 import { deriveInterviewResumeConsistency } from '../../electron/ipc/interviewResumeCoverage.js';
+
+// The set and kind the recorded wording was given when it was replayed (the writer declares them on a current card).
+const RECORDED_SHAPE = new Map([
+  ['Describe your approach to leadership.', { set: 'posting', kind: 'leadership' }],
+  ['Tell me about your relevant experience.', { set: 'posting', kind: 'other' }],
+  ['Walk me through a project.', { set: 'general', kind: 'other' }],
+  ['Describe a challenge you faced.', { set: 'general', kind: 'problem' }],
+  ['How do you prioritize your work?', { set: 'posting', kind: 'priority' }],
+  ['How do you collaborate with others?', { set: 'general', kind: 'collaboration' }],
+  ['Walk me through a technical problem.', { set: 'posting', kind: 'problem' }],
+  ['Walk me through a decision.', { set: 'posting', kind: 'decision' }],
+  ['Tell me about something you learned.', { set: 'posting', kind: 'learning' }],
+  ['What strengths would you bring?', { set: 'general', kind: 'other' }],
+  ['Tell me about a result from your work.', { set: 'posting', kind: 'outcome' }],
+  ['How do you understand customer needs?', { set: 'posting', kind: 'customer-need' }],
+  ['Tell me about improving a process.', { set: 'posting', kind: 'process' }],
+  ['What would you like us to know about your experience?', { set: 'posting', kind: 'other' }],
+  ['How do you adapt to change?', { set: 'posting', kind: 'change' }],
+  ['Tell me about yourself.', { set: 'general', kind: 'intro' }],
+]);
 
 const data = JSON.parse(fs.readFileSync(new URL('./interview-spoken-replay.json', import.meta.url), 'utf8'));
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -56,16 +75,15 @@ export function interviewSpokenReplayFixture() {
   const responses = structuredClone(data.responses).map(({ recordedStep, cards }) => {
     // Retain the twelve-card replay shape while exercising the now-required
     // honest introduction fallback. The other recorded claim failures remain.
-    const introIntent = legacyQuestionEntry('Tell me about yourself.');
     const source = data.sources.find(item => item.key === 'source-07');
     const headline = { text: 'I built RPC APIs for the local warehouse database to provide controlled access.',
       evidenceIds: [source.key], quotes: [{ evidenceId: source.key, quote: source.text }] };
-    cards[cards.length - 1] = { id: cards.at(-1).id, question: introIntent.question, variants: [...introIntent.variants], set: introIntent.set, kind: introIntent.kind,
+    cards[cards.length - 1] = { id: cards.at(-1).id, question: 'Tell me about yourself.', variants: ['Walk me through your background.', 'Can you introduce yourself?'], set: 'general', kind: 'intro',
       headline, bullets: [], example: structuredClone(headline), thinEvidence: true,
       consistency: { consistentWithResume: false, resumeQuote: '' } };
     for (const card of cards) {
       // The recorded wording is read as the wording the writer chose, with the set and kind the fixed list gave it.
-      const entry = legacyQuestionEntry(card.question);
+      const entry = RECORDED_SHAPE.get(card.question);
       card.set = entry.set; card.kind = entry.kind;
       // Only variants the question check accepts are kept, as when a card is written (interviewQuestionText.js).
       card.variants = card.variants.filter(item => !interviewQuestionFailure(item, { set: entry.set }));

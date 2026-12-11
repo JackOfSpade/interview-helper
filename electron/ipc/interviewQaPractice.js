@@ -10,7 +10,6 @@
  */
 import crypto from 'node:crypto';
 import { normalizeQuestion } from './interviewQaStore.js';
-import { legacyKindOfQuestion } from './interviewCardKinds.js';
 
 export const PRACTICE_MAX_QUESTIONS = 40;
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -40,10 +39,11 @@ export const INTERVIEW_PRACTICE_ORDER_SCHEMA = Object.freeze({
   properties: { order: { type: 'array', maxItems: PRACTICE_MAX_QUESTIONS, items: { type: 'integer', minimum: 0, maximum: PRACTICE_MAX_QUESTIONS - 1 } } },
 });
 
-// The questions that are the introduction: those named in `opening`, or, when none is given, those saved in the old introduction wording.
+// The questions that are the introduction: those named in `opening`, none when `opening` is not given.
 function introductionIndices(questions, opening) {
-  const marked = Array.isArray(opening) ? new Set(opening.map(normalizeQuestion)) : null;
-  return questions.flatMap((question, index) => ((marked ? marked.has(normalizeQuestion(question)) : legacyKindOfQuestion(question) === 'intro') ? [index] : []));
+  if (!Array.isArray(opening)) return [];
+  const marked = new Set(opening.map(normalizeQuestion));
+  return questions.flatMap((question, index) => (marked.has(normalizeQuestion(question)) ? [index] : []));
 }
 
 /**

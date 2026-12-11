@@ -23,7 +23,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INTERVIEW_CARD_KIND_NAMES, legacyQuestionEntry } from './interviewCardKinds.js';
+import { INTERVIEW_CARD_KIND_NAMES } from './interviewCardKinds.js';
 
 const INTERVIEW_QA_DIRECTORY = 'interview-helper-qa';
 const STORE_VERSION = 1;
@@ -45,14 +45,12 @@ export const normalizeQuestion = value => String(value || '').normalize('NFKC').
 /**
  * Which tab a prepared card belongs to: `foundation` (the General tab, shared by
  * every interview) or `company` (the posting's tab). The answer writer says so
- * itself (`set`). A card written by an earlier version says nothing, and its
- * question is looked up in the legacy table; a question that is not in it is a
- * posting question, as it always was.
+ * itself (`set`). A card that says nothing is a posting question.
  */
 export function interviewQaSetOf(card) {
   if (card?.set === 'general') return 'foundation';
   if (card?.set === 'posting') return 'company';
-  return legacyQuestionEntry(card?.question)?.set === 'general' ? 'foundation' : 'company';
+  return 'company';
 }
 
 const text = (value, max) => typeof value === 'string' && value.length <= max && !hasControl(value);

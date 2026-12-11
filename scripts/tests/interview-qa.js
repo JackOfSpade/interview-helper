@@ -13,8 +13,10 @@ import { PARALLEL_RESEARCH_TOOLS, PARALLEL_EXHAUSTED_CODE, parallelBlocked, para
 import { planInterviewPracticeOrder, validatePracticeOrder } from '../../electron/ipc/interviewQaPractice.js';
 
 const statement = (text, evidenceIds = ['career-1']) => ({ text, evidenceIds, quotes: [] });
+// What the writer declares for the questions below; any other question is a posting question.
+const GENERAL_KINDS = new Map([['Tell me about yourself.', 'intro'], ['Walk me through a project.', 'other']]);
 const card = (id, question, headline) => ({
-  id, question, headline: statement(headline), bullets: [{ stage: 'point', ...statement(`${headline} bullet`) }],
+  id, question, set: GENERAL_KINDS.has(question) ? 'general' : 'posting', kind: GENERAL_KINDS.get(question) || 'other', headline: statement(headline), bullets: [{ stage: 'point', ...statement(`${headline} bullet`) }],
   example: statement(`${headline} example`), extensions: [], consistency: { consistentWithResume: true, resumeQuote: '' }, thinEvidence: false,
 });
 const bank = (...cards) => ({ cards });
@@ -26,14 +28,10 @@ async function userData(fn) {
 }
 
 export default [
-  { name: 'interview Q&A: the writer\'s set decides the tab, and a question saved in the old wording is still placed as it was', run() {
-    assert(interviewQaSetOf({ question: 'Tell me about yourself.' }) === 'foundation' && interviewQaSetOf({ question: 'tell me about yourself' }) === 'foundation');
-    assert(interviewQaSetOf({ question: 'Why are you interested in this company?' }) === 'company');
-    assert(interviewQaSetOf({ question: 'Something nobody has asked before?' }) === 'company', 'a question in neither list is a posting question, as before');
+  { name: 'interview Q&A: the writer\'s set decides the tab, and a card with no set is a posting question', run() {
+    assert(interviewQaSetOf({ question: 'Tell me about yourself.' }) === 'company' && interviewQaSetOf({ question: 'Why are you interested in this company?' }) === 'company', 'wording alone never places a card in General');
+    assert(interviewQaSetOf({ question: 'Something nobody has asked before?' }) === 'company');
     assert(interviewQaSetOf({ question: 'Tell me about yourself.', set: 'posting' }) === 'company' && interviewQaSetOf({ question: 'What is your name?', set: 'general' }) === 'foundation', 'the writer\'s own set wins over the wording');
-    for (const question of ['Walk me through a project.', 'What strengths would you bring?', 'Describe a challenge you faced.', 'How do you handle disagreement?', 'Tell me about something that did not go as planned.', 'How do you collaborate with others?']) {
-      assert(interviewQaSetOf({ question }) === 'foundation', `${question} stays General`);
-    }
     assert(!isAnsweredCard({ headline: { text: '' }, bullets: [], example: { text: '  ' } }));
     assert(isAnsweredCard({ headline: { text: '' }, bullets: [{ text: 'x' }], example: { text: '' } }));
   } },
@@ -277,12 +275,13 @@ export default [
   } },
   { name: 'interview practice: AI-planned order uses every question once with the introduction first', async run() {
     const questions = ['Why are you interested in this company?', 'Tell me about yourself.', 'Design a rate limiter.'];
-    assert.deepEqual(validatePracticeOrder({ order: [1, 0, 2] }, questions), [1, 0, 2]);
-    assert.throws(() => validatePracticeOrder({ order: [0, 1, 2] }, questions), /order-intro/);
-    assert.throws(() => validatePracticeOrder({ order: [1, 0] }, questions), /order-permutation/);
-    assert.throws(() => validatePracticeOrder({ order: [1, 1, 2] }, questions), /order-permutation/);
+    const opening = ['Tell me about yourself.'];
+    assert.deepEqual(validatePracticeOrder({ order: [1, 0, 2] }, questions, { opening }), [1, 0, 2]);
+    assert.throws(() => validatePracticeOrder({ order: [0, 1, 2] }, questions, { opening }), /order-intro/);
+    assert.throws(() => validatePracticeOrder({ order: [1, 0] }, questions, { opening }), /order-permutation/);
+    assert.throws(() => validatePracticeOrder({ order: [1, 1, 2] }, questions, { opening }), /order-permutation/);
     const prompts = [];
-    const ordered = await planInterviewPracticeOrder({ questions: [...questions, 'tell me about yourself'], company: 'Discord', callText: async (prompt, opts) => {
+    const ordered = await planInterviewPracticeOrder({ questions: [...questions, 'tell me about yourself'], opening, company: 'Discord', callText: async (prompt, opts) => {
       prompts.push(prompt); assert.equal(opts.claudeStage, 'qa-practice-order');
       assert.throws(() => opts.responseValidator({ order: [2, 1, 0] }), /order-intro/);
       return { order: [1, 0, 2] };
@@ -296,7 +295,7 @@ export default [
     assert.throws(() => validatePracticeOrder({ order: [0, 1, 2] }, own, { opening: [own[1]] }), /order-intro/);
     assert.deepEqual(validatePracticeOrder({ order: [0, 1, 2] }, own, { opening: [] }), [0, 1, 2], 'with no introduction named, nothing is forced first');
     assert.deepEqual(validatePracticeOrder({ order: [0, 1, 2] }, own), [0, 1, 2], 'free wording is not recognised as an introduction on its own');
-    assert.throws(() => validatePracticeOrder({ order: [0, 1, 2] }, questions), /order-intro/, 'with no opening given, the old wording is still recognised');
+    assert.deepEqual(validatePracticeOrder({ order: [0, 1, 2] }, questions), [0, 1, 2], 'with no opening given, the old introduction wording is not recognised');
     const planned = await planInterviewPracticeOrder({ questions: own, opening: [own[1]], company: 'Discord', callText: async (prompt, opts) => {
       assert.match(prompt, /introduction is index 1/u); assert.throws(() => opts.responseValidator({ order: [0, 1, 2] }), /order-intro/);
       return { order: [1, 2, 0] };

@@ -99,13 +99,13 @@ export default [
     },
   },
   {
-    name: 'interview interest: a why card is recognised by its kind, or by its legacy wording when it has none, never by free wording',
+    name: 'interview interest: a why card is recognised by its kind, never by its wording',
     run() {
       const evidence = [career('c', 'Built APIs.'), research('r', 'Cedar builds tools.')];
       const card = { question: 'What brings you here?', headline: line('I built APIs.', 'c'), bullets: [] };
       assert(interviewWhyCardFailures(card, evidence).length === 0, 'free wording with no kind is not a why card');
       assert(interviewWhyCardFailures({ ...card, kind: 'motivation', set: 'posting' }, evidence).length > 0, 'the writer\'s kind makes it one');
-      assert(interviewWhyCardFailures({ ...card, question: 'Why are you interested in this company?' }, evidence).length > 0, 'a card saved with the old wording is still one');
+      assert(interviewWhyCardFailures({ ...card, question: 'Why are you interested in this company?' }, evidence).length === 0, 'wording alone, with no kind, does not make a why card');
     },
   },
   {

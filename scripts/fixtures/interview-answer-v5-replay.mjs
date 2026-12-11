@@ -1,8 +1,23 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { buildInterviewAnswerEvidence, interviewAnswerBankApplicationDigest } from '../../electron/ipc/interviewAnswerBank.js';
-import { legacyQuestionEntry } from '../../electron/ipc/interviewCardKinds.js';
 import { interviewQuestionFailure } from '../../electron/ipc/interviewQuestionText.js';
+
+// The set and kind the recorded wording was given when it was replayed (the writer declares them on a current card).
+const RECORDED_SHAPE = new Map([
+  ['Tell me about yourself.', { set: 'general', kind: 'intro' }],
+  ['Tell me about your relevant experience.', { set: 'posting', kind: 'other' }],
+  ['Why are you interested in this role?', { set: 'posting', kind: 'motivation' }],
+  ['Why are you interested in this company?', { set: 'posting', kind: 'motivation' }],
+  ['Walk me through a project.', { set: 'general', kind: 'other' }],
+  ['Tell me about improving a process.', { set: 'posting', kind: 'process' }],
+  ['Tell me about a result from your work.', { set: 'posting', kind: 'outcome' }],
+  ['How do you adapt to change?', { set: 'posting', kind: 'change' }],
+  ['Walk me through a decision.', { set: 'posting', kind: 'decision' }],
+  ['Tell me about something you learned.', { set: 'posting', kind: 'learning' }],
+  ['What strengths would you bring?', { set: 'general', kind: 'other' }],
+  ['What would you like us to know about your experience?', { set: 'posting', kind: 'other' }],
+]);
 
 const data = JSON.parse(fs.readFileSync(new URL('./interview-answer-v5-replay.json', import.meta.url), 'utf8'));
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -53,7 +68,7 @@ export function interviewAnswerV5ReplayFixture() {
   for (const response of fixture.responses) for (const card of response.cards) {
     // The recording was made when questions came from a fixed list. The writer now says each card's set and kind;
     // the recorded wording is read as the wording the writer chose, with the set and kind that list gave it.
-    const entry = legacyQuestionEntry(card.question);
+    const entry = RECORDED_SHAPE.get(card.question);
     card.set = entry.set; card.kind = entry.kind;
     // Only variants the question check accepts are kept, as when a card is written (interviewQuestionText.js).
     card.variants = card.variants.filter(item => !interviewQuestionFailure(item, { set: entry.set }));

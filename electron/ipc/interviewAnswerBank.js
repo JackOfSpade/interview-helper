@@ -15,9 +15,8 @@ import { deriveInterviewCandorFlags, interviewClaimGuardFailures, isCareerTextEv
   interviewIntroRoleSummary } from './interviewSpokenClaims.js';
 import { deriveInterviewResumeConsistency, resumeCoverage } from './interviewResumeCoverage.js';
 import { interviewInterestFailures, interviewInterestReason, interviewWhyCardFailures } from './interviewInterest.js';
-import { INTERVIEW_CARD_KINDS, INTERVIEW_CARD_KIND_NAMES, INTERVIEW_CARD_SETS, HAS_NEW_SHAPE, cardFacts, cardKind, impliedQuestionKinds, isRequiredInterviewCard } from './interviewCardKinds.js';
+import { INTERVIEW_CARD_KINDS, INTERVIEW_CARD_KIND_NAMES, INTERVIEW_CARD_SETS, cardFacts, cardKind, impliedQuestionKinds, isRequiredInterviewCard } from './interviewCardKinds.js';
 import { interviewQuestionFailure, interviewQuestionContext, interviewQuestionCareerText } from './interviewQuestionText.js';
-import { INTERVIEW_LEGACY_QUESTION_CATALOG } from '../../src/utils/interviewAnswerQuestions.js';
 import { sha256Hex } from '../utils/sha256Hex.js';
 import { interviewAnswerRuleGuide } from './interviewAnswerRules.js';
 import { sanitizeInterviewExtensions, validateInterviewExtensionPoint } from './interviewAnswerExtensions.js';
@@ -65,9 +64,6 @@ function isNarrowInterviewWhyCard(card) {
   return cardKind(card) === 'motivation' && card.thinEvidence === true
     && Array.isArray(card.bullets) && card.bullets.length === 1;
 }
-
-// Cards written by earlier versions carry catalog wording and neither set nor kind.
-const LEGACY_QUESTIONS = new Map(INTERVIEW_LEGACY_QUESTION_CATALOG.map(item => [item.question, item]));
 
 const sha = sha256Hex;
 const canonicalQuestion = value => (typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : '');
@@ -336,7 +332,7 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
   }
   const factsOf = new Map(cards.map(card => [card, cardFacts(card)]));
   if (requireIntro && !cards.some(card => factsOf.get(card).kind === 'intro')) add('INTERVIEW_ANSWER_INTRO_REQUIRED', 'cards', 'include the required introduction (a card of kind intro); it cannot be omitted from a prepared bank.');
-  if (floors && cards.every(card => !factsOf.get(card).legacy)) {
+  if (floors) {
     for (const set of written) {
       const have = cards.filter(card => factsOf.get(card).set === set).length;
       if (have < MIN_SET_CARDS) add('INTERVIEW_ANSWER_SET_FLOOR', 'cards', `the ${set} set has ${have} cards; keep at least ${MIN_SET_CARDS} in each of the ${written.join(' and ')} ${written.length === 1 ? 'set' : 'sets'}.`);
@@ -357,43 +353,35 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
     const cardFields = ['id', 'question', 'headline', 'bullets', 'example', 'consistency', 'thinEvidence'];
     // Previously sealed v2 banks remain readable. New Prepare requests the
     // dedicated extensions field; its contents are bound by the same bank hash.
-    // A card says both its set and its kind, or neither (written by an earlier version).
-    // A current card has no variants; one sealed before they were dropped, and every catalog card, still carries them.
-    const shaped = (HAS_NEW_SHAPE(card) ? [...cardFields, 'set', 'kind'] : cardFields);
+    // A card says both its set and its kind.
+    // A current card has no variants; one sealed before they were dropped still carries them.
+    const shaped = [...cardFields, 'set', 'kind'];
     const hasLayout = plain(card) && Object.hasOwn(card, 'layout');
-    const withVariants = [...shaped, 'variants'];
-    const baseSets = HAS_NEW_SHAPE(card) ? [shaped, withVariants] : [withVariants];
+    const baseSets = [shaped, [...shaped, 'variants']];
     const fieldSets = baseSets.flatMap(fields => [fields, [...fields, 'extensions']]).flatMap(fields => [fields, [...fields, 'layout']]);
     if (!fieldSets.some(fields => exact(card, fields))) { add('INTERVIEW_ANSWER_CARD_SHAPE', at, 'use exactly the required card fields, including the set, the kind, the evidence warning flag, the layout and optional extensions array.'); continue; }
     if (hasLayout && !CARD_LAYOUTS.includes(card.layout)) { add('INTERVIEW_ANSWER_CARD_SHAPE', `${at}.layout`, `use one layout of ${CARD_LAYOUTS.join(', ')}.`); continue; }
     if (!CARD_ID.test(card.id || '') || cardIds.has(card.id)) add('INTERVIEW_ANSWER_CARD_ID', `${at}.id`, 'use a unique bounded card ID.');
     cardIds.add(card.id);
     const facts = factsOf.get(card);
-    if (facts.legacy) {
-      const catalog = LEGACY_QUESTIONS.get(card.question);
-      if (!text(card.question, MAX_QUESTION) || !catalog || questions.has(canonicalText(card.question))) add('INTERVIEW_ANSWER_QUESTION', `${at}.question`, 'copy one unique question verbatim from the host catalog.');
-      if (!list(card.variants, 8, value => text(value, MAX_QUESTION) && catalog?.variants.includes(value)) || card.variants.length < 1
-        || new Set(card.variants).size !== card.variants.length) add('INTERVIEW_ANSWER_VARIANTS', `${at}.variants`, 'copy only distinct variants listed for this question.');
-    } else {
-      if (sets && INTERVIEW_CARD_SETS.includes(card.set) && !written.includes(card.set)) {
-        add('INTERVIEW_ANSWER_CARD_KIND', `${at}.set`, `this Prepare writes only the ${written.join(' and ')} ${written.length === 1 ? 'set' : 'sets'}; the ${card.set} set is already saved, so write no ${card.set} card.`);
-      } else if (!INTERVIEW_CARD_SETS.includes(card.set) || !INTERVIEW_CARD_KIND_NAMES.includes(card.kind)
-        || card.kind === 'intro' && card.set !== 'general' || card.kind === 'motivation' && card.set !== 'posting') {
-        add('INTERVIEW_ANSWER_CARD_KIND', `${at}.kind`, `use set ${INTERVIEW_CARD_SETS.join(' or ')} and one kind of ${INTERVIEW_CARD_KIND_NAMES.join(', ')}; an intro is in the general set and a motivation card in the posting set.`);
-      } else if (card.kind === 'intro' && ++introCards > 1) add('INTERVIEW_ANSWER_CARD_KIND', `${at}.kind`, 'keep exactly one introduction (kind intro).');
-      else if (card.kind === 'other' && questionContext) {
-        // Judged only where a set is written: a stored card keeps the kind it was sealed with.
-        const asked = impliedQuestionKinds([card.question]);
-        if (asked.length) add('INTERVIEW_ANSWER_CARD_KIND', `${at}.kind`, `the question asks for a ${asked.join(' or ')} answer, which kind "other" does not check; reword it so it asks for none of that, or the card is dropped.`);
-      }
-      const wording = (value, field) => {
-        if (!text(value, MAX_QUESTION_TEXT)) return `${field} must be text of at most ${MAX_QUESTION_TEXT} characters`;
-        return questionContext ? interviewQuestionFailure(value, { set: card.set, researchText: questionContext.researchText, careerText }) : null;
-      };
-      const questionReason = wording(card.question, 'the question');
-      if (questionReason || questions.has(canonicalText(card.question))) add('INTERVIEW_ANSWER_QUESTION', `${at}.question`, `${questionReason ? `question ${JSON.stringify(card.question)} ${questionReason}` : 'repeats the question of another card'}; write a plain question a stranger could ask, naming no figure, employer, product, person or personal past.`);
-      // A card sealed before variants were dropped may still carry them; their contents are not read.
+    if (sets && INTERVIEW_CARD_SETS.includes(card.set) && !written.includes(card.set)) {
+      add('INTERVIEW_ANSWER_CARD_KIND', `${at}.set`, `this Prepare writes only the ${written.join(' and ')} ${written.length === 1 ? 'set' : 'sets'}; the ${card.set} set is already saved, so write no ${card.set} card.`);
+    } else if (!INTERVIEW_CARD_SETS.includes(card.set) || !INTERVIEW_CARD_KIND_NAMES.includes(card.kind)
+      || card.kind === 'intro' && card.set !== 'general' || card.kind === 'motivation' && card.set !== 'posting') {
+      add('INTERVIEW_ANSWER_CARD_KIND', `${at}.kind`, `use set ${INTERVIEW_CARD_SETS.join(' or ')} and one kind of ${INTERVIEW_CARD_KIND_NAMES.join(', ')}; an intro is in the general set and a motivation card in the posting set.`);
+    } else if (card.kind === 'intro' && ++introCards > 1) add('INTERVIEW_ANSWER_CARD_KIND', `${at}.kind`, 'keep exactly one introduction (kind intro).');
+    else if (card.kind === 'other' && questionContext) {
+      // Judged only where a set is written: a stored card keeps the kind it was sealed with.
+      const asked = impliedQuestionKinds([card.question]);
+      if (asked.length) add('INTERVIEW_ANSWER_CARD_KIND', `${at}.kind`, `the question asks for a ${asked.join(' or ')} answer, which kind "other" does not check; reword it so it asks for none of that, or the card is dropped.`);
     }
+    const wording = (value, field) => {
+      if (!text(value, MAX_QUESTION_TEXT)) return `${field} must be text of at most ${MAX_QUESTION_TEXT} characters`;
+      return questionContext ? interviewQuestionFailure(value, { set: card.set, researchText: questionContext.researchText, careerText }) : null;
+    };
+    const questionReason = wording(card.question, 'the question');
+    if (questionReason || questions.has(canonicalText(card.question))) add('INTERVIEW_ANSWER_QUESTION', `${at}.question`, `${questionReason ? `question ${JSON.stringify(card.question)} ${questionReason}` : 'repeats the question of another card'}; write a plain question a stranger could ask, naming no figure, employer, product, person or personal past.`);
+    // A card sealed before variants were dropped may still carry them; their contents are not read.
     if (typeof card.question === 'string') questions.add(canonicalText(card.question));
     const narrowRequired = isNarrowRequiredInterviewCard(card);
     const narrowWhy = isNarrowInterviewWhyCard(card);
@@ -577,7 +565,7 @@ export function validateInterviewAnswerDraft(value, targets, { sets } = {}) {
   }
   if (!targets) {
     if (written.includes('general') && !value.cards.some(card => cardFacts(card).kind === 'intro')) add('INTRO_REQUIRED', 'the draft omitted the required introduction; include one card of kind intro.');
-    if (value.cards.every(card => plain(card) && HAS_NEW_SHAPE(card))) {
+    if (value.cards.every(plain)) {
       for (const set of written) {
         const have = value.cards.filter(card => card?.set === set).length;
         if (have < MIN_SET_CARDS) add('SET_FLOOR', `the ${set} set has ${have} cards; keep at least ${MIN_SET_CARDS} in each of the ${written.join(' and ')} ${written.length === 1 ? 'set' : 'sets'}.`);
@@ -710,7 +698,7 @@ export function isInterviewAnswerBank(bank, bindings = {}) {
       || new Set(bank.droppedQuestions).size !== bank.droppedQuestions.length
       || bank.droppedQuestions.some(question => bank.cards?.some(card => card.question === question)))) return false;
     // A bank written for the posting tab alone holds no introduction: the opening was already saved.
-    const requireIntro = !Array.isArray(bank.cards) || bank.cards.some(card => { const facts = cardFacts(card); return facts.legacy || facts.set === 'general'; });
+    const requireIntro = !Array.isArray(bank.cards) || bank.cards.some(card => { const facts = cardFacts(card); return facts.set === 'general'; });
     const used = checkCards(bank.cards, bank.evidence, { resume: bindings.bundle?.applicationPositioning?.resume, verifyResume: !!bindings.bundle, requireIntro });
     if (used.size !== bank.evidence.length) return false;
     const expected = {

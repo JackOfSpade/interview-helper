@@ -1,6 +1,5 @@
 import { assert } from './testHelpers.js';
 import { interviewQuestionFailure, interviewQuestionContext, interviewQuestionCareerText } from '../../electron/ipc/interviewQuestionText.js';
-import { INTERVIEW_LEGACY_QUESTION_CATALOG } from '../../src/utils/interviewAnswerQuestions.js';
 
 const CAREER = 'Registered Nurse at Mercy Hospital. Skills: Patient Education, Leadership, Communication, Time Management. Defined KPIs and OKRs; partnered with HR; improved ROI of the CRM rollout; ran QA with the ER staff. Bachelor of Science in Education, Ohio State University. Built dashboards in PostgreSQL and Epic.';
 const general = text => interviewQuestionFailure(text, { set: 'general', careerText: CAREER });
@@ -11,16 +10,6 @@ const posting = (text, careerText = '') => interviewQuestionFailure(text, { set:
 // shape. It does not read grammar, so a question that assumes a past ("Why did you leave the team?")
 // passes; the writer's prompt asks for questions a stranger could ask.
 export default [
-  {
-    name: 'interview question text: every question and variant of the earlier fixed list passes',
-    run() {
-      const failing = [];
-      for (const item of INTERVIEW_LEGACY_QUESTION_CATALOG) for (const wording of [item.question, ...item.variants]) {
-        if (interviewQuestionFailure(wording, { set: item.set })) failing.push(wording);
-      }
-      assert(failing.length === 0, `no catalog wording is refused: ${JSON.stringify(failing)}`);
-    },
-  },
   {
     name: 'interview question text: ordinary questions pass in the shared set, whatever the career text holds',
     run() {

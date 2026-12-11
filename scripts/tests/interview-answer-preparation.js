@@ -803,7 +803,7 @@ export default [
           emptyQaScopes: async () => [...empty],
           loadStoredQa: async () => ({ foundation: { cards: [{ question: 'What do you want to be asked about first?' }, { question: 'Tell me about yourself.' }] }, company: { cards: [] } }),
           mapDisclosures: async request => { disclosure = request; return []; },
-          // What the Q&A files hold after the fill: the introduction carries the writer's kind; a hand-typed catalog question has none.
+          // What the Q&A files hold after the fill: the introduction carries the writer's kind; a hand-typed question has none.
           fillQa: async () => ({ foundation: { cards: [{ question: value.cards[11].question, kind: 'intro' }, { question: value.cards[4].question, kind: 'other' }] }, company: { cards: [{ question: 'Tell me about yourself.' }, { question: value.cards[2].question }] } }),
           fillApproaches: async () => {}, fillGaps: async () => {}, fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }),
           preparePractice: async request => { practice = request; } });
@@ -819,8 +819,8 @@ export default [
         await run({ ...args, reuseExisting: false });
         assert(JSON.stringify(disclosure.foundationQuestions) === JSON.stringify(saved) && disclosure.companyQuestions.length === 12,
           'with General already written, a reported question is matched with the saved General cards');
-        assert(practice.opening.length === 2 && practice.opening.includes(value.cards[11].question) && practice.opening.includes('Tell me about yourself.')
-          && practice.questions.length === 4, 'the practice order is told which questions are the introduction: by kind, or by the old wording when a card has no kind');
+        assert(practice.opening.length === 1 && practice.opening.includes(value.cards[11].question)
+          && practice.questions.length === 4, 'the practice order is told which questions are the introduction: by kind alone, never by wording');
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
     },
   },

@@ -17,8 +17,6 @@ import {
 } from '../../electron/ipc/interviewAnswerBank.js';
 import crypto from 'node:crypto';
 import { resumeCoverage } from '../../electron/ipc/interviewResumeCoverage.js';
-import { INTERVIEW_LEGACY_QUESTION_CATALOG as CATALOG } from '../../src/utils/interviewAnswerQuestions.js';
-import { cardKind } from '../../electron/ipc/interviewCardKinds.js';
 import { validateResponseSchema } from '../../electron/ipc/schemaValidation.js';
 
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -57,7 +55,7 @@ function statement(evidence, firstPerson = false) {
   return { text: firstPerson ? `I ${evidence.text[0].toLowerCase()}${evidence.text.slice(1)}` : evidence.text,
     evidenceIds: [evidence.id], quotes: [{ evidenceId: evidence.id, quote: evidence.text }] };
 }
-function legacyResponseFixture(context) {
+function baseCardsFixture(context) {
   const evidence = buildInterviewAnswerEvidence(context);
   const career = evidence.find(item => item.entityId === 'achievement-1');
   const claim = (source, value) => ({ ...statement(source), text: value });
@@ -70,8 +68,7 @@ function legacyResponseFixture(context) {
       `I reviewed the ${topic} guide with the staff.`,
     ] : ['I interviewed staff about the onboarding setup requirements.', 'I created a setup research guide for the onboarding project.'];
     return {
-      id: `card-${index + 1}`, question: CATALOG[index || 23].question,
-      variants: [...CATALOG[index || 23].variants], thinEvidence: true,
+      id: `card-${index + 1}`, thinEvidence: true,
       headline: claim(source, headline), bullets: bullets.map(value => ({ stage: 'point', ...claim(source, value) })),
       example: claim(source, index ? `I automated the ${topic} status reports for the ${topic} system.` : 'I reviewed onboarding feedback with staff about the setup guide.'), consistency: index ? { consistentWithResume: false, resumeQuote: '' } : { consistentWithResume: true, resumeQuote: career.text },
     };
@@ -79,14 +76,12 @@ function legacyResponseFixture(context) {
   const research = evidence.find(item => item.kind === 'research');
   for (const index of [2, 3]) cards[index].headline = claim(research, `This ${index === 2 ? 'role' : 'company'} interests me because Cedar serves research teams with a shared library.`);
   const intro = cards[7];
-  intro.question = CATALOG[0].question;
-  intro.variants = [...CATALOG[0].variants];
   intro.bullets = [{ stage: 'point', ...claim(evidence.find(item => item.entityId === 'achievement-3'), 'I built a reporting dashboard at Birch Works for the support team.') },
     { stage: 'point', ...claim(research, 'This role interests me because Cedar serves research teams with a shared library.') }];
   return { cards };
 }
 // Questions in the writer's own words, one per fixture card: the set, the kind and the wording the
-// current writer returns. The legacy fixture above is what earlier versions sealed.
+// current writer returns.
 const OWN_WORDING = [
   ['posting', 'other', 'What else would help us understand how you approach onboarding research?', ['Is there anything about your research work you want us to hear?', 'What should we know about how you work with research teams?']],
   ['posting', 'other', 'Which of your experiences fits this product manager role best?', ['What experience could you bring to this role?', 'Which parts of your background apply here?']],
@@ -102,8 +97,7 @@ const OWN_WORDING = [
   ['posting', 'process', 'Tell me about a process you made better.', ['How do you improve the way a team works?', 'What does a good before-and-after process change look like to you?']],
 ];
 function responseFixture(context) {
-  const legacy = legacyResponseFixture(context);
-  return { cards: legacy.cards.map((card, index) => {
+  return { cards: baseCardsFixture(context).cards.map((card, index) => {
     const [set, kind, question] = OWN_WORDING[index];
     // The fields in the order the writer returns them (no variants: the writer no longer writes any).
     const { id, headline, bullets, example, extensions, consistency, thinEvidence } = card;
@@ -140,7 +134,7 @@ export default [
     name: 'interview answer bank: extensions are no longer required of a draft while the schema keeps them explicit and sealed cards remain readable',
     run() {
       const context = contextFixture(); const value = responseFixture(context);
-      assert(isInterviewAnswerBank(validateInterviewAnswerBank(value, context)), 'legacy sealed shape remains readable without implicit example promotion');
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(value, context)), 'a sealed shape remains readable without implicit example promotion');
       assert(value.cards.every(card => !Object.hasOwn(card, 'extensions')), 'the fixture omits every extension field');
       assert(validateInterviewAnswerDraft(value, undefined).cards.length === 12, 'a draft with no extensions field is accepted');
       value.cards.forEach(card => { card.extensions = []; });
@@ -743,9 +737,6 @@ export default [
       const prompt = interviewAnswerBankPrompt({ ...context, evidence });
       const card = responseFixture(context).cards[1];
       const repair = interviewAnswerRepairPrompt({ ...context, evidence, cards: [card], failures: [{ rule: 'INTERVIEW_ANSWER_QUESTION', path: 'cards[0].question', instruction: 'x', cardId: card.id }] });
-      for (const entry of CATALOG) for (const wording of [entry.question, ...entry.variants]) {
-        assert(!prompt.includes(wording) && !repair.includes(wording), `the earlier fixed question ${JSON.stringify(wording)} is never offered to the writer`);
-      }
       assert(!/interests me because/iu.test(prompt) && !/interests me because/iu.test(repair), 'no opening for an interest line is quoted to the writer');
       for (const word of ['"posting"', '"general"', 'KINDS:', 'motivation', 'customer-need', 'exactly one intro card']) assert(prompt.includes(word), `the prompt names ${word}`);
       assert(!prompt.includes('HOST QUESTION CATALOG') && !repair.includes('repair-catalog'), 'the catalog blocks are gone from both prompts');
@@ -835,33 +826,15 @@ export default [
     },
   },
   {
-    name: 'interview answer bank: a bank sealed by an earlier version (catalog wording, no set or kind) still seals, reloads and keeps its rules',
-    run: async () => {
-      const context = contextFixture(); const legacy = legacyResponseFixture(context);
-      const bank = validateInterviewAnswerBank(legacy, context);
-      assert(isInterviewAnswerBank(bank, context) && bank.cards.every(card => !('set' in card) && !('kind' in card)), 'a legacy bank validates as written');
-      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-answer-bank-legacy-'));
-      try {
-        const sealed = await publishInterviewAnswerBank({ bank, userDataPath: root });
-        assert((await loadInterviewAnswerBank({ ...sealed, userDataPath: root, ...context }))?.cards.length === 12, 'a legacy sealed set reloads against its sources');
-      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
-      for (const [reason, mutate] of [
-        ['a question outside the catalog', value => { value.cards[0].question = 'What did you do at Imaginary Corp?'; }],
-        ['variants of another question', value => { value.cards[0].variants = [...CATALOG[1].variants]; }],
-        ['a repeated question', value => { value.cards[1].question = value.cards[0].question; }],
-      ]) {
-        const value = legacyResponseFixture(context); mutate(value);
-        rejects(value, context, reason);
+    name: 'interview answer bank: a card that declares neither set nor kind is rejected',
+    run: () => {
+      const context = contextFixture();
+      for (const field of ['set', 'kind']) {
+        const value = responseFixture(context); delete value.cards[0][field];
+        assert(rejects(value, context, `no ${field}`).correctionRuleIds.includes('INTERVIEW_ANSWER_CARD_SHAPE'), `a card without its ${field} fails the card shape rule`);
       }
-      const noIntro = legacyResponseFixture(context); noIntro.cards = noIntro.cards.filter(card => card.question !== CATALOG[0].question);
-      assert(rejects(noIntro, context, 'legacy intro').correctionRuleIds.includes('INTERVIEW_ANSWER_INTRO_REQUIRED'), 'a legacy set still needs its introduction');
-      const lopsided = legacyResponseFixture(context);
-      assert(isInterviewAnswerBank(validateInterviewAnswerBank(lopsided, context)), 'no set floors apply to a legacy-shaped set');
-      // The legacy project walkthrough keeps its narrow-required form; kinds read through the legacy table.
-      assert(cardKind(bank.cards[4]) === 'other' && cardKind(bank.cards[7]) === 'intro' && cardKind(bank.cards[2]) === 'motivation', 'a legacy card is read through the legacy table');
-      const narrowProject = structuredClone(legacyResponseFixture(context).cards[4]);
-      narrowProject.thinEvidence = true; narrowProject.bullets = [narrowProject.bullets[0]]; narrowProject.headline.text = narrowProject.bullets[0].text;
-      assert(!inspectInterviewAnswerCards([narrowProject], context).failures.some(issue => issue.rule === 'INTERVIEW_ANSWER_BULLETS'), 'a narrowed legacy project card keeps loading');
+      const neither = responseFixture(context); delete neither.cards[0].set; delete neither.cards[0].kind;
+      assert(rejects(neither, context, 'neither').correctionRuleIds.includes('INTERVIEW_ANSWER_CARD_SHAPE'), 'a card that declares neither set nor kind fails the card shape rule');
     },
   },
   {
