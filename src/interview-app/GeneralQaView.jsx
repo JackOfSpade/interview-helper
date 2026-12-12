@@ -63,6 +63,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const [firstLoad, setFirstLoad] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
+  const [recallStates, setRecallStates] = useState({});
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [adding, setAdding] = useState(false);
@@ -132,6 +133,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     return cards.filter(card => matches(card, needle) && (activeFilter === 'all' || FILTER_TEST[activeFilter](card)));
   }, [cards, query, activeFilter, showSearch]);
   const selected = adding ? null : visibleCards.find(card => card.id === selectedId) || visibleCards[0] || null;
+  const selectedAnswer = typeof selected?.answer === 'string' ? selected.answer : '';
+  const selectedRecall = selected ? recallStates[selected.id] : null;
+  const selectedHiddenParts = selectedRecall?.answer === selectedAnswer ? selectedRecall.hiddenParts : [];
 
   const guarded = async operation => {
     if (readOnly || mutating.current) throw new Error('General Q&A is busy. Try again in a moment.');
@@ -394,7 +398,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       <div ref={detailRef} className="min-h-0 min-w-0 scroll-mt-4 lg:overflow-y-auto" aria-label="Selected question" role="region">
         <div className="[&_.text-xs]:text-[0.8125rem] [&_.text-xs]:leading-5">
           {adding && <CardForm scope="foundation" card={NEW_CARD} busy={busy || readOnly} onCancel={() => setAdding(false)} onSave={async draft => { await mutate('add', 'foundation', draft); setAdding(false); }} />}
-          {!adding && selected && <QaCard key={selected.id} card={selected} scope="foundation" company="" links={[]} mutate={mutate} busy={busy} readOnly={readOnly} alwaysOpen onDeleted={afterDelete} />}
+          {!adding && selected && <QaCard key={selected.id} card={selected} scope="foundation" company="" links={[]} mutate={mutate} busy={busy} readOnly={readOnly} alwaysOpen onDeleted={afterDelete}
+            recallHiddenParts={selectedHiddenParts} onRecallChange={hiddenParts => setRecallStates(previous => ({ ...previous, [selected.id]: { answer: selectedAnswer, hiddenParts } }))} />}
           {!adding && !selected && !empty && <p className="p-3 text-sm text-white/50">Choose a question to read its answer.</p>}
         </div>
       </div>

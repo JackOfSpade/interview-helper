@@ -99,11 +99,23 @@ export default [
           const open = detail(window);
           assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. answer') && !open.textContent.includes('Question variants') && !open.textContent.includes('Walk me through your résumé.') && !open.querySelector('details'), 'the detail shows the selected card in full and no question variants');
           const answerList = open.querySelector('[data-testid="qa-answer"] ul');
-          assert(answerList && answerList.querySelectorAll('li').length === 2 && answerList.textContent === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
+          assert(answerList && answerList.querySelectorAll('li').length === 2 && [...answerList.querySelectorAll('[data-testid="qa-answer-part-text"]')].map(item => item.textContent).join('') === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
+          const hideFirstBullet = open.querySelector('[aria-label="Hide bullet 1"]');
+          assert(hideFirstBullet && button(open, 'Hide all') && button(open, 'Show all'), 'every answer starts revealed and offers whole-answer and per-cue controls');
+          await act(bundle, async () => { hideFirstBullet.click(); });
+          assert(!open.textContent.includes('g1 first') && open.textContent.includes('g1 second'), 'hiding one bullet leaves the other recall cues visible');
           assert(!body(window).includes('Thin evidence') && !open.textContent.includes('Example') && !open.textContent.includes('Approach reminders'), 'the old thin-evidence, Example and approach parts are gone');
           assert(button(open, 'Edit') && button(open, 'Delete'), 'the detail offers Edit and Delete');
           await act(bundle, async () => { options(window)[1].click(); });
           assert(detail(window).querySelector('h3').textContent === 'What is your biggest weakness?' && detail(window).textContent.includes('No prepared answer yet. Write your own answer here.'), 'clicking a row selects it');
+          await act(bundle, async () => { options(window)[0].click(); });
+          assert(!detail(window).textContent.includes('g1 first') && detail(window).textContent.includes('g1 second'), 'a question keeps its hidden cues when the user selects another question and returns');
+          await act(bundle, async () => { detail(window).querySelector('[aria-label="Show bullet 1"]').click(); });
+          assert(detail(window).textContent.includes('g1 first'), 'a hidden cue can be revealed independently');
+          await act(bundle, async () => { button(detail(window), 'Hide all').click(); });
+          assert(!detail(window).textContent.includes('g1 first') && !detail(window).textContent.includes('g1 second') && !detail(window).textContent.includes('Tell me about yourself. answer'), 'Hide all conceals paragraphs and bullets');
+          await act(bundle, async () => { button(detail(window), 'Show all').click(); });
+          assert(detail(window).textContent.includes('g1 first') && detail(window).textContent.includes('g1 second') && detail(window).textContent.includes('Tell me about yourself. answer'), 'Show all restores every answer part');
         } finally { await unmount(bundle, root); }
       });
     },

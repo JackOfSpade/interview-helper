@@ -145,7 +145,6 @@ function plainArgs(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Practice call requires a valid request.');
   return value;
 }
-const STEERING_MAX_CHARS = 1000;
 /** The candidate's optional steering text; kept apart from the strict six-key load args. */
 function steeringText(value) {
   if (value === undefined || value === null) return '';
@@ -155,11 +154,6 @@ function steeringText(value) {
     throw error;
   }
   const trimmed = value.trim();
-  if (trimmed.length > STEERING_MAX_CHARS) {
-    const error = new TypeError(`Practice call steering must be at most ${STEERING_MAX_CHARS} characters.`);
-    error.code = 'practice-call-args';
-    throw error;
-  }
   return trimmed;
 }
 function sha256(value) { return createHash('sha256').update(String(value)).digest('hex'); }

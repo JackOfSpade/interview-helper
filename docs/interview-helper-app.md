@@ -277,6 +277,10 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   2026-12-10 only) extension points after "If there is time:". The practice
   call and its review read the same text (`preparedAnswerText` prefers
   `answer`).
+- **Recall practice.** Answer cards start fully revealed. Hide or show each
+  paragraph, bullet or numbered step independently, or hide/show the whole
+  answer. On General Q&A, each card keeps its hidden cues while selecting
+  other questions during the open page.
 - **The writer chooses the layout (2026-12-10, owner's request: better cue
   cards).** Each card has a `layout` the writer picks: `points` (an opening
   line, then bullets), `steps` (an opening line, then numbered steps) or

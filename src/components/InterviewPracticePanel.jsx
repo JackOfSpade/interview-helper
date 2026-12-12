@@ -198,7 +198,7 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
             // Always editable: the text only takes effect at Start, so typing it while a call cannot start yet is harmless.
             ? <label className="block space-y-1">
               <span className="text-[11px] font-medium text-white/60">Focus</span>
-              <textarea className="nodrag w-full max-w-md rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/40" rows={2} maxLength={1000} value={steeringText} onChange={event => setSteeringText(event.target.value)} placeholder="e.g. a first recruiter screen, light on technical questions" autoFocus={!steeringText} />
+              <textarea className="nodrag w-full max-w-md rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/40" rows={2} value={steeringText} onChange={event => setSteeringText(event.target.value)} placeholder="e.g. a first recruiter screen, light on technical questions" autoFocus={!steeringText} />
             </label>
             : <p><button type="button" className="nodrag text-[11px] text-violet-200 underline" onClick={() => setFocusOpen(true)}>Add a focus</button></p>}
         </>}
