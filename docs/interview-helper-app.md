@@ -199,11 +199,23 @@ verified facts).
   the host. One deterministic check stays, `INTERVIEW_ANSWER_NUMBER`: a digit
   figure in a spoken line must appear in the evidence (written and repaired
   cards only; stored banks load as before). Compiled-profile banks keep the old
-  prompt and checks. Career-text answers are point then proof, adapted from the
-  cover letter writer: the opening line is the main point and the lines after it
-  prove it with the specific work, in proportion to what each job shows. True but
+  prompt and checks. Career-text answers about background, strengths,
+  preferences and ways of working are point then proof, adapted from the cover
+  letter writer: the opening line is the main point and the lines after it prove
+  it with the specific work, in proportion to what each job shows. A question
+  about a time something happened is a story instead (owner's request,
+  2026-12-13): situation, difficulty, what was done and why, what came of it and
+  the lesson. It departs from the cover letter, which leaves trouble out: the
+  difficulty is stated plainly and is real but not disqualifying, a mistake is
+  the person's own, the other side of a disagreement has a sensible case, and a
+  weakness really costs something. True but
   irrelevant background (team size, where an employer is) is left out unless the
-  question asks for it, and shared work says what the person's own part was.
+  question asks for it, and shared work says what the person's own part was (2026-12-13:
+  in words that name what was built, decided or handled; "with another engineer"
+  alone is not enough). An answer also states outright what the question turns on
+  (the stakes, the difference made, how something was found out, what was
+  learned, what came of a story), and the General set always has a disagreement,
+  a mistake or setback, critical feedback and a weakness card.
 - Practice interviewers get the whole text. The practice call greets the
   candidate by the name stated near the top of the text, when there is one.
 - **The job is never fitted to the candidate** (owner's request, 2026-11-19).
@@ -301,12 +313,15 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   second paragraph. **Key points**: `cardCueText` returns `- ` recall cues, one
   keyword phrase per spoken line in speaking order, then approach reminders and
   (cards written before 2026-12-10 only) extension points, which are notes and
-  never in the full answer. The writer returns a `cues` array (1–8 words, at
+  never in the full answer. A reminder is shown without its example line
+  (2026-12-13: the examples made Key points longer than the answer). The writer returns a `cues` array (1–8 words, at
   most 70 characters each); it is optional when read. Stored cues are used
   only when there is one per spoken line. A cue is used when every number and
-  capitalised word in it, and most of its words of 4+ letters, come from its
-  line (a word may share just its first four letters), which guards against
-  invented facts; a line whose cue fails gets a deterministic cue
+  capitalised word in it, and at least one of its words of 4+ letters, come
+  from its line (a word may share just its first four letters), which guards
+  against invented names and figures and cues for another line (2026-12-13: it
+  asked for most of the words, and good paraphrased cues were replaced by
+  chopped-up text); a line whose cue fails gets a deterministic cue
   (leading "At/In/When/While", pronouns, articles, auxiliaries and filler
   dropped, first seven words kept). Old cards show these fallback cues until
   written again. A card with a written answer has no cues. Research basis:

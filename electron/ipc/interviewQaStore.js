@@ -101,8 +101,9 @@ function fallbackCue(line) {
 }
 const wordsOf = value => String(value).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /**
- * A stored cue is trusted when it is short, clean, and its facts come from its line: every number and every
- * capitalised word (a name, system or tool), and most of its words of 4+ letters. Joiners such as "→" are not words.
+ * A stored cue is trusted when it is short, clean, and belongs to its line: every number and every capitalised
+ * word (a name, system or tool) is in the line, and at least one of its words of 4+ letters is. A cue may
+ * reword the rest: a paraphrase recalls a line better than the chopped-up fallback. Joiners such as "→" are not words.
  */
 function validCue(cue, line) {
   if (typeof cue !== 'string' || !cue.trim() || cue.length > 70 || hasControl(cue)) return false;
@@ -112,12 +113,12 @@ function validCue(cue, line) {
   const named = (cue.match(/\p{Lu}[\p{L}\p{N}]*|\p{N}+/gu) || []).flatMap(wordsOf);
   if (!named.every(inLine)) return false;
   const long = wordsOf(cue).filter(word => word.length >= 4 && /\p{L}/u.test(word));
-  return long.filter(inLine).length * 2 > long.length || long.length === 0;
+  return long.length === 0 || long.some(inLine);
 }
 
 /**
  * The recall cues of a generated card as "- " lines, one per spoken line, then its approach reminders and extension
- * points (notes, not speech). Stored `cues` are used when there is one per spoken line; a line whose cue fails
+ * points (notes, not speech). A reminder is shown without its stored example line, which would repeat the answer. Stored `cues` are used when there is one per spoken line; a line whose cue fails
  * validCue gets a deterministic fallback cue. A card with a written answer has none ('').
  */
 export function cardCueText(card) {
@@ -126,7 +127,7 @@ export function cardCueText(card) {
   const stored = Array.isArray(card?.cues) && card.cues.length === lines.length ? card.cues : [];
   const cues = lines.map((line, index) => (validCue(stored[index], line) ? stored[index].trim() : fallbackCue(line))).filter(Boolean);
   const seen = new Set(lines);
-  const approach = approachOf(card).filter(item => !seen.has(item.text)).map(item => item.text + (item.example ? ` (e.g. ${item.example})` : ''));
+  const approach = approachOf(card).map(item => item.text).filter(line => !seen.has(line));
   const extensions = (Array.isArray(card?.extensions) ? card.extensions : []).map(statementText).filter(line => line && !seen.has(line));
   return [...cues, ...approach, ...extensions].map(line => `- ${line}`).join('\n');
 }

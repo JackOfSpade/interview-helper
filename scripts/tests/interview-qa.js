@@ -245,6 +245,8 @@ export default [
     assert.equal(interviewClaudeStage('interview-answer-bank', 'qa-card-repair'), 'qa-card-repair');
     assert.equal(interviewClaudeStage('interview-answer-bank'), 'qa-write');
     assert.deepEqual(firstJsonObject('Sure: {"a":"b}"} trailing'), { a: 'b}' });
+    assert.throws(() => firstJsonObject('```json\n{"a":["b.","]}],\n"c":1}\n```'), /not one complete JSON object: Bad control character.*The text there: .*b\./u, 'a stray quote is reported as the parse error and its place, not as a cut-off reply');
+    assert.throws(() => firstJsonObject('{"a":"cut'), /not one complete JSON object: Unterminated string/u);
     const runs = [];
     const research = [];
     let replies = ['not json', '{"ok":false}', '{"ok":true}'];
@@ -692,8 +694,8 @@ export default [
     assert.equal(cardAnswerText(structured), 'I lead calmly. Split the work. Fix the riskiest part.\n\nAt Acme I fixed the import.', 'the spoken answer is prose; approach and extensions are notes, not speech');
     assert.equal(cardCueText(structured), [
       '- lead calmly', '- Split work', '- Fix riskiest part', '- Acme fixed import',
-      '- Say what will slip (e.g. We cut a feature.)', '- Stay calm', '- Mention the rota.',
-    ].join('\n'), 'cues: one fallback cue per spoken line, then approach reminders and extensions');
+      '- Say what will slip', '- Stay calm', '- Mention the rota.',
+    ].join('\n'), 'cues: one fallback cue per spoken line, then approach reminders (without their example lines) and extensions');
     assert(!/point:/u.test(cardAnswerText(structured)), 'no stage label is written');
     assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'Only a bullet.' }], example: statement('') }), 'Only a bullet.', 'empty blocks are skipped');
     assert.equal(cardAnswerText({ headline: statement('Same.'), bullets: [{ text: 'Same.' }, { text: 'Other.' }], example: statement('Other.') }), 'Same. Other.', 'a line identical to an earlier one is dropped');
@@ -712,6 +714,8 @@ export default [
     const mixed = cardCueText({ ...base, cues: ['Thompson School District → integrations, ETL, solo + shared', 'report time: 5 hours'] }).split('\n');
     assert.equal(mixed[0], '- Thompson School District → integrations, ETL, solo + shared', 'joiners are not words and a few reworded ones are allowed');
     assert.equal(mixed[1], fallback[1], 'a number the line lacks replaces only that cue');
+    assert.equal(cardCueText({ ...base, cues: ['connecting outside platforms, ETL', 'report time → two hours'] }).split('\n')[0], '- connecting outside platforms, ETL', 'a reworded cue that shares a word with its line is kept');
+    assert.equal(cardCueText({ ...base, cues: ['calm under pressure', 'report time → two hours'] }).split('\n')[0], fallback[0], 'a cue that shares no word with its line is replaced');
     assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL'] }), cardCueText(base), 'a wrong count triggers the fallback');
     assert.equal(cardCueText({ ...base, cues: 'nope' }), cardCueText(base), 'malformed cues fall back');
     assert.equal(cardCueText({ ...base, answer: 'Mine.' }), '', 'a written-answer card has no cues');

@@ -80,7 +80,18 @@ export function firstJsonObject(text) {
     else if (character === '{') depth += 1;
     else if (character === '}' && --depth === 0) return JSON.parse(source.slice(start, index + 1));
   }
-  throw new Error('The reply ended before its JSON object closed.');
+  throw brokenReply(source.slice(start));
+}
+
+// The scan found no closing brace. That is a cut-off reply or a stray quote
+// inside it, so say what the parser says and show where, instead of guessing.
+function brokenReply(rest) {
+  const body = rest.replace(/\s*```\s*$/u, '');
+  try { JSON.parse(body); } catch (error) {
+    const at = Number(/position (\d+)/u.exec(error.message)?.[1] ?? body.length);
+    return new Error(`The reply is not one complete JSON object: ${error.message}. The text there: ${JSON.stringify(body.slice(Math.max(0, at - 80), at + 40))}`);
+  }
+  return new Error('The reply is not one complete JSON object.');
 }
 
 function schemaInstruction(responseSchema) {

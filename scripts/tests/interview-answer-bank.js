@@ -1063,7 +1063,7 @@ export default [
       const card = { id: 'card-1', set: 'general', kind: 'intro', question: 'q', headline: { text: 'x', evidenceIds: [evidence[0].id], quotes: [] }, bullets: [], example: { text: 'x', evidenceIds: [], quotes: [] } };
       const repair = interviewAnswerRepairPrompt({ evidence, cards: [card], failures: [] });
       assert(repair.includes('what most probably happened') && !repair.includes('drop a line rather than pad') && !repair.includes('CANDOR') && !repair.includes('do NOT apply') && repair.includes('keep every other line'), 'the career-text repair prompt shares the truth rules and keeps untouched lines');
-      for (const phrase of ['point then proof', 'Say only what serves the answer']) {
+      for (const phrase of ['point then proof', 'Say only what serves the answer', 'what my own part was', 'what came of it', 'answered as a story, not as point then proof', 'the other person has a sensible case']) {
         assert(prompt.includes(phrase), `the career writer prompt holds "${phrase}"`);
         assert(repair.includes(phrase), `the career repair prompt holds "${phrase}"`);
       }
