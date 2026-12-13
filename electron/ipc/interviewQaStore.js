@@ -8,7 +8,8 @@
  * A card the person edited or wrote holds a free-text `answer` (its structured
  * fields are empty and `approach` is always `[]`, so Prepare never adds reminders).
  * A generated card keeps the sealed answer-bank card shape (headline/bullets/
- * example with evidence IDs). Both are shown as text through cardAnswerText.
+ * example with evidence IDs, plus optional recall `cues`). It is shown as two texts: cardAnswerText (the spoken
+ * answer as prose) and cardCueText (keyword recall cues as "- " lines).
  * Every card also has `scope`, `origin`, `source`, `author` and `status`.
  *
  * Preparation writes EMPTY TABS ONLY: a set that holds any card is left
@@ -68,36 +69,60 @@ const answerOf = card => (typeof card?.answer === 'string' ? card.answer.trim() 
 
 /**
  * A card's answer as free text. A card the person wrote holds `answer` and it is returned as written.
- * A generated card holds the structured shape, composed as paragraphs separated by a blank line:
- * the headline, the bullets as "- " lines (a "steps" layout numbers them, a "prose" layout joins them
- * with the headline into one paragraph), the example, the approach reminders as "- " lines (with
- * their example), then "If there is time:" and the extension points. A line identical to an earlier one is dropped.
+ * A generated card holds the structured shape, composed as the spoken answer in prose with no list markers:
+ * the headline and bullets joined into one paragraph (every layout), then the example as a second paragraph.
+ * A line identical to an earlier one is dropped. Approach reminders and extension points are notes: see cardCueText.
  */
 export function cardAnswerText(card) {
   const written = answerOf(card);
   if (written) return written;
+  const { opening, spoken, example } = spokenParts(card);
+  const paragraph = [opening, ...spoken].filter(Boolean).join(' ');
+  return [paragraph, example].filter(Boolean).join('\n\n');
+}
+
+/** The spoken lines of a generated card, in order, without repeats: headline, bullets, then the example. */
+function spokenParts(card) {
   const seen = new Set();
   const fresh = line => { if (!line || seen.has(line)) return false; seen.add(line); return true; };
-  const list = (items, format = line => line) => items.filter(fresh).map(line => `- ${format(line)}`);
-  const blocks = [];
   const headline = statementText(card?.headline);
   const opening = fresh(headline) ? headline : '';
   const spoken = (Array.isArray(card?.bullets) ? card.bullets : []).map(statementText).filter(fresh);
-  // A generated card says how it reads: numbered steps, one paragraph, or (also when it says nothing) "- " points.
-  if (card?.layout === 'prose') {
-    const paragraph = [opening, ...spoken].filter(Boolean).join(' ');
-    if (paragraph) blocks.push(paragraph);
-  } else {
-    if (opening) blocks.push(opening);
-    if (spoken.length) blocks.push(spoken.map((line, index) => (card?.layout === 'steps' ? `${index + 1}. ${line}` : `- ${line}`)).join('\n'));
-  }
-  const example = statementText(card?.example);
-  if (fresh(example)) blocks.push(example);
-  const approach = approachOf(card).filter(item => fresh(item.text)).map(item => `- ${item.text}${item.example ? ` (for example: ${item.example})` : ''}`);
-  if (approach.length) blocks.push(approach.join('\n'));
-  const extensions = list((Array.isArray(card?.extensions) ? card.extensions : []).map(statementText));
-  if (extensions.length) blocks.push(['If there is time:', ...extensions].join('\n'));
-  return blocks.join('\n\n');
+  const example = fresh(statementText(card?.example)) ? statementText(card?.example) : '';
+  return { opening, spoken, example, fresh, lines: [opening, ...spoken, example].filter(Boolean) };
+}
+
+const CUE_STOP = new Set(('i me my mine we us our you your he she it its they them their this that these those the a an and or but so if then than as of to for with from by on at in into over under about is am are was were be been being have has had do does did will would can could should shall may might must just really very also actually basically some any each both all more most other such own same too not no only well like get got make made use used using one two there here which who whom what when while where why how').split(' '));
+const cueCandidates = line => line.replace(/^(?:at|in|when|while)\s+/iu, '').split(/\s+/u).filter(Boolean);
+/** A deterministic recall cue for one spoken line: its first 7 content words, in order. */
+function fallbackCue(line) {
+  const kept = cueCandidates(line).filter(word => { const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''); return bare && !CUE_STOP.has(bare.toLowerCase()); });
+  return kept.slice(0, 7).join(' ').replace(/[,.]+$/u, '');
+}
+const wordsOf = value => String(value).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** A stored cue is trusted only when it is short, clean, and every word of 4+ letters comes from its line. */
+function validCue(cue, line) {
+  if (typeof cue !== 'string' || !cue.trim() || cue.length > 70 || hasControl(cue)) return false;
+  if (cue.trim().split(/\s+/u).length > 8) return false;
+  const own = wordsOf(line);
+  return wordsOf(cue).filter(word => word.length >= 4 && /\p{L}/u.test(word)).every(word => own.some(item => item === word || item.slice(0, 4) === word.slice(0, 4)));
+}
+
+/**
+ * The recall cues of a generated card as "- " lines, one per spoken line, then its approach reminders and extension
+ * points (notes, not speech). Stored `cues` are used only when they match the spoken lines in count and pass validCue;
+ * otherwise each line gets a deterministic fallback cue. A card with a written answer has none ('').
+ */
+export function cardCueText(card) {
+  if (answerOf(card)) return '';
+  const { lines } = spokenParts(card);
+  const stored = Array.isArray(card?.cues) ? card.cues : [];
+  const useStored = lines.length > 0 && stored.length === lines.length && lines.every((line, index) => validCue(stored[index], line));
+  const cues = lines.map((line, index) => (useStored ? stored[index].trim() : fallbackCue(line))).filter(Boolean);
+  const seen = new Set(lines);
+  const approach = approachOf(card).filter(item => !seen.has(item.text)).map(item => item.text + (item.example ? ` (e.g. ${item.example})` : ''));
+  const extensions = (Array.isArray(card?.extensions) ? card.extensions : []).map(statementText).filter(line => line && !seen.has(line));
+  return [...cues, ...approach, ...extensions].map(line => `- ${line}`).join('\n');
 }
 
 /** A card is answered when its answer text, headline, any bullet or its example has text. */
@@ -267,6 +292,7 @@ function toQaCard(card, scope) {
   return {
     id: card.id, scope, question: card.question,
     answer: cardAnswerText(card),
+    cues: cardCueText(card),
     origin: ORIGINS.has(card.origin) ? card.origin : 'catalog',
     source: card.source && typeof card.source.url === 'string' ? { url: card.source.url, date: String(card.source.date || 'unknown'), quote: String(card.source.quote || '') } : null,
     author: card.author === 'user' ? 'user' : 'generated',

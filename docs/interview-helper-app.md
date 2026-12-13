@@ -271,16 +271,33 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
 - An edit saves `answer` with the structured fields emptied and
   `approach: []`, so no approach reminder is written into it later.
 - The answer writer still stores the structured shape, so its fact checks
-  and repair rounds work as before. `cardAnswerText` in `interviewQaStore.js`
-  turns it into text when it is loaded: the opening line, the points, the
-  example, approach reminders as `- ` lines, and (cards written before
-  2026-12-10 only) extension points after "If there is time:". The practice
-  call and its review read the same text (`preparedAnswerText` prefers
-  `answer`).
+  and repair rounds work as before. A generated card shows two versions
+  (2026-12-13, owner's request). **Full answer**: `cardAnswerText` in
+  `interviewQaStore.js` returns the word-for-word spoken answer as prose with
+  no list markers: headline and bullets in one paragraph, the example as a
+  second paragraph. **Key points**: `cardCueText` returns `- ` recall cues, one
+  keyword phrase per spoken line in speaking order, then approach reminders and
+  (cards written before 2026-12-10 only) extension points, which are notes and
+  never in the full answer. The writer returns a `cues` array (1–8 words, at
+  most 70 characters each); it is optional when read. Stored cues are used
+  only when there is one per spoken line and every word of 4+ letters appears
+  in its line (or shares its first four letters with a word of it), which
+  guards against invented facts; otherwise each line gets a deterministic cue
+  (leading "At/In/When/While", pronouns, articles, auxiliaries and filler
+  dropped, first seven words kept). Old cards show these fallback cues until
+  written again. A card with a written answer has no cues. Research basis:
+  public-speaking texts (Stand Up, Speak Out; Toastmasters) say cue cards hold
+  keywords, not sentences, about 2–6 words in speaking order, led by the
+  distinctive trigger word (a name, system, number or outcome). Careers
+  services (Oxford, LSE, MIT) say to memorise the points and keep a full script
+  only as a reference. The practice call and its review read raw fields
+  (`preparedAnswerText` prefers `answer`).
 - **Recall practice.** Answer cards start fully revealed. Hide or show each
   paragraph, bullet or numbered step independently, or hide/show the whole
-  answer. On General Q&A, each card keeps its hidden cues while selecting
-  other questions during the open page.
+  answer. A generated card with cues shows "Key points" and "Full answer",
+  each with its own controls over one shared hidden list (part keys are
+  prefixed `cues:` and `script:`). On General Q&A, each card keeps its hidden
+  cues while selecting other questions during the open page.
 - **The writer chooses the layout (2026-12-10, owner's request: better cue
   cards).** Each card has a `layout` the writer picks: `points` (an opening
   line, then bullets), `steps` (an opening line, then numbered steps) or

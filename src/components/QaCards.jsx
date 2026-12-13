@@ -71,6 +71,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   const [error, setError] = useState('');
   const answer = typeof card.answer === 'string' ? card.answer : '';
   const [localRecall, setLocalRecall] = useState({ answer, hiddenParts: [] });
+  const cues = typeof card.cues === 'string' ? card.cues : '';
   const controlledRecall = Array.isArray(recallHiddenParts);
   const hiddenParts = controlledRecall ? recallHiddenParts : localRecall.answer === answer ? localRecall.hiddenParts : [];
   const updateRecall = next => {
@@ -94,7 +95,18 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
       <InterviewQaBadges card={card} details />
       {(card.status === 'needs-prep' || card.status === 'empty') && <p className="text-xs text-amber-500">{scope === 'foundation' ? 'No prepared answer yet. Write your own answer here.' : 'No prepared answer yet. Write your own answer, or Prepare to fill empty answers.'}</p>}
       {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done and how to carry on. If you have done it, edit the card with your real answer.</p>}
-      {answer.trim() && <AnswerText text={answer} hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />}
+      {answer.trim() && (card.author === 'generated' && cues.trim()
+        ? <div className="space-y-3">
+          <section className="space-y-1" aria-label="Key points">
+            <h4 className="text-xs font-medium text-white/65">Key points</h4>
+            <AnswerText text={cues} partPrefix="cues:" hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />
+          </section>
+          <section className="space-y-1" aria-label="Full answer">
+            <h4 className="text-xs font-medium text-white/65">Full answer</h4>
+            <AnswerText text={answer} partPrefix="script:" hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />
+          </section>
+        </div>
+        : <AnswerText text={answer} hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />)}
       <div className="flex gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
     </>}
     {links?.length > 0 && <ul className="space-y-1 border-t border-white/15 pt-2 text-xs text-white/60">{links.map((link, index) => <li key={index}>Also asked at {company || 'this company'}: “{link.question}”{(/^https?:\/\//i.test(link.sourceUrl || '')) && <> — <a className="underline" href={link.sourceUrl} target="_blank" rel="noreferrer">source</a></>}</li>)}</ul>}

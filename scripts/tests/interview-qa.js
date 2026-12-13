@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  addInterviewQaCard, cardAnswerText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
+  addInterviewQaCard, cardAnswerText, cardCueText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
   loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
 } from '../../electron/ipc/interviewQaStore.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
@@ -20,8 +20,8 @@ const card = (id, question, headline) => ({
   example: statement(`${headline} example`), extensions: [], consistency: { consistentWithResume: true, resumeQuote: '' }, thinEvidence: false,
 });
 const bank = (...cards) => ({ cards });
-// The first paragraph of a projected card's answer is its headline.
-const firstParagraph = item => item.answer.split('\n\n')[0];
+// The first paragraph of a projected card's answer is its headline followed by its bullets; the fixture's one bullet is "<headline> bullet".
+const firstParagraph = item => item.answer.split('\n\n')[0].replace(/ [^.]*\. bullet$/u, '');
 async function userData(fn) {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ic-interview-qa-'));
   try { return await fn(directory); } finally { await fs.promises.rm(directory, { recursive: true, force: true }); }
@@ -689,25 +689,38 @@ export default [
       example: statement('At Acme I fixed the import.'), extensions: [{ id: 'e1', ...statement('Mention the rota.') }],
       approach: [{ text: 'Say what will slip', example: 'We cut a feature.' }, { text: 'Stay calm', example: '' }],
     };
-    assert.equal(cardAnswerText(structured), [
-      'I lead calmly.', '- Split the work.\n- Fix the riskiest part.', 'At Acme I fixed the import.',
-      '- Say what will slip (for example: We cut a feature.)\n- Stay calm', 'If there is time:\n- Mention the rota.',
-    ].join('\n\n'));
+    assert.equal(cardAnswerText(structured), 'I lead calmly. Split the work. Fix the riskiest part.\n\nAt Acme I fixed the import.', 'the spoken answer is prose; approach and extensions are notes, not speech');
+    assert.equal(cardCueText(structured), [
+      '- lead calmly', '- Split work', '- Fix riskiest part', '- Acme fixed import',
+      '- Say what will slip (e.g. We cut a feature.)', '- Stay calm', '- Mention the rota.',
+    ].join('\n'), 'cues: one fallback cue per spoken line, then approach reminders and extensions');
     assert(!/point:/u.test(cardAnswerText(structured)), 'no stage label is written');
-    assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'Only a bullet.' }], example: statement('') }), '- Only a bullet.', 'empty blocks are skipped');
-    assert.equal(cardAnswerText({ headline: statement('Same.'), bullets: [{ text: 'Same.' }, { text: 'Other.' }], example: statement('Other.') }), 'Same.\n\n- Other.', 'a line identical to an earlier one is dropped');
+    assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'Only a bullet.' }], example: statement('') }), 'Only a bullet.', 'empty blocks are skipped');
+    assert.equal(cardAnswerText({ headline: statement('Same.'), bullets: [{ text: 'Same.' }, { text: 'Other.' }], example: statement('Other.') }), 'Same. Other.', 'a line identical to an earlier one is dropped');
     assert.equal(cardAnswerText({ headline: statement('Ignored.'), bullets: [{ text: 'Ignored too.' }], answer: '  My words\n\n- one\n- two  ' }), 'My words\n\n- one\n- two', 'a written answer wins over the structured fields');
     assert.equal(cardAnswerText({ headline: statement('Used.'), answer: '   ' }), 'Used.', 'a blank answer falls back to the structured fields');
     assert.equal(cardAnswerText({ headline: statement('Thin.'), thinEvidence: true }), 'Thin.', 'thin evidence is never mentioned');
   } },
+  { name: 'interview qa: cardCueText uses valid stored cues and falls back otherwise', run() {
+    const line = 'At Thompson School District, I built data integrations and ETL between the district\'s student information system and other third-party SaaS platforms.';
+    const base = { headline: statement(line), bullets: [{ text: 'I cut report time to two hours.' }], example: statement('') };
+    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL', 'report time → two hours'] }), '- Thompson School District: integrations, ETL\n- report time → two hours', 'valid stored cues are used');
+    const fallback = cardCueText(base).split('\n');
+    assert(fallback[0].startsWith('- Thompson School District') && !/\b(I|the|and)\b/u.test(fallback[0]), `fallback drops I/the/and and keeps the name, got ${fallback[0]}`);
+    assert.equal(fallback.length, 2, 'one cue per spoken line');
+    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: Kubernetes', 'report time → two hours'] }), cardCueText(base), 'an invented 4+ letter word triggers the fallback');
+    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL'] }), cardCueText(base), 'a wrong count triggers the fallback');
+    assert.equal(cardCueText({ ...base, cues: 'nope' }), cardCueText(base), 'malformed cues fall back');
+    assert.equal(cardCueText({ ...base, answer: 'Mine.' }), '', 'a written-answer card has no cues');
+  } },
   { name: 'interview qa: cardAnswerText honours the card layout', run() {
     const base = { headline: statement('I start with the data.'), bullets: [{ text: 'Check the source.' }, { text: 'Compare two runs.' }, { text: 'Check the source.' }], example: statement('At Acme I fixed the import.') };
-    assert.equal(cardAnswerText({ ...base, layout: 'steps' }), 'I start with the data.\n\n1. Check the source.\n2. Compare two runs.\n\nAt Acme I fixed the import.', 'steps are a numbered list, with duplicates dropped before numbering');
-    assert.equal(cardAnswerText({ ...base, layout: 'prose' }), 'I start with the data. Check the source. Compare two runs.\n\nAt Acme I fixed the import.', 'prose is one paragraph followed by the example');
-    const points = 'I start with the data.\n\n- Check the source.\n- Compare two runs.\n\nAt Acme I fixed the import.';
-    assert.equal(cardAnswerText({ ...base, layout: 'points' }), points, 'points are "- " bullets');
-    assert.equal(cardAnswerText(base), points, 'a card with no layout keeps "- " bullets');
-    assert.equal(cardAnswerText({ ...base, layout: 'unknown' }), points, 'an unrecognised layout falls back to "- " bullets');
+    const prose = 'I start with the data. Check the source. Compare two runs.\n\nAt Acme I fixed the import.';
+    for (const layout of ['steps', 'prose', 'points', 'unknown', undefined]) {
+      const text = cardAnswerText({ ...base, layout });
+      assert.equal(text, prose, `layout ${layout} is one paragraph then the example`);
+      assert(!text.split('\n').some(line => /^(?:- |\d+\. )/u.test(line)), `layout ${layout} has no list markers`);
+    }
     assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'One.' }, { text: 'Two.' }], example: statement(''), layout: 'prose' }), 'One. Two.', 'prose without an opening line is just the sentences');
     assert.equal(cardAnswerText({ ...base, layout: 'steps', answer: 'My own words' }), 'My own words', 'a written answer still wins over the layout');
   } },
@@ -717,7 +730,8 @@ export default [
     await userData(async dir => {
       const generated = await fillInterviewQaGeneral({ userDataPath: dir, bank: bank({ ...card('a', 'Tell me about a piece of work you are proud of?', 'I shipped a tool.'), set: 'general', kind: 'other' }) });
       const projected = generated.cards[0];
-      assert.equal(projected.answer, 'I shipped a tool.\n\n- I shipped a tool. bullet\n\nI shipped a tool. example');
+      assert.equal(projected.answer, 'I shipped a tool. I shipped a tool. bullet\n\nI shipped a tool. example');
+      assert.equal(typeof projected.cues, 'string', 'the projection carries cues as text');
       for (const key of ['headline', 'bullets', 'example', 'extensions', 'approach', 'thinEvidence']) assert(!(key in projected), `${key} is no longer projected`);
       const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'A question with only words?', answer: '  Only words.  ' } });
       const mine = added.cards.find(item => item.question === 'A question with only words?');

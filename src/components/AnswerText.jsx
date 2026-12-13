@@ -12,59 +12,40 @@ function Inline({ text }) {
   });
 }
 
-function RecallPart({ partKey, label, hidden, enabled, onToggle, children }) {
+/** One paragraph, bullet or step with its own Show/Hide button; a hidden part shows a placeholder. */
+function RecallPart({ label, hidden, enabled, onToggle, children }) {
   return <div className="flex items-start gap-2">
-    {enabled && <button type="button" className={recallButtonClass} aria-label={`${hidden ? 'Show' : 'Hide'} ${label}`} aria-expanded={!hidden} data-testid="qa-answer-part-toggle" onClick={() => onToggle(partKey)}>{hidden ? 'Show' : 'Hide'}</button>}
-    <div data-testid="qa-answer-part-text" className="min-w-0 flex-1">
-      {hidden ? <span className="text-white/45">Hidden</span> : children}
-    </div>
+    {enabled && <button type="button" data-testid="qa-answer-part-toggle" className={recallButtonClass} aria-label={`${hidden ? 'Show' : 'Hide'} ${label}`} aria-expanded={!hidden} onClick={onToggle}>{hidden ? 'Show' : 'Hide'}</button>}
+    <div data-testid="qa-answer-part-text" className="min-w-0 flex-1">{hidden ? <span className="text-white/45">Hidden</span> : children}</div>
   </div>;
 }
 
-/** Renders a free-text answer (light Markdown subset) as React elements; never interprets HTML. */
-export function AnswerText({ text, hiddenParts = [], onHiddenPartsChange }) {
+/**
+ * Renders a free-text answer (light Markdown subset) as React elements; never interprets HTML.
+ * Each part can be hidden for recall practice. `partPrefix` is prepended to every part key so two
+ * instances can share one `hiddenParts` array: each reads only its own keys and leaves the others untouched.
+ */
+export function AnswerText({ text, hiddenParts = [], onHiddenPartsChange, partPrefix = '' }) {
   const blocks = parseAnswer(text);
   if (!blocks.length) return null;
-  const recallEnabled = typeof onHiddenPartsChange === 'function';
-  const hidden = new Set(Array.isArray(hiddenParts) ? hiddenParts : []);
-  const allParts = [];
-  const labels = new Map();
-  let paragraphIndex = 0;
-  let bulletIndex = 0;
-  let stepIndex = 0;
-  blocks.forEach((block, blockIndex) => {
-    if (block.type === 'paragraph') {
-      const key = `paragraph-${blockIndex}`;
-      allParts.push(key);
-      labels.set(key, `paragraph ${++paragraphIndex}`);
-      return;
-    }
-    block.items.forEach((_, itemIndex) => {
-      const isBullet = block.type === 'bullets';
-      const key = `${isBullet ? 'bullet' : 'step'}-${blockIndex}-${itemIndex}`;
-      allParts.push(key);
-      labels.set(key, isBullet ? `bullet ${++bulletIndex}` : `step ${++stepIndex}`);
-    });
-  });
-  const allHidden = allParts.length > 0 && allParts.every(key => hidden.has(key));
-  const togglePart = key => onHiddenPartsChange(hidden.has(key) ? hiddenParts.filter(item => item !== key) : [...hiddenParts, key]);
-  const setAllHidden = value => onHiddenPartsChange(value ? allParts : []);
+  const enabled = typeof onHiddenPartsChange === 'function';
+  const all = Array.isArray(hiddenParts) ? hiddenParts.filter(key => typeof key === 'string') : [];
+  const own = new Set(all.filter(key => key.startsWith(partPrefix)).map(key => key.slice(partPrefix.length)));
+  const others = partPrefix ? all.filter(key => !key.startsWith(partPrefix)) : [];
+  const change = next => onHiddenPartsChange([...others, ...next.map(key => `${partPrefix}${key}`)]);
+  const allHidden = own.has('all');
+  const toggle = key => change(own.has(key) ? [...own].filter(item => item !== key) : [...own, key]);
+  const paragraphLabels = blocks.map((block, index) => block.type === 'bullets' || block.type === 'numbers' ? 0 : blocks.slice(0, index + 1).filter(item => item.type !== 'bullets' && item.type !== 'numbers').length);
+  const part = (key, label, children) => <RecallPart label={label} hidden={allHidden || own.has(key)} enabled={enabled && !allHidden} onToggle={() => toggle(key)}>{children}</RecallPart>;
   return <div data-testid="qa-answer" className="space-y-2 text-sm">
-    {recallEnabled && <div className="flex items-center justify-end gap-2 text-[10px]" aria-label="Answer recall controls">
-      <button type="button" className={recallButtonClass} disabled={allHidden} onClick={() => setAllHidden(true)}>Hide all</button>
-      <button type="button" className={recallButtonClass} disabled={!hidden.size} onClick={() => setAllHidden(false)}>Show all</button>
+    {enabled && <div role="group" aria-label="Answer recall controls" className="flex justify-end gap-2">
+      <button type="button" className={recallButtonClass} onClick={() => change(['all'])}>Hide all</button>
+      <button type="button" className={recallButtonClass} onClick={() => change([])}>Show all</button>
     </div>}
     {blocks.map((block, index) => {
-      if (block.type === 'bullets') return <ul key={index} className="list-disc pl-5">{block.items.map((item, i) => {
-        const partKey = `bullet-${index}-${i}`;
-        return <li key={partKey}><RecallPart partKey={partKey} label={labels.get(partKey)} hidden={hidden.has(partKey)} enabled={recallEnabled} onToggle={togglePart}><Inline text={item} /></RecallPart></li>;
-      })}</ul>;
-      if (block.type === 'numbers') return <ol key={index} className="list-decimal pl-5">{block.items.map((item, i) => {
-        const partKey = `step-${index}-${i}`;
-        return <li key={partKey}><RecallPart partKey={partKey} label={labels.get(partKey)} hidden={hidden.has(partKey)} enabled={recallEnabled} onToggle={togglePart}><Inline text={item} /></RecallPart></li>;
-      })}</ol>;
-      const partKey = `paragraph-${index}`;
-      return <RecallPart key={partKey} partKey={partKey} label={labels.get(partKey)} hidden={hidden.has(partKey)} enabled={recallEnabled} onToggle={togglePart}><p className="whitespace-pre-wrap"><Inline text={block.lines.join('\n')} /></p></RecallPart>;
+      if (block.type === 'bullets') return <ul key={index} className="list-disc space-y-1 pl-5">{block.items.map((item, i) => <li key={i}>{part(`b${index}.${i}`, `bullet ${i + 1}`, <Inline text={item} />)}</li>)}</ul>;
+      if (block.type === 'numbers') return <ol key={index} className="list-decimal space-y-1 pl-5">{block.items.map((item, i) => <li key={i}>{part(`n${index}.${i}`, `step ${i + 1}`, <Inline text={item} />)}</li>)}</ol>;
+      return <React.Fragment key={index}>{part(`p${index}`, `paragraph ${paragraphLabels[index]}`, <p className="whitespace-pre-wrap"><Inline text={block.lines.join('\n')} /></p>)}</React.Fragment>;
     })}
   </div>;
 }

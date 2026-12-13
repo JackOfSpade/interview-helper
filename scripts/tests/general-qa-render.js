@@ -121,6 +121,29 @@ export default [
     },
   },
   {
+    name: 'general qa render: a generated card with cues shows Key points as a list and the Full answer as prose, sharing one recall state',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const cards = [card('g1', 'Tell me about yourself.', { answer: 'I build integrations. I also run ETL.\n\nAt Acme I fixed imports.', cues: '- build integrations\n- run ETL\n- Acme fixed imports' })];
+        window.electronAPI = { loadGeneralQa: async () => loaded(cards) };
+        const root = await mountView(bundle, window);
+        try {
+          const open = detail(window);
+          const headings = [...open.querySelectorAll('h4')].map(item => item.textContent);
+          assert(headings.join('|') === 'Key points|Full answer', `two sections, got ${headings}`);
+          const [keys, full] = [...open.querySelectorAll('section')];
+          assert(keys.querySelectorAll('ul li').length === 3 && keys.querySelector('ul').textContent.includes('build integrations'), 'Key points is a <ul> of the cues');
+          assert(!full.querySelector('ul') && !full.querySelector('ol') && full.querySelectorAll('p').length === 2, 'Full answer is two paragraphs with no list');
+          await act(bundle, async () => { keys.querySelector('[aria-label="Hide bullet 1"]').click(); });
+          assert(!keys.textContent.includes('build integrations') && keys.textContent.includes('run ETL'), 'hiding a cue hides only that cue');
+          assert(full.textContent.includes('I build integrations. I also run ETL.') && full.textContent.includes('At Acme I fixed imports.'), 'the full answer stays visible');
+          await act(bundle, async () => { full.querySelector('[aria-label="Hide paragraph 1"]').click(); });
+          assert(!full.textContent.includes('I build integrations') && !keys.textContent.includes('build integrations') && keys.textContent.includes('run ETL'), 'both sections keep their own hidden parts in one shared list');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
     name: 'general qa render: search and filter chips narrow the list, and the arrow keys move the selection',
     async run() {
       await withBundle(VIEW_PROBE, async (bundle, window) => {

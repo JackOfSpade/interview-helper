@@ -101,7 +101,7 @@ function responseFixture(context) {
     const [set, kind, question] = OWN_WORDING[index];
     // The fields in the order the writer returns them (no variants: the writer no longer writes any).
     const { id, headline, bullets, example, extensions, consistency, thinEvidence } = card;
-    return { id, set, kind, question, layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence };
+    return { id, set, kind, question, layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence, cues: [] };
   }) };
 }
 // A bank as sealed before variants were dropped: every current card also carries its variants.
@@ -110,6 +110,25 @@ function sealedWithVariantsFixture(context) {
   value.cards.forEach((card, index) => { card.variants = [...OWN_WORDING[index][3]]; });
   return value;
 }
+const cueTests = [
+  {
+    name: 'interview answer bank: cues are required by the writer schema but optional and never fatal when read',
+    run: () => {
+      const schema = INTERVIEW_ANSWER_BANK_SCHEMA.properties.cards.items;
+      assert(schema.required.includes('cues') && schema.properties.cues.type === 'array' && schema.properties.cues.maxItems === 7 && schema.properties.cues.items.maxLength === 70, 'the schema requires a cues array of short strings');
+      const context = contextFixture();
+      const withCues = responseFixture(context);
+      withCues.cards.forEach(card => { card.cues = ['led research', 'tested checklist', 'automated reports'].slice(0, 1 + card.bullets.length); });
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(withCues, context)), 'cards with cues pass');
+      const without = responseFixture(context);
+      without.cards.forEach(card => { delete card.cues; });
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(without, context)), 'cards without cues still pass');
+      const malformed = responseFixture(context);
+      malformed.cards[0].cues = 'not an array'; malformed.cards[1].cues = [7, null, 'x'.repeat(200)];
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(malformed, context)), 'malformed cues never fail validation');
+    },
+  },
+];
 function rejects(response, context, message) {
   let rejection;
   try { validateInterviewAnswerBank(response, context); } catch (error) { rejection = error; }
@@ -119,6 +138,7 @@ function rejects(response, context, message) {
 }
 
 export default [
+  ...cueTests,
   {
     name: 'interview answer bank: the prompt says what a typed listing really is and leaves captured bundles unchanged',
     run: async () => {

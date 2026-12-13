@@ -71,7 +71,8 @@ export default [
       assert.deepEqual(first, { requested: 1, saved: 1 });
       assert.deepEqual(asked[0].lines.map(line => line.id), ['headline[0]', 'bullets[0]', 'example[0]']);
       const [stored] = await allCards(dir);
-      assert(stored.answer.endsWith(`\n\n- Split work into small tasks (for example: ${HEADLINE})\n- Say what will slip`), 'an example that is not a current line of the card is not kept');
+      assert(stored.cues.includes('- Split work into small tasks (e.g. ' + HEADLINE + ')\n- Say what will slip') && stored.cues.endsWith('- Say what will slip'), 'an example that is not a current line of the card is not kept');
+      assert(!stored.answer.split('\n').some(line => line.startsWith('- ')), 'the prose answer has no cue line');
       const shown = stored;
       const again = await fillInterviewQaApproaches({ userDataPath: dir, nodeId: 'h', generate: async () => { throw new Error('every card was already considered'); } });
       assert.deepEqual(again, { requested: 0, saved: 0 });
