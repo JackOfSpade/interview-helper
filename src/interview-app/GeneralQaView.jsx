@@ -39,13 +39,12 @@ function CareerChip({ choice, prefix = '' }) {
 }
 
 // The ⋯ menu: the whole-set actions, with the career data choices one step in.
-function MoreMenuBody({ close, canRewrite, onRewrite, careerItems, count, disabled, onClear }) {
+function MoreMenuBody({ close, careerItems, count, disabled, onClear }) {
   const [view, setView] = useState('main');
   // Swapping the menu's contents unmounts the item that had focus: move it to the first new item.
   const body = useRef(null);
   useEffect(() => { body.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus(); }, [view]);
   return <div ref={body} role="none" className="contents">{view === 'career' ? careerItems(close) : <>
-    {canRewrite && <button type="button" role="menuitem" className={menuItemClass} onClick={() => { close(); onRewrite(MORE_BUTTON_ID); }}>Write again…</button>}
     <button type="button" role="menuitem" className={menuItemClass} onClick={() => setView('career')}>Use other career data…</button>
     <button type="button" role="menuitem" className={menuItemClass} disabled={disabled || !count} onClick={() => { close(); onClear(); }}>Clear all</button>
   </>}</div>;
@@ -73,7 +72,6 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const [result, setResult] = useState(null);
   const [confirmingRewrite, setConfirmingRewrite] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
-  const rewriteOpener = useRef(null);
   const [choice, setChoice] = useState(null);
   const [converting, setConverting] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -283,9 +281,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
 
   const canGenerate = !!snapshotId && !readOnly && !!window.electronAPI?.generateGeneralQa;
   const empty = cards.length === 0;
-  const askRewrite = openerId => { rewriteOpener.current = openerId; setConfirmingRewrite(true); };
-  // Cancelling returns focus to whatever opened the dialog.
-  const closeRewrite = () => { setConfirmingRewrite(false); const opener = rewriteOpener.current; setTimeout(() => window.document.getElementById(opener || MORE_BUTTON_ID)?.focus?.(), 0); };
+  // Cancelling returns focus to the button that opened the dialog.
+  const closeRewrite = () => { setConfirmingRewrite(false); setTimeout(() => window.document.getElementById(REWRITE_NOTICE_ID)?.focus?.(), 0); };
   const closeClear = () => { setConfirmingClear(false); setTimeout(() => window.document.getElementById(MORE_BUTTON_ID)?.focus?.(), 0); };
   const canChoose = typeof window.interviewAppAPI?.chooseCareerFiles === 'function';
   const otherChoices = choices.filter(item => item.snapshotId !== snapshotId);
@@ -311,7 +308,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   // The chip's Change menu: the other career data the app knows about, then a fresh choice of files.
   const changeMenu = <PopoverMenu label="Change career data" trigger="Change" triggerClassName={quietButton} disabled={readOnly}>{({ close }) => careerChoiceItems(close)}</PopoverMenu>;
   const moreMenu = <PopoverMenu id={MORE_BUTTON_ID} label="More General Q&A actions" trigger={<MoreHorizontal size={15} aria-hidden="true" />} triggerClassName="rounded-md border border-white/15 px-1.5 py-1 text-white/70 hover:bg-white/10" align="right" disabled={readOnly}>
-    {({ close }) => <MoreMenuBody close={close} canRewrite={canGenerate} onRewrite={askRewrite} careerItems={careerChoiceItems} count={cards.length} disabled={readOnly || busy} onClear={() => setConfirmingClear(true)} />}
+    {({ close }) => <MoreMenuBody close={close} careerItems={careerChoiceItems} count={cards.length} disabled={readOnly || busy} onClear={() => setConfirmingClear(true)} />}
   </PopoverMenu>;
   return <section hidden={!visible} aria-label="General Q&A" data-testid="general-qa-view" data-career-drop className={visible ? '@container relative flex flex-col lg:h-full lg:min-h-0' : ''}
     onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
@@ -355,7 +352,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
         </div>
         {careerStatus}
         {differentCareer && !running && <p role="note" className="flex flex-wrap items-center gap-2 text-xs text-white/60">These questions were written from different career data than the one selected.
-          {canGenerate && <button id={REWRITE_NOTICE_ID} type="button" className={buttonClass} onClick={() => askRewrite(REWRITE_NOTICE_ID)}>Write again</button>}</p>}
+          {canGenerate && <button id={REWRITE_NOTICE_ID} type="button" className={buttonClass} onClick={() => setConfirmingRewrite(true)}>Write again</button>}</p>}
         {running && <div className="flex flex-wrap items-center gap-3"><p role="status" className="text-sm text-violet-100">Writing your General Q&A… this takes a few minutes.</p>
           <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>}
       </div>}

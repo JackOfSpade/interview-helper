@@ -60,10 +60,10 @@ States, in order:
 - **Cards exist**: header is title + one stats line built only from non-zero
   parts ("24 questions · 5 practised · 2 without an answer"). The career chip
   sits in the header as "Written from 📄 career data.md" with a `⋯` / More
-  menu holding `Write again…`, `Use other career data…` (the Change menu) and
+  menu holding `Use other career data…` (the Change menu) and
   `Clear all…`. When the selected career data differs from the one the cards
   were written from, a one-line notice with a `Write again` button appears
-  there instead.
+  under it.
   - Search box only when there are 8 or more cards.
   - Filter chips only for filters that would actually narrow the list (count
     > 0 and < total), each with its count; no filter row at all otherwise.

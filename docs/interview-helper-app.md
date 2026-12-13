@@ -253,7 +253,8 @@ are in `src/components/QaCards.jsx`.
   `generatedAt` and the `careerSnapshotId` used. Approach reminders and
   honest-gap answers follow as optional steps.
 - **A set with cards is never changed by a plain Generate** (owner's rule of
-  2026-11-19, unchanged). "Write again…" asks first and replaces the whole set,
+  2026-11-19, unchanged). "Write again", offered only when the selected career data differs from the one
+  the cards were written from, asks first and replaces the whole set,
   hand-made cards included, only once the new set is written: a failure or a
   Cancel before that leaves the old cards. A Cancel during the optional steps
   after the write keeps the new set and says so. Card ids stay `g-<hash>` of the

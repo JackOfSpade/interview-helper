@@ -357,23 +357,26 @@ export default [
     },
   },
   {
-    name: 'general qa render: Write again asks first, then replaces with replace:true; the old cards stay meanwhile',
+    name: 'general qa render: Write again, offered only for different career data, asks first, then replaces with replace:true; the old cards stay meanwhile',
     async run() {
       await withBundle(VIEW_PROBE, async (bundle, window) => {
         const pending = deferred(); const generates = [];
-        window.electronAPI = { loadGeneralQa: async () => loaded(), generateGeneralQa: async args => { generates.push(args); return pending.promise; } };
+        window.electronAPI = { loadGeneralQa: async () => loaded(CARDS(), { careerSnapshotId: SNAP_OLD }), generateGeneralQa: async args => { generates.push(args); return pending.promise; } };
         const root = await mountView(bundle, window);
         try {
-          assert(!button(window.document, 'Generate General Q&A') && !button(window.document, 'Write again…') && !button(window.document, 'Clear all'), 'a set with cards has no standing Generate or Write again: they sit in the menu');
-          await openMore(bundle, window); await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          assert(!button(window.document, 'Generate General Q&A') && !button(window.document, 'Write again…') && !button(window.document, 'Clear all'), 'a set with cards has no standing Generate');
+          await openMore(bundle, window);
+          assert(!button(window.document, 'Write again…') && button(window.document.querySelector('[role="menu"]'), 'Clear all'), 'the menu has Clear all and no Write again');
+          await act(bundle, async () => { window.document.querySelector('[role="menu"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+          await act(bundle, async () => { button(window.document, 'Write again').click(); });
           const popup = () => window.document.querySelector('[role="alertdialog"]');
           assert(popup().getAttribute('aria-label') === 'Write General Q&A again'.replace('Write', 'Write') && popup().textContent.includes('Write General Q&A again?') && popup().textContent.includes('All 4 questions are replaced, including ones you edited or added.') && popup().textContent.includes('Practice counts stay with questions that come back with the same wording. Your current cards stay until the new set is ready.'), 'the popup states what is replaced');
           await act(bundle, async () => { popup().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
           assert(!popup() && generates.length === 0, 'Escape closes the popup and writes nothing');
-          await openMore(bundle, window); await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          await act(bundle, async () => { button(window.document, 'Write again').click(); });
           await act(bundle, async () => { button(popup(), 'Cancel').click(); });
           assert(!popup() && generates.length === 0, 'Cancel writes nothing');
-          await openMore(bundle, window); await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          await act(bundle, async () => { button(window.document, 'Write again').click(); });
           await act(bundle, async () => { button(popup(), 'Write again').click(); });
           assert(generates.length === 1 && generates[0].replace === true && generates[0].snapshotId === SNAP_NEW, 'confirming sends replace:true');
           assert(options(window).length === 4 && body(window).includes('Writing your General Q&A') && moreTrigger(window).disabled && button(window.document, 'Add card').disabled, 'the current cards stay on screen while the new set is written, with a status line and the actions off');
@@ -405,9 +408,11 @@ export default [
           await act(bundle, async () => { button(window.document.querySelector('[role="menu"]'), 'old-cv.pdf · from Acme call').click(); });
           assert(!window.document.querySelector('[role="menu"]') && !body(window).includes('written from different career data'), 'choosing the matching data closes the menu and the note goes');
           await openMore(bundle, window);
-          await act(bundle, async () => { button(window.document, 'Write again…').click(); });
+          await act(bundle, async () => { button(window.document, 'Use other career data…').click(); });
+          await act(bundle, async () => { button(window.document.querySelector('[role="menu"]'), 'cv.txt, notes.md · from Discord loop').click(); });
+          await act(bundle, async () => { button(window.document, 'Write again').click(); });
           await act(bundle, async () => { button(window.document.querySelector('[role="alertdialog"]'), 'Write again').click(); });
-          assert(generates[0].snapshotId === SNAP_OLD, 'Generate uses the selected snapshot');
+          assert(generates[0].snapshotId === SNAP_NEW, 'Generate uses the selected snapshot');
         } finally { await unmount(bundle, root); }
       });
       await withBundle(VIEW_PROBE, async (bundle, window) => {
