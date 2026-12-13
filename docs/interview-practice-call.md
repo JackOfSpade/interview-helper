@@ -341,6 +341,10 @@ go on") is returned in a word or two and the cut-off thought is said again
 whole, in fresh words, before carrying on; a question, correction or answer is
 dealt with first. Unit-tested only: not yet heard in a live call.
 
+**Focus note length (2026-12-12).** The practice-call Focus field and service
+have no character cap. The app trims leading and trailing whitespace; the
+planner also collapses runs of whitespace in the note.
+
 **Ready, then the ring (2026-11-19).** Setup can take minutes, so nothing rings
 by itself. When setup finishes the service stays in `precheck` with
 `setup: { step: 'ready' }` and the window shows "I'm ready". Pressing it

@@ -622,7 +622,7 @@ const QA_SETUP_TESTS = [
           assert(disclosed?.textContent === 'Disclosed' && disclosed.getAttribute('href') === 'https://glassdoor.example/q2', 'disclosed cards must link to their source');
           assert(c1.querySelector('details') && c1.querySelector('blockquote')?.textContent === 'They asked how to grow Nitro.', 'the disclosed quote must be available on expand');
           const nitroList = c1.querySelector('[data-testid="qa-answer"] ul');
-          assert(nitroList && nitroList.querySelectorAll('li').length === 2 && [...nitroList.querySelectorAll('li')].map(item => item.textContent).join('|') === 'a|b', 'an answer of "- a" and "- b" must render as a <ul> with two <li>');
+          assert(nitroList && nitroList.querySelectorAll('li').length === 2 && [...nitroList.querySelectorAll('li [data-testid="qa-answer-part-text"]')].map(item => item.textContent).join('|') === 'a|b', 'an answer of "- a" and "- b" must render as a <ul> with two <li>');
           assert(!text(window).includes('Thin evidence'), 'the Thin evidence warning must not appear');
           await bundle.module.act(async () => { within(c1, 'Delete').click(); await flush(); });
           assert(deletes.length === 0, 'Delete must ask for confirmation first');

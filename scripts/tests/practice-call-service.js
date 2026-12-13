@@ -591,8 +591,8 @@ test('a start without steering validates with exactly the six keys and records n
   assert.equal((await deps.store.readRecord('call-1')).steering, null);
 });
 
-test('steering that is too long or not a string is invalid-request before the strict validator runs', async () => {
-  for (const [label, steering] of [['1001 chars', 'x'.repeat(1001)], ['number', 42], ['object', { text: 'hi' }], ['array', ['hi']]]) {
+test('steering must be a string, with no character limit', async () => {
+  for (const [label, steering] of [['number', 42], ['object', { text: 'hi' }], ['array', ['hi']]]) {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-steering-bad-'));
     const validated = [];
     const { deps } = makeDeps({ tmp, modelReady: true, deps: { validateArgs: args => validated.push(args) } });
@@ -603,9 +603,15 @@ test('steering that is too long or not a string is invalid-request before the st
     assert.deepEqual(validated, [], `${label}: the strict six-key validator is never reached`);
   }
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-steering-max-'));
-  const service = createPracticeCallService(makeDeps({ tmp, modelReady: true }).deps);
-  const state = await service.start({ ...ARGS, steering: `  ${'x'.repeat(1000)}  ` });
-  assert.equal(state.phase, 'ringing', 'the 1000-character limit applies to the trimmed text');
+  const focus = '  '.concat('x'.repeat(1001), '  ');
+  const built = [];
+  const service = createPracticeCallService(makeDeps({ tmp, modelReady: true, deps: { prompts: {
+    buildOpenerInstructions: options => { built.push(options); return 'opener'; },
+    buildInterviewerInstructions: options => { built.push(options); return 'interviewer'; },
+  } } }).deps);
+  const state = await service.start({ ...ARGS, steering: focus });
+  assert.equal(state.phase, 'ringing');
+  assert(built.length > 0 && built.every(options => options.steering === 'x'.repeat(1001)), 'long focus text is passed through after trimming');
 });
 
 test('setPaused forwards to the engine, publishes from the engine event, saves pausedMs and clears on hang-up', async () => {
