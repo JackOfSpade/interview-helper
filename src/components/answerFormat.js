@@ -1,7 +1,7 @@
 // Pure helpers for the free-text answer format (a light Markdown subset). No React, no HTML.
-const BULLET_RE = /^[-*] (.*)$/u;
+const BULLET_RE = /^([•*-]) (.*)$/u;
 const NUMBER_RE = /^\d+\. (.*)$/u;
-const BULLET_PREFIX_RE = /^[-*] /u;
+const BULLET_PREFIX_RE = /^[•*-] /u;
 const NUMBER_PREFIX_RE = /^\d+\. /u;
 
 /** Splits text into paragraph / bullet-list / numbered-list blocks. */
@@ -13,7 +13,7 @@ export function parseAnswer(text) {
     const bullet = BULLET_RE.exec(line);
     const number = bullet ? null : NUMBER_RE.exec(line);
     const type = bullet ? 'bullets' : number ? 'numbers' : 'paragraph';
-    const item = bullet ? bullet[1] : number ? number[1] : line;
+    const item = bullet ? bullet[2] : number ? number[1] : line;
     if (!current || current.type !== type) {
       current = type === 'paragraph' ? { type, lines: [] } : { type, items: [] };
       blocks.push(current);
@@ -87,7 +87,7 @@ function applyList(value, start, end, kind) {
     if (filled.length ? line.trim() !== '' : true) {
       const bare = line.slice(old.length);
       counter += 1;
-      prefix = remove ? '' : kind === 'numbers' ? `${counter}. ` : '- ';
+      prefix = remove ? '' : kind === 'numbers' ? `${counter}. ` : '• ';
       next = prefix + bare;
     }
     out.push(next);
@@ -138,7 +138,7 @@ export function continueList(value, caret) {
   const nl = text.indexOf('\n', c);
   const lineEnd = nl === -1 ? text.length : nl;
   const line = text.slice(lineStart, lineEnd);
-  const bullet = /^([-*] )(.*)$/u.exec(line);
+  const bullet = /^([•*-] )(.*)$/u.exec(line);
   const number = bullet ? null : /^(\d+)\. (.*)$/u.exec(line);
   if (!bullet && !number) return null;
   const prefix = bullet ? bullet[1] : `${number[1]}. `;

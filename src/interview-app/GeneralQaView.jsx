@@ -145,6 +145,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
+    // A prior generation result describes the previous set. Once it is cleared,
+    // that success message must not continue to imply those cards are present.
+    if (operation === 'clear') setResult(null);
     const before = new Set(qa.cards.map(item => item.id));
     setQa(previous => {
       const counts = new Map(previous.cards.map(item => [item.id, item.practiced]));

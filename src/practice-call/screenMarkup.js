@@ -1,5 +1,6 @@
 // The shared screen shows text in a small fixed format and nothing else:
-// paragraphs, "- " bullets, fenced code blocks, `inline code` and **bold**.
+// paragraphs, "• " bullets (with "- " kept for old screens), fenced code blocks,
+// `inline code` and **bold**.
 // Parsing is pure so it can be tested without a DOM; the renderer builds React
 // elements from the result, so no HTML in the content is ever interpreted.
 export const SCREEN_TITLE_MAX = 120;
@@ -54,7 +55,7 @@ export function parseScreenContent(content) {
       blocks.push({ type: 'code', lang, text: body.join('\n') });
     } else if (!line.trim()) {
       flush();
-    } else if (line.startsWith('- ')) {
+    } else if (/^[•*-] /u.test(line)) {
       if (paragraph.length) { blocks.push({ type: 'p', text: paragraph.join('\n') }); paragraph = []; }
       if (!list) list = [];
       list.push(line.slice(2).trim());

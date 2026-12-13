@@ -244,6 +244,7 @@ export const presentingTests = [
         const blocks = screenMarkup.parseScreenContent(SCREEN.content);
         assert(JSON.stringify(blocks.map(block => block.type)) === JSON.stringify(['p', 'ul', 'code']), `block types ${JSON.stringify(blocks.map(block => block.type))}`);
         assert(blocks[1].items.length === 2 && blocks[2].lang === 'js', 'bullets and the code language label');
+        assert(screenMarkup.parseScreenContent('• first\n• second')[0].items.length === 2, 'bullet character starts a list');
         assert(JSON.stringify(screenMarkup.parseInline('a **b** `c` **open')) === JSON.stringify([{ type: 'text', text: 'a ' }, { type: 'bold', text: 'b' }, { type: 'text', text: ' ' }, { type: 'code', text: 'c' }, { type: 'text', text: ' **open' }]), 'inline parsing keeps unclosed markers literal');
         assert(screenMarkup.parseScreenContent('```\nnever closed').at(0).text === 'never closed', 'an open fence runs to the end');
         assert(screenMarkup.parseScreenContent('x'.repeat(7000))[0].text.length === 6000, 'content is cut at the cap');

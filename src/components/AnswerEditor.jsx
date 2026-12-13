@@ -52,6 +52,6 @@ export function AnswerEditor({ value, onChange, inputClass = fieldClass }) {
       <button type="button" className={toolClass} aria-label="Numbered list" title="Numbered list" onMouseDown={keep} onClick={() => list('numbers')}>1. List</button>
     </div>
     <label className="block">Answer<textarea ref={ref} className={inputClass} rows={8} value={value} onChange={event => onChange(event.target.value)} onKeyDown={onKeyDown} /></label>
-    <p className="mt-1 text-white/60">Write freely. "- " starts a bullet, "1. " a numbered item.</p>
+    <p className="mt-1 text-white/60">Write freely. "• " starts a bullet, "1. " a numbered item.</p>
   </div>;
 }

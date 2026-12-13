@@ -224,6 +224,7 @@ export default [
         window.electronAPI = {
           loadGeneralQa: async () => current,
           generateGeneralQa: async args => { generates.push(args); return pending.promise; },
+          clearGeneralQaCards: async () => { current = loaded([]); return current; },
           cancelGeneralQa: async args => { cancels.push(args); return { cancelled: true }; },
         };
         const events = []; window.addEventListener('general-qa-changed', () => events.push(1));
@@ -256,6 +257,11 @@ export default [
           assert(bundle.module.getJobRunStatus('general-qa') === null, 'the run status is cleared when the run ends');
           assert(options(window).length === 4 && body(window).includes('Wrote 4 questions.') && body(window).includes('Approach reminders could not be written.'), 'the written cards, the count and the warning are shown');
           assert(events.length === 1 && moreTrigger(window) && !button(window.document, 'Generate General Q&A') && window.document.querySelector('[data-testid="general-qa-stats"]').textContent === '4 questions · 2 practised · 1 without an answer', 'general-qa-changed is dispatched and the header becomes the stats line with the menu');
+          await openMore(bundle, window);
+          await act(bundle, async () => { button(window.document.querySelector('[role="menu"]'), 'Clear all').click(); });
+          await act(bundle, async () => { button(window.document.querySelector('[role="alertdialog"]'), 'Clear all').click(); });
+          await settle(bundle);
+          assert(options(window).length === 0 && !body(window).includes('Wrote 4 questions.') && button(window.document, 'Generate General Q&A'), 'clearing removes the old generation result as well as the cards');
         } finally { await unmount(bundle, root); }
       });
     },
