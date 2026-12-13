@@ -183,6 +183,23 @@ verified facts).
 - The answer writer gets the text as evidence pieces, one per list item or
   paragraph, each starting with the headings above it (for a job, usually its
   title, employer and dates). Contact lines are left out.
+- **Answers are the most likely truth (2026-12-13, owner's request).** When
+  the career text is too thin for a good answer, the writer makes up what most
+  probably happened to this person in that role, and the best answer among those
+  likely accounts, not the most impressive one. Employers, titles, dates,
+  credentials, tools and who did the work stay as the text says; exact figures
+  appear only if the text holds them; nothing is invented about personal
+  projects or the company. The General set also covers disagreement, mistake,
+  feedback and weakness questions, and a "tell me about a time" question is
+  answered with one particular occasion. Nothing invented is marked, hedged or flagged: the
+  person reads and edits every answer. For career text the writer and repair
+  prompts (`interviewAnswerBank.js`) drop the literal-sourcing, candor,
+  ranked-selection and "shorter is better" text, and the host no longer runs the
+  question-fit or multi-role intro checks, so no card is marked `thinEvidence` by
+  the host. One deterministic check stays, `INTERVIEW_ANSWER_NUMBER`: a digit
+  figure in a spoken line must appear in the evidence (written and repaired
+  cards only; stored banks load as before). Compiled-profile banks keep the old
+  prompt and checks.
 - Practice interviewers get the whole text. The practice call greets the
   candidate by the name stated near the top of the text, when there is one.
 - **The job is never fitted to the candidate** (owner's request, 2026-11-19).
@@ -196,8 +213,9 @@ verified facts).
 - **Honest-gap answers** (`electron/ipc/interviewAnswerGap.js`, stage
   `qa-gap-answers`, built 2026-11-19). After
   the answer writer and the topics step, Prepare offers every card that is
-  still empty to one more call, with the career text. A question the career
-  text does not answer at all gets a gap card: an admission ("I have not
+  still empty to one more call, with the career text. A question about something the
+  candidate has most likely not done (2026-12-13: not merely something the text
+  does not spell out; an ordinary part of work like theirs is no gap) gets a gap card: an admission ("I have not
   done X"), at most one closest-experience line tied to one career piece, and
   two or three reminders on how to carry on. The host refuses an admission
   that denies nothing or holds a number, a closest line with a number its

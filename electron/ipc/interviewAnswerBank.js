@@ -250,16 +250,60 @@ function careerTextNote(evidence) {
   if (!(evidence || []).some(isCareerTextEvidence)) return '';
   // Without research evidence (the General set) no line is about the company or role.
   const research = (evidence || []).some(item => item.kind === 'research');
-  const note = `CAREER TEXT: the candidate evidence below (kind "career") is the candidate's own career text, split into pieces. Each piece starts with the headings it sits under, usually the job title, employer and dates of the role it belongs to; there is no roleContext or roleId. The candidate reads and edits every card before the interview, so write full, natural spoken answers a person would really give: paraphrase freely, combine pieces, name the employer and role from a piece's heading lines, and tell the background question as a real arc through the roles the text shows, most recent first. The word-overlap, candor-flag, roleContext and "most recent role first" rules further down do NOT apply to this bank, for career lines or research lines, and the narrow thin fallbacks are not needed. What still applies: never state a fact, employer, number, tool or outcome that the career text (for the candidate) or the research (for the company and role) does not contain; every line cites the pieces it draws on; a line about the company or role cites research only (see INTEREST LINES below); the card shape; and the introduction ends with a bullet that states interest in the role and gives a reason from research only.
+  const note = `CAREER TEXT: the candidate evidence below (kind "career") is the candidate's own career text, split into pieces. Each piece starts with the headings it sits under, usually the job title, employer and dates of the role it belongs to. The candidate reads and edits every card before the interview, so write full, natural spoken answers a person would really give: paraphrase freely, combine pieces, name the employer and role from a piece's heading lines, and tell the background question as a real arc through the roles the text shows, most recent first.${research ? ' A line about the company or role cites research only, and the introduction ends with a bullet that states interest in the role and gives a reason from research only.' : ''}
 `;
-  if (research) return note;
-  return note.replace(' or the research (for the company and role)', '')
-    .replace('; a line about the company or role cites research only (see INTEREST LINES below)', '')
-    .replace('; the card shape; and the introduction ends with a bullet that states interest in the role and gives a reason from research only.', '; and the card shape.')
-    .replace(', for career lines or research lines,', ', for career lines,');
+  return note;
+}
+
+/** Digit figures of a text, normalised (no thousands separators; a trailing + is not part of the number). */
+function numbersIn(value) {
+  const found = new Set();
+  for (const match of String(value || '').matchAll(/\d[\d,]*(?:\.\d+)?/gu)) found.add(match[0].replace(/,/gu, '').replace(/\.$/u, ''));
+  return found;
+}
+
+/** The truth rules for plain career text, shared by the writer and repair prompts. */
+const CAREER_TRUTH_RULES = `THE RECORD AND WHAT IS MOST LIKELY TRUE:
+- The career text is the record. Employers, job titles, dates, degrees, certifications, team sizes, tools, and whether work was solo, shared, inherited or supporting stay exactly as it says. Never add an employer, title or credential, and never upgrade the person's ownership of the work.
+- Where the text is silent on something a good answer needs (the difficulty, what the person did about it and why, how they learned what users needed, how they worked with others, a qualitative result, what they took from it), fill it with what most probably happened to this person in that role doing that work. Prefer the ordinary explanation over the dramatic or impressive one. It must follow from the work described and suit their seniority, with no heroics, rescues or big conflicts. The bar: the candidate reads it and says that is very likely how it went. Among the likely accounts, choose the one that answers the question best. A detail that cannot reasonably be guessed stays out.
+- Give no exact figures (counts, percentages, money, time saved) unless the career text holds them; results without numbers are fine.
+- Do not invent personal or side projects, or anything about the company or role being applied to (that comes from research only).
+- What the person is doing now, and anything after the last dated entry, is known only if the text says so. Claim neither employment nor an activity for that time.
+- Speak the way people talk about their own past: month-and-year ranges belong in an answer only when the question is about timing.
+- A broad question about who the person is or what they are good at is answered by choosing what matters most and showing it through work they did, with its scale where the text gives it, not by listing every role, date or skill.
+- Speak plainly and confidently: no "probably", no hedging, and no sign of which parts were inferred.
+- Answer the question actually asked. Behavioural and experience questions get a short story (the situation, the difficulty, what I did, what came of it) about as long as a real spoken answer, roughly 60–150 words across the lines; direct questions stay short. It is not a list of résumé bullets. Use relevant context that strengthens the point, such as scale or constraints.
+- A question asking for a time something happened is answered with one particular occasion of that very thing (a disagreement is with a person), not a general habit or a neighbouring situation.
+- One story per project: cards that draw on the same work agree on its details, and the questions spread across different work where the text allows.
+- Each line cites 1–4 evidence IDs, the piece or pieces it builds on even when the detail itself is inferred; quotes remain the exact source text.`;
+
+function careerPrompt({ brief, bundle, evidence, sets, savedGeneral } = {}) {
+  const written = interviewAnswerSets(sets);
+  const writesGeneral = written.includes('general'); const writesPosting = written.includes('posting');
+  const careerOnly = !brief;
+  const [minCards, maxCards] = draftRange(written);
+  const saved = !writesGeneral && Array.isArray(savedGeneral) ? savedGeneral.filter(item => typeof item === 'string' && item.trim()).slice(0, 40).map(item => item.slice(0, 300)) : [];
+  const { createdAt: _createdAt, ...stableBrief } = brief || {};
+  return `Prepare ${minCards}–${maxCards} ready-to-say answer cards ${careerOnly ? 'for any interview, from the candidate\'s career text alone.' : 'for this interview. Keep research and candidate claims separate.'}
+${careerTextNote(evidence)}${CAREER_TRUTH_RULES}
+Choose freely among all the evidence below for each question and reuse it where it answers well. Never repeat a spoken bullet across cards.
+CUE CARD: headline, bullets and example are the candidate's word-for-word spoken answer, written as complete, natural first-person sentences that read as one flowing answer when said in order (headline, bullets, example), with no note syntax, fragments or labels. \`cues\` holds one recall cue per spoken line, in order (headline, each bullet, example; skip a line identical to an earlier one): the 1–8 keywords (at most 70 characters) that bring that line back, with no pronouns, articles or filler, using only words the line itself uses ("→", "↔", "+", "/", ":" allowed as joiners). Choose layout to fit the question: "points" (an opening line, then the key points as bullets), "steps" (an opening line, then numbered steps in order) or "prose" (an opening line followed by one or two sentences). headline is the opening line said first. bullets hold the points, steps or following sentences: 1–5, each one claim written as a complete spoken sentence that follows naturally from the line before and adds something the opening line does not. EXAMPLE: most answers are complete after their bullets; then return the headline again word for word as the example. Write a different example, citing career evidence, only when a listener would otherwise miss a concrete moment that proves the answer's main point. EXTENSIONS: always return extensions as an empty array. Use stage point for every bullet. Set thinEvidence false on every card.
+QUESTIONS: you write every question in your own words; there is no list to copy from. Word each as a real interviewer would say it, differently from question to question. Each question is ONE plain sentence of 12–200 characters that a stranger could ask: no number, no employer, product, person or tool taken from the career text, and nothing that asserts or assumes what the candidate did (ask whether something ever happened, not about a particular thing they did). A number is allowed only as a length of time. A shared question (the general set) is asked of every kind of person, so it takes no particular job, manager, team, employer or field for granted. Give every card a set and a kind.
+${setsParagraph({ writesGeneral, writesPosting, minCards, maxCards, savedGeneral: saved, careerOnly })}
+${writesGeneral ? 'COVERAGE: the general set includes the questions nearly every interview asks that a résumé does not answer by itself (for example a disagreement, a mistake or setback, critical feedback, a weakness), not only those the career text answers directly. These are where the most likely account matters most: keep it modest and ordinary, and say what the person did about it.\n' : ''}KINDS: ${INTERVIEW_CARD_KINDS.filter(item => (writesGeneral || item.name !== 'intro') && (writesPosting || item.name !== 'motivation')).map(item => `${item.name} (${item.description})`).join('; ')}. Choose the kind that fits the question you wrote, and spread the kinds the way this role's interviewers would. A card whose question asks about a conflict, a decision, priorities, feedback, a setback or leading people has that kind, never "other".
+${writesGeneral ? `ALWAYS include exactly one intro card, in the general set. It tells the background as a short arc: what the candidate does now or did last first, earlier experience next, each role in a few words of what they did there${careerOnly ? ', with no sentence about why a particular role or company' : ', then ends with why this role, from the research only'}. Name employers and roles from the headings of the cited pieces.` : 'Write no introduction (no card of kind intro): the opening is already saved.'}
+${careerOnly ? '' : `INTEREST LINES (the introduction's last bullet, and every why-role or why-company card, kind motivation, which belongs in the posting set): a line that states interest in the role or company cites research only. Say only that you are interested or drawn (no skill, past, number, employer or "my"/"our"), then give a reason taken from the research. Word it your own way and differently from card to card. Company facts come from the research only.`}
+${careerOnly ? 'CONSISTENCY: no résumé is supplied: set consistentWithResume false and resumeQuote empty on every card.' : 'CONSISTENCY: the captured résumé text is supplied below. consistentWithResume:true requires a captured résumé quote covering each spoken career claim with its qualifiers. Copy complete sentences; wrapped PDF whitespace may be normalized. Otherwise set false and resumeQuote empty. The host verifies this annotation; failed coverage becomes false and never rejects a card.'}
+CORRECTIONS: a later repair request supplies only failing cards and their own issues. Return only those requested cards, retaining their IDs, sets and kinds; change only what each issue names and keep every other line. Passing cards are locked by the host. Quoted rejected wording identifies the error; it is never a writing template.
+HOST VALIDATION RULES:
+${interviewAnswerRuleGuide({ career: true })}
+${saved.length ? `${wrapUntrustedText('interview-answer-saved-general-questions', JSON.stringify(saved))}\n` : ''}${careerOnly ? '' : `${wrapUntrustedText('interview-answer-sealed-brief', JSON.stringify(stableBrief))}\n`}${wrapUntrustedText('interview-answer-approved-evidence', JSON.stringify(evidence))}
+${careerOnly ? '' : `${answerListingNote(bundle)}${wrapUntrustedText('interview-answer-original-listing', bundle?.listingText || '')}
+${wrapUntrustedText('interview-answer-submitted-positioning', JSON.stringify(bundle?.applicationPositioning || {}))}`}`;
 }
 
 export function interviewAnswerBankPrompt({ brief, bundle, evidence, sets, savedGeneral } = {}) {
+  if ((evidence || []).some(isCareerTextEvidence)) return careerPrompt({ brief, bundle, evidence, sets, savedGeneral });
   const written = interviewAnswerSets(sets);
   const writesGeneral = written.includes('general'); const writesPosting = written.includes('posting');
   // No brief: the General set written from career text alone, with no research, listing or application.
@@ -342,6 +386,9 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
   }
   const byId = new Map(evidence.map(item => [item.id, item]));
   const hasResearch = evidence.some(item => item.kind === 'research');
+  // Plain career text: no word-pattern question-fit or role-arc checks; a digit figure must come from the evidence.
+  const plainCareer = evidence.some(isCareerTextEvidence);
+  const evidenceNumbers = plainCareer && questionContext ? numbersIn(evidence.map(item => item.text).join(' ')) : null;
   // What the career text names is kept out of every question, whatever the case.
   const careerText = questionContext ? interviewQuestionCareerText(evidence) : '';
   const bulletKeys = new Map();
@@ -438,6 +485,10 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
       const grounded = researchOnly && speaksAsCandidate && !interestReasons.length ? { ...statement, text: interviewInterestReason(statement.text) || statement.text } : statement;
       const intro = facts.kind === 'intro';
       for (const failure of interviewClaimGuardFailures(grounded, sources, { intro, roleEvidence: selectionEvidence || evidence }, evidence)) add(failure.rule, here, failure.instruction);
+      if (evidenceNumbers) {
+        const invented = [...numbersIn(statement.text)].filter(number => !evidenceNumbers.has(number));
+        if (invented.length) add('INTERVIEW_ANSWER_NUMBER', here, `the figure ${JSON.stringify(invented)} is not in the career text or research; remove it or say the point without an exact figure (results need no numbers).`);
+      }
       if (field === 'example') for (const failure of interviewStandaloneFailures(statement.text)) add(failure.rule, here, failure.instruction);
       if (!narrowRequired && !narrowWhy && (bullet || field === 'example')) {
         // An example that only repeats the headline is shown and spoken once: the answer had nothing more to add.
@@ -463,7 +514,7 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
     const visibleIds = new Set(visible.flatMap(item => Array.isArray(item?.evidenceIds) ? item.evidenceIds : []));
     const visibleSources = evidence.filter(item => visibleIds.has(item.id));
     if (typeof card.thinEvidence !== 'boolean') add('INTERVIEW_ANSWER_THIN_EVIDENCE', `${at}.thinEvidence`, 'provide a boolean evidence warning flag.');
-    else if (!card.thinEvidence && !interviewQuestionFit(facts.kind, speech, visibleSources)) add('INTERVIEW_ANSWER_QUESTION_FIT', `${at}.headline`, `does not establish the requested shape of ${JSON.stringify(card.question)}; use a supported question-shaped answer or retain a narrower honest claim and set thinEvidence:true.`);
+    else if (!plainCareer && !card.thinEvidence && !interviewQuestionFit(facts.kind, speech, visibleSources)) add('INTERVIEW_ANSWER_QUESTION_FIT', `${at}.headline`, `does not establish the requested shape of ${JSON.stringify(card.question)}; use a supported question-shaped answer or retain a narrower honest claim and set thinEvidence:true.`);
     for (const failure of interviewWhyCardFailures(card, evidence)) add(failure.rule, `${at}.${failure.path}`, failure.instruction);
     if (facts.kind === 'intro' && !narrowRequired) {
       const roles = visible.flatMap(item => {
@@ -473,8 +524,8 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
         return sources.map(source => source.roleId);
       }).filter(Boolean);
       const availableRoles = new Set((selectionEvidence || evidence).map(item => item.roleId).filter(Boolean));
-      if (availableRoles.size >= 2 && new Set(roles).size < 2) add('INTERVIEW_ANSWER_INTRO_ARC', at, 'use the current/last role, then an earlier role in separately cited statements; a single deliverable is not a background arc.');
-      if (new Set(roles).size < 2 && !card.thinEvidence) add('INTERVIEW_ANSWER_QUESTION_FIT', at, 'set thinEvidence:true when a multi-role background arc is unavailable.');
+      if (!plainCareer && availableRoles.size >= 2 && new Set(roles).size < 2) add('INTERVIEW_ANSWER_INTRO_ARC', at, 'use the current/last role, then an earlier role in separately cited statements; a single deliverable is not a background arc.');
+      if (!plainCareer && new Set(roles).size < 2 && !card.thinEvidence) add('INTERVIEW_ANSWER_QUESTION_FIT', at, 'set thinEvidence:true when a multi-role background arc is unavailable.');
       const endRank = source => /\b(?:present|current)\b/iu.test(source.roleContext?.endDate || '') ? Infinity : Date.parse(source.roleContext?.endDate || '') || 0;
       const dated = (selectionEvidence || evidence).filter(item => item.roleId && endRank(item));
       if (dated.length && roles.length && dated.some(item => item.roleId !== roles[0] && endRank(item) > Math.max(...dated.filter(source => source.roleId === roles[0]).map(endRank), 0))) add('INTERVIEW_ANSWER_INTRO_ORDER', at, 'place the current or last documented role before earlier roles.');
@@ -631,6 +682,15 @@ export function interviewAnswerRepairPrompt({ cards, failures, evidence = [], br
   const cited = evidence.filter(item => ids.has(item.id));
   // Preserve the omitted-card duplicate guard without resending accepted prose.
   const lockedBulletKeys = lockedCards.flatMap(card => card.bullets.map(item => interviewClaimContent(item.text).sort().join(' ')));
+  if (evidence.some(isCareerTextEvidence)) {
+    return `${careerTextNote(evidence)}${CAREER_TRUTH_RULES}
+SPARSE CARD REPAIR: return {cards:[...]} containing exactly the ${cards.length} requested cards. Preserve each ID, set and kind; rewrite the question only when an issue names it, in your own words as one plain question a stranger could ask. Do not return passing cards or new cards. Change only what each issue names and keep every other line as it is. Values quoted in an issue are your own rejected text, evidence of the error, never a template to repeat.
+Input cards omit repeated quotes for brevity; output each headline/bullet/example citation's full exact quote from the bounded evidence below. The host restores omitted quotes exactly before validation. One complete spoken sentence per line, 1–5 bullets, no note syntax, stage point. Headline/bullets/example are the word-for-word spoken answer and \`cues\` are its recall cues (one 1–8 keyword cue per spoken line, using only that line's own words); keep each card's cues in step with its lines; the example cites career evidence, and repeats the headline word for word when the answer has nothing more to add. Return extensions as an empty array. A line stating interest in the role or company says only that you are interested or drawn, in your own words, then gives its reason as a cited research fact.
+${wrapUntrustedText('interview-answer-repair-evidence', JSON.stringify(cited))}
+${wrapUntrustedText('interview-answer-repair-resume', bundle?.applicationPositioning?.resume || '')}
+${wrapUntrustedText('interview-answer-locked-bullet-keys', JSON.stringify(lockedBulletKeys))}
+${wrapUntrustedText('interview-answer-failing-cards', JSON.stringify(requested))}`;
+  }
   return `${careerTextNote(evidence)}SPARSE CARD REPAIR: return {cards:[...]} containing exactly the ${cards.length} requested cards. Preserve each ID, set and kind; rewrite the question only when an issue names them, in your own words as one plain question a stranger could ask. Do not return passing cards or new cards. Fix every issue attached to each card. Values quoted in an issue are your own rejected text, evidence of the error, never a template to repeat.
 Input cards omit repeated quotes for brevity; output each prepared headline/bullet/example citation's full exact quote from the bounded evidence below. The host restores omitted quotes exactly before validation. One complete spoken sentence per line, 1–5 bullets, no note syntax, stage point unless source literally starts with its STAR stage. Every line helps answer the card's question; drop a line rather than pad. Headline/bullets/example are the word-for-word spoken answer and \`cues\` are its recall cues (one 1–8 keyword cue per spoken line, using only that line's own words); keep each card's cues in step with its lines; example cites career evidence, and repeats the headline word for word when the answer has nothing more to add. Return extensions as an empty array. Preserve all entity, quantity, attribution and candor constraints. Inherited work is not original creation; shared work needs we/collaborator in every agency line; team choice stays attributed to the team; supported work stays supported. Preserve approximation, partial scope, personal context, example-only strategies and retirement. Recheck every line after editing. Required intro: prefer thinEvidence:true with fewer claims (0–1 bullets, safe headline repeated as example; length/detail/arc waived) over another failing arc or story. A line stating interest in the role or company says only that you are interested or drawn, in your own words, then gives its reason as a cited research fact. Prefer research-only why headlines and career-only bullets; a thin why fallback may keep a safe career headline/example and one research reason bullet, with length/detail expectations waived. True résumé consistency still requires complete captured sentences supporting every spoken career claim; retain a valid matching quote when the claim survives.
 ${wrapUntrustedText('interview-answer-repair-evidence', JSON.stringify(cited))}

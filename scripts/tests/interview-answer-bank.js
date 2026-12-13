@@ -1050,4 +1050,47 @@ export default [
       assert(posted.some(issue => issue.rule === 'INTERVIEW_ANSWER_INTRO_WHY'), 'a posting context keeps the INTRO_WHY check');
     },
   },
+  {
+    name: 'interview answer bank: career-text prompts hold the most-likely-truth rules and none of the legacy literal-sourcing text; compiled prompts keep it',
+    run: () => {
+      const careerContext = careerTextContext();
+      const evidence = buildInterviewAnswerEvidence(careerContext);
+      const prompt = interviewAnswerBankPrompt({ evidence, sets: ['general'] });
+      for (const legacy of ['CANDOR', 'HOST RANKED SELECTION', 'REQUIRED-CARD NARROWING', 'do NOT apply', 'Do not invent role experience', 'a shorter answer is better', 'STAGE B', 'INTERVIEW_ANSWER_NEW_FACT', 'INTERVIEW_ANSWER_THIN_EVIDENCE']) {
+        assert(!prompt.includes(legacy), `the career-text prompt holds no ${legacy}`);
+      }
+      assert(prompt.includes('what most probably happened') && prompt.includes('INTERVIEW_ANSWER_NUMBER') && prompt.includes('CUE CARD'), 'the career-text prompt holds the inference rules, the number rule and the card layout rules');
+      const card = { id: 'card-1', set: 'general', kind: 'intro', question: 'q', headline: { text: 'x', evidenceIds: [evidence[0].id], quotes: [] }, bullets: [], example: { text: 'x', evidenceIds: [], quotes: [] } };
+      const repair = interviewAnswerRepairPrompt({ evidence, cards: [card], failures: [] });
+      assert(repair.includes('what most probably happened') && !repair.includes('drop a line rather than pad') && !repair.includes('CANDOR') && !repair.includes('do NOT apply') && repair.includes('keep every other line'), 'the career-text repair prompt shares the truth rules and keeps untouched lines');
+      const compiledContext = contextFixture();
+      const compiled = interviewAnswerBankPrompt({ ...compiledContext, evidence: buildInterviewAnswerEvidence(compiledContext) });
+      assert(compiled.includes('CANDOR: source candorFlags constrain EVERY spoken line') && compiled.includes('HOST RANKED SELECTION') && compiled.includes('REQUIRED-CARD NARROWING') && !compiled.includes('what most probably happened') && !compiled.includes('INTERVIEW_ANSWER_NUMBER: A digit figure'), 'the compiled-profile prompt is unchanged');
+    },
+  },
+  {
+    name: 'interview answer bank: for career text an intro is not marked thin and the number check rejects a figure the evidence lacks',
+    run: () => {
+      const context = careerTextContext();
+      const [source] = buildInterviewAnswerEvidence(context);
+      const claim = value => ({ text: value, evidenceIds: [source.id], quotes: [{ evidenceId: source.id, quote: source.text }] });
+      const make = (headline, bullet) => ({ id: 'card-1', set: 'general', kind: 'intro', question: 'Can you give me a quick introduction to who you are professionally?',
+        thinEvidence: false, headline: claim(headline), bullets: [{ stage: 'point', ...claim(bullet) }], example: claim(headline), consistency: { consistentWithResume: false, resumeQuote: '' } });
+      const rulesOf = card => inspectInterviewAnswerCards([card], context, { sets: ['general'] }).failures.map(item => item.rule);
+      const good = rulesOf(make('I maintained the billing reports for the finance team.', 'I handled about 120 support tickets a week.'));
+      assert(!good.includes('INTERVIEW_ANSWER_NUMBER') && !good.includes('INTERVIEW_ANSWER_QUESTION_FIT') && !good.includes('INTERVIEW_ANSWER_INTRO_ARC'), `a figure from the evidence passes and a single-role intro needs no thin flag: ${JSON.stringify(good)}`);
+      const invented = rulesOf(make('I maintained the billing reports for the finance team.', 'I handled 300 support tickets a week.'));
+      assert(invented.includes('INTERVIEW_ANSWER_NUMBER'), 'a figure absent from the evidence is rejected');
+      const percent = rulesOf(make('I maintained the billing reports and cut errors by 30%.', 'I handled support tickets each week.'));
+      assert(percent.includes('INTERVIEW_ANSWER_NUMBER'), 'a percentage the evidence does not hold is rejected');
+      const spelled = rulesOf(make('I maintained the billing reports for the finance team.', 'I handled three hundred support tickets a week.'));
+      assert(!spelled.includes('INTERVIEW_ANSWER_NUMBER'), 'spelled-out numbers are not checked');
+    },
+  },
 ];
+
+function careerTextContext() {
+  return { snapshot: { snapshotId: 'a'.repeat(64), profile: { otherEvidence: [
+    { id: 'career-text-0001', label: 'Finance Analyst, Acme', text: 'Finance Analyst, Acme. Maintained the billing reports for the finance team and handled 120 support tickets a week.', evidenceSegmentIds: ['segment-0001'] },
+  ] } } };
+}

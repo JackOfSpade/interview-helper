@@ -27,8 +27,12 @@ const RULES = [
 
 // An example that is a sentence of wording gets copied by the model. A `shape`
 // describes what passes without giving a sentence to repeat.
-export function interviewAnswerRuleGuide() {
-  return RULES.map(([ids, rule, example]) => {
+// Plain career text: only the checks that still run for it (see checkCards).
+const CAREER_RULE_IDS = new Set(['BANK_SHAPE', 'STATEMENT_SHAPE', 'LAYOUT', 'DETAIL_REQUIRED', 'STAGE', 'RESEARCH_AGENCY', 'RESUME_SHAPE']);
+const CAREER_NUMBER_RULE = ['NUMBER', 'A digit figure in a spoken line (counts, percentages, money, time saved) must appear in the career text or research the bank is built from; compared without thousands separators or a trailing +. Results without numbers are fine; spelled-out numbers are not checked.', { shape: 'every digit figure said is one the evidence also holds; a figure the evidence lacks fails' }];
+export function interviewAnswerRuleGuide({ career = false } = {}) {
+  const rules = career ? [...RULES.filter(([ids]) => CAREER_RULE_IDS.has(ids.split(' ')[0])), CAREER_NUMBER_RULE] : RULES;
+  return rules.map(([ids, rule, example]) => {
     const tail = typeof example?.shape === 'string' ? `Shape: ${example.shape}` : `Toy: ${typeof example === 'string' ? example : JSON.stringify(example)}`;
     return `${ids.split(' ').map(id => `INTERVIEW_ANSWER_${id}`).join(', ')}: ${rule} ${tail}`;
   }).join('\n');
