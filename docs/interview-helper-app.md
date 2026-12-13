@@ -199,7 +199,11 @@ verified facts).
   the host. One deterministic check stays, `INTERVIEW_ANSWER_NUMBER`: a digit
   figure in a spoken line must appear in the evidence (written and repaired
   cards only; stored banks load as before). Compiled-profile banks keep the old
-  prompt and checks.
+  prompt and checks. Career-text answers are point then proof, adapted from the
+  cover letter writer: the opening line is the main point and the lines after it
+  prove it with the specific work, in proportion to what each job shows. True but
+  irrelevant background (team size, where an employer is) is left out unless the
+  question asks for it, and shared work says what the person's own part was.
 - Practice interviewers get the whole text. The practice call greets the
   candidate by the name stated near the top of the text, when there is one.
 - **The job is never fitted to the candidate** (owner's request, 2026-11-19).

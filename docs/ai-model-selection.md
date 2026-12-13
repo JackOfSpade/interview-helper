@@ -144,6 +144,17 @@ B is adopted: it halves the failure that was seen in the call at no cost in spee
 
 ## Log
 
+### 2026-12-13: `qa-write` point-then-proof wording, forward test first
+
+**Level 1, no ladder:** the career-text instructions changed wording and answer shape, not the task or its evidence. The owner's decision: keep Sonnet medium (proven 2026-11-20), judge regenerated banks in real rehearsal, and test model or effort only once a fault looks like one. The baseline does not move.
+
+- **Instructions:** the same fault in most answers. Change the wording.
+- **Career data:** thin or wrong detail on one topic only. Add to the career text.
+- **Possibly model or effort:** a clear rule followed in some runs and ignored in others, or muddled answers that miss the question. Run only the failing questions, Sonnet medium against high, and add Opus only if high does not help. This is a production signal, so the triage rules above apply.
+- **Watch first:** the introduction, which kept running through everything in a role after being told not to.
+
+The wording was compared on 2026-12-13 on five questions, two samples an arm, through the Claude CLI on Sonnet 5.5 with no effort set, with one blind Sonnet judge: the new wording won 6 of 10 (introduction, strength and alone-or-with-others both samples; proud-of-work and disagreement neither). Too few to show a difference, and model and effort were not compared.
+
 ### 2026-12-08: shared rules and the test budget
 
 The owner's decision, made while closing the study-app optimisation pass: a test that costs more than it can return should not run. Policy gains **Shared rules** (the same six rules in this file and in the study-app and job-search records) and **Test budget**: a ladder or a settling run needs to pay for itself within six months at measured volume, or guard against a plausible serious fault; the first test of a call still always runs. The hard exclusions now also say never to test or pin an older version, as the other two records do. No call was tested and no setting changed.
