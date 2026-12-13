@@ -280,9 +280,10 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   (cards written before 2026-12-10 only) extension points, which are notes and
   never in the full answer. The writer returns a `cues` array (1–8 words, at
   most 70 characters each); it is optional when read. Stored cues are used
-  only when there is one per spoken line and every word of 4+ letters appears
-  in its line (or shares its first four letters with a word of it), which
-  guards against invented facts; otherwise each line gets a deterministic cue
+  only when there is one per spoken line. A cue is used when every number and
+  capitalised word in it, and most of its words of 4+ letters, come from its
+  line (a word may share just its first four letters), which guards against
+  invented facts; a line whose cue fails gets a deterministic cue
   (leading "At/In/When/While", pronouns, articles, auxiliaries and filler
   dropped, first seven words kept). Old cards show these fallback cues until
   written again. A card with a written answer has no cues. Research basis:
@@ -292,12 +293,16 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   services (Oxford, LSE, MIT) say to memorise the points and keep a full script
   only as a reference. The practice call and its review read raw fields
   (`preparedAnswerText` prefers `answer`).
-- **Recall practice.** Answer cards start fully revealed. Hide or show each
-  paragraph, bullet or numbered step independently, or hide/show the whole
-  answer. A generated card with cues shows "Key points" and "Full answer",
-  each with its own controls over one shared hidden list (part keys are
-  prefixed `cues:` and `script:`). On General Q&A, each card keeps its hidden
-  cues while selecting other questions during the open page.
+- **Recall practice.** Answer cards start fully revealed. A card with cues has
+  one Hide/Show button for all its key points and one for the whole full answer;
+  any other answer has a single button (owner's request, 2026-12-13: no button
+  per line). On General Q&A, each card keeps what is hidden while other
+  questions are selected during the open page.
+- **Answer quality (2026-12-13).** The writer is told that every line must
+  help answer its card's question and that a shorter answer beats a padded one.
+  An example that repeats the headline word for word is accepted and shown
+  once, so a complete answer needs no tacked-on last line. Not yet seen in a
+  generated set.
 - **The writer chooses the layout (2026-12-10, owner's request: better cue
   cards).** Each card has a `layout` the writer picks: `points` (an opening
   line, then bullets), `steps` (an opening line, then numbered steps) or

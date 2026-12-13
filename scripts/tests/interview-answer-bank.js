@@ -511,11 +511,13 @@ export default [
         response => { response.cards[7].set = 'posting'; },
         response => { response.cards[0].bullets[0].stage = 'result'; },
         response => { response.cards[0].bullets[0] = { stage: 'point', ...response.cards[0].headline }; },
-        response => { response.cards[0].example = structuredClone(response.cards[0].headline); },
       ]) {
         const response = responseFixture(context); mutate(response);
         rejects(response, context, 'every unsupported factual change must reject the whole response before durable acceptance');
       }
+      const complete = responseFixture(context);
+      complete.cards[0].example = structuredClone(complete.cards[0].headline);
+      assert(isInterviewAnswerBank(validateInterviewAnswerBank(complete, context)), 'an example repeating the headline says nothing more was needed');
       const labeledContext = contextFixture(); labeledContext.snapshot.profile.achievements[0].claim = `Result: ${MAIN_CLAIM}`;
       labeledContext.bundle.applicationPositioning.resume = labeledContext.snapshot.profile.achievements[0].claim;
       const labeledResponse = responseFixture(labeledContext); labeledResponse.cards[0].bullets[0].stage = 'result';

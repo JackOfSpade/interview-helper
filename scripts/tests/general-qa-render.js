@@ -99,23 +99,18 @@ export default [
           const open = detail(window);
           assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. answer') && !open.textContent.includes('Question variants') && !open.textContent.includes('Walk me through your résumé.') && !open.querySelector('details'), 'the detail shows the selected card in full and no question variants');
           const answerList = open.querySelector('[data-testid="qa-answer"] ul');
-          assert(answerList && answerList.querySelectorAll('li').length === 2 && [...answerList.querySelectorAll('[data-testid="qa-answer-part-text"]')].map(item => item.textContent).join('') === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
-          const hideFirstBullet = open.querySelector('[aria-label="Hide bullet 1"]');
-          assert(hideFirstBullet && button(open, 'Hide all') && button(open, 'Show all'), 'every answer starts revealed and offers whole-answer and per-cue controls');
-          await act(bundle, async () => { hideFirstBullet.click(); });
-          assert(!open.textContent.includes('g1 first') && open.textContent.includes('g1 second'), 'hiding one bullet leaves the other recall cues visible');
+          assert(answerList && answerList.querySelectorAll('li').length === 2 && [...answerList.querySelectorAll('li')].map(item => item.textContent).join('') === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
+          assert(open.querySelectorAll('[aria-label^="Hide"]').length === 1 && !button(open, 'Hide all') && !button(open, 'Show all'), 'a written answer starts revealed with a single Hide button');
+          await act(bundle, async () => { open.querySelector('[aria-label="Hide answer"]').click(); });
+          assert(!open.textContent.includes('g1 first') && !open.textContent.includes('g1 second') && !open.textContent.includes('Tell me about yourself. answer'), 'Hide conceals the whole answer');
           assert(!body(window).includes('Thin evidence') && !open.textContent.includes('Example') && !open.textContent.includes('Approach reminders'), 'the old thin-evidence, Example and approach parts are gone');
           assert(button(open, 'Edit') && button(open, 'Delete'), 'the detail offers Edit and Delete');
           await act(bundle, async () => { options(window)[1].click(); });
           assert(detail(window).querySelector('h3').textContent === 'What is your biggest weakness?' && detail(window).textContent.includes('No prepared answer yet. Write your own answer here.'), 'clicking a row selects it');
           await act(bundle, async () => { options(window)[0].click(); });
-          assert(!detail(window).textContent.includes('g1 first') && detail(window).textContent.includes('g1 second'), 'a question keeps its hidden cues when the user selects another question and returns');
-          await act(bundle, async () => { detail(window).querySelector('[aria-label="Show bullet 1"]').click(); });
-          assert(detail(window).textContent.includes('g1 first'), 'a hidden cue can be revealed independently');
-          await act(bundle, async () => { button(detail(window), 'Hide all').click(); });
-          assert(!detail(window).textContent.includes('g1 first') && !detail(window).textContent.includes('g1 second') && !detail(window).textContent.includes('Tell me about yourself. answer'), 'Hide all conceals paragraphs and bullets');
-          await act(bundle, async () => { button(detail(window), 'Show all').click(); });
-          assert(detail(window).textContent.includes('g1 first') && detail(window).textContent.includes('g1 second') && detail(window).textContent.includes('Tell me about yourself. answer'), 'Show all restores every answer part');
+          assert(!detail(window).textContent.includes('g1 first'), 'a question stays hidden when the user selects another question and returns');
+          await act(bundle, async () => { detail(window).querySelector('[aria-label="Show answer"]').click(); });
+          assert(detail(window).textContent.includes('g1 first') && detail(window).textContent.includes('g1 second'), 'Show reveals the whole answer');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -134,11 +129,14 @@ export default [
           const [keys, full] = [...open.querySelectorAll('section')];
           assert(keys.querySelectorAll('ul li').length === 3 && keys.querySelector('ul').textContent.includes('build integrations'), 'Key points is a <ul> of the cues');
           assert(!full.querySelector('ul') && !full.querySelector('ol') && full.querySelectorAll('p').length === 2, 'Full answer is two paragraphs with no list');
-          await act(bundle, async () => { keys.querySelector('[aria-label="Hide bullet 1"]').click(); });
-          assert(!keys.textContent.includes('build integrations') && keys.textContent.includes('run ETL'), 'hiding a cue hides only that cue');
+          assert(open.querySelectorAll('[aria-label^="Hide"]').length === 2, 'one Hide button per section');
+          await act(bundle, async () => { keys.querySelector('[aria-label="Hide key points"]').click(); });
+          assert(!keys.textContent.includes('build integrations') && !keys.textContent.includes('run ETL'), 'hiding key points hides all of them');
           assert(full.textContent.includes('I build integrations. I also run ETL.') && full.textContent.includes('At Acme I fixed imports.'), 'the full answer stays visible');
-          await act(bundle, async () => { full.querySelector('[aria-label="Hide paragraph 1"]').click(); });
-          assert(!full.textContent.includes('I build integrations') && !keys.textContent.includes('build integrations') && keys.textContent.includes('run ETL'), 'both sections keep their own hidden parts in one shared list');
+          await act(bundle, async () => { full.querySelector('[aria-label="Hide full answer"]').click(); });
+          assert(!full.textContent.includes('I build integrations') && !full.textContent.includes('At Acme'), 'hiding the full answer hides all of it');
+          await act(bundle, async () => { keys.querySelector('[aria-label="Show key points"]').click(); });
+          assert(keys.textContent.includes('run ETL') && !full.textContent.includes('At Acme'), 'each section is shown and hidden on its own');
         } finally { await unmount(bundle, root); }
       });
     },

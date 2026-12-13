@@ -100,25 +100,31 @@ function fallbackCue(line) {
   return kept.slice(0, 7).join(' ').replace(/[,.]+$/u, '');
 }
 const wordsOf = value => String(value).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-/** A stored cue is trusted only when it is short, clean, and every word of 4+ letters comes from its line. */
+/**
+ * A stored cue is trusted when it is short, clean, and its facts come from its line: every number and every
+ * capitalised word (a name, system or tool), and most of its words of 4+ letters. Joiners such as "→" are not words.
+ */
 function validCue(cue, line) {
   if (typeof cue !== 'string' || !cue.trim() || cue.length > 70 || hasControl(cue)) return false;
-  if (cue.trim().split(/\s+/u).length > 8) return false;
+  if (cue.trim().split(/\s+/u).filter(token => /[\p{L}\p{N}]/u.test(token)).length > 10) return false;
   const own = wordsOf(line);
-  return wordsOf(cue).filter(word => word.length >= 4 && /\p{L}/u.test(word)).every(word => own.some(item => item === word || item.slice(0, 4) === word.slice(0, 4)));
+  const inLine = word => own.some(item => item === word || (word.length >= 4 && item.slice(0, 4) === word.slice(0, 4)));
+  const named = (cue.match(/\p{Lu}[\p{L}\p{N}]*|\p{N}+/gu) || []).flatMap(wordsOf);
+  if (!named.every(inLine)) return false;
+  const long = wordsOf(cue).filter(word => word.length >= 4 && /\p{L}/u.test(word));
+  return long.filter(inLine).length * 2 > long.length || long.length === 0;
 }
 
 /**
  * The recall cues of a generated card as "- " lines, one per spoken line, then its approach reminders and extension
- * points (notes, not speech). Stored `cues` are used only when they match the spoken lines in count and pass validCue;
- * otherwise each line gets a deterministic fallback cue. A card with a written answer has none ('').
+ * points (notes, not speech). Stored `cues` are used when there is one per spoken line; a line whose cue fails
+ * validCue gets a deterministic fallback cue. A card with a written answer has none ('').
  */
 export function cardCueText(card) {
   if (answerOf(card)) return '';
   const { lines } = spokenParts(card);
-  const stored = Array.isArray(card?.cues) ? card.cues : [];
-  const useStored = lines.length > 0 && stored.length === lines.length && lines.every((line, index) => validCue(stored[index], line));
-  const cues = lines.map((line, index) => (useStored ? stored[index].trim() : fallbackCue(line))).filter(Boolean);
+  const stored = Array.isArray(card?.cues) && card.cues.length === lines.length ? card.cues : [];
+  const cues = lines.map((line, index) => (validCue(stored[index], line) ? stored[index].trim() : fallbackCue(line))).filter(Boolean);
   const seen = new Set(lines);
   const approach = approachOf(card).filter(item => !seen.has(item.text)).map(item => item.text + (item.example ? ` (e.g. ${item.example})` : ''));
   const extensions = (Array.isArray(card?.extensions) ? card.extensions : []).map(statementText).filter(line => line && !seen.has(line));

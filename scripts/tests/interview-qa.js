@@ -708,7 +708,10 @@ export default [
     const fallback = cardCueText(base).split('\n');
     assert(fallback[0].startsWith('- Thompson School District') && !/\b(I|the|and)\b/u.test(fallback[0]), `fallback drops I/the/and and keeps the name, got ${fallback[0]}`);
     assert.equal(fallback.length, 2, 'one cue per spoken line');
-    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: Kubernetes', 'report time → two hours'] }), cardCueText(base), 'an invented 4+ letter word triggers the fallback');
+    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: Kubernetes', 'report time → two hours'] }), cardCueText(base).split('\n')[0] + '\n- report time → two hours', 'an invented name replaces only that cue');
+    const mixed = cardCueText({ ...base, cues: ['Thompson School District → integrations, ETL, solo + shared', 'report time: 5 hours'] }).split('\n');
+    assert.equal(mixed[0], '- Thompson School District → integrations, ETL, solo + shared', 'joiners are not words and a few reworded ones are allowed');
+    assert.equal(mixed[1], fallback[1], 'a number the line lacks replaces only that cue');
     assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL'] }), cardCueText(base), 'a wrong count triggers the fallback');
     assert.equal(cardCueText({ ...base, cues: 'nope' }), cardCueText(base), 'malformed cues fall back');
     assert.equal(cardCueText({ ...base, answer: 'Mine.' }), '', 'a written-answer card has no cues');

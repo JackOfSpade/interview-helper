@@ -64,6 +64,17 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
   </form>;
 }
 
+/** One part of a card (key points, full answer or a written answer) with a single Hide/Show button for recall practice. */
+function RecallSection({ title, name, hidden, onToggle, text }) {
+  return <section className="space-y-1" aria-label={title || 'Answer'}>
+    <div className="flex items-center justify-between gap-2">
+      {title ? <h4 className="text-xs font-medium text-white/65">{title}</h4> : <span />}
+      <button type="button" className="shrink-0 rounded px-1 text-xs text-violet-200 underline underline-offset-2 hover:text-white focus-visible:outline-2 focus-visible:outline-violet-300" aria-label={`${hidden ? 'Show' : 'Hide'} ${name}`} aria-expanded={!hidden} onClick={onToggle}>{hidden ? 'Show' : 'Hide'}</button>
+    </div>
+    {hidden ? <p className="text-sm text-white/45">Hidden</p> : <AnswerText text={text} />}
+  </section>;
+}
+
 export function QaCard({ card, scope, company, links, mutate, busy, readOnly, alwaysOpen = false, onDeleted, recallHiddenParts, onRecallChange }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -78,6 +89,8 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     if (typeof onRecallChange === 'function') onRecallChange(next);
     else setLocalRecall({ answer, hiddenParts: next });
   };
+  const recall = (part, name, title, text) => <RecallSection title={title} name={name} text={text} hidden={hiddenParts.includes(part)}
+    onToggle={() => updateRecall(hiddenParts.includes(part) ? hiddenParts.filter(item => item !== part) : [...hiddenParts, part])} />;
   const remove = async () => {
     setError('');
     try { await mutate('delete', scope, card); setConfirmDelete(false); onDeleted?.(card); }
@@ -97,16 +110,10 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
       {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done and how to carry on. If you have done it, edit the card with your real answer.</p>}
       {answer.trim() && (card.author === 'generated' && cues.trim()
         ? <div className="space-y-3">
-          <section className="space-y-1" aria-label="Key points">
-            <h4 className="text-xs font-medium text-white/65">Key points</h4>
-            <AnswerText text={cues} partPrefix="cues:" hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />
-          </section>
-          <section className="space-y-1" aria-label="Full answer">
-            <h4 className="text-xs font-medium text-white/65">Full answer</h4>
-            <AnswerText text={answer} partPrefix="script:" hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />
-          </section>
+          {recall('cues', 'key points', 'Key points', cues)}
+          {recall('answer', 'full answer', 'Full answer', answer)}
         </div>
-        : <AnswerText text={answer} hiddenParts={hiddenParts} onHiddenPartsChange={updateRecall} />)}
+        : recall('answer', 'answer', '', answer))}
       <div className="flex gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
     </>}
     {links?.length > 0 && <ul className="space-y-1 border-t border-white/15 pt-2 text-xs text-white/60">{links.map((link, index) => <li key={index}>Also asked at {company || 'this company'}: “{link.question}”{(/^https?:\/\//i.test(link.sourceUrl || '')) && <> — <a className="underline" href={link.sourceUrl} target="_blank" rel="noreferrer">source</a></>}</li>)}</ul>}
