@@ -121,6 +121,9 @@ function normalizeInterviewPreparationJobUrlOrNull(value) {
   try { return value ? normalizeInterviewPreparationJobUrl(value) : null; } catch { return null; }
 }
 /** Strictly admit an already-absolute, credential-free job URL. */
+/** Reminders are generic coaching: on a card that has an answer they only lengthen its key points. */
+const unansweredUnits = units => units.filter(unit => !unit.lines.length);
+
 export function normalizeInterviewPreparationJobUrl(value) {
   return normalizeInterviewPublicUrl(value);
 }
@@ -1865,7 +1868,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
       };
       await optionalStep('approach reminders', 'Approach reminders could not be written this time; those cards show their prepared lines.', () => fillApproaches({
         userDataPath, nodeId: null, scopes: ['foundation'],
-        generate: units => generateInterviewApproaches({ units, callText, signal, logWarning }) }));
+        generate: units => generateInterviewApproaches({ units: unansweredUnits(units), callText, signal, logWarning }) }));
       await optionalStep('honest-gap answers', 'Answers for questions outside your experience could not be written this time; those cards stay empty.', () => fillGaps({
         userDataPath, nodeId: null, scopes: ['foundation'],
         generate: units => generateInterviewGapAnswers({ units, evidence: answers?.bank?.evidence, callText, signal, logWarning, role: null }) }));
@@ -2020,7 +2023,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
         // shows general good practice to illustrate, not a past-work claim.
         await optionalStep('approach reminders', 'Approach reminders could not be written this time; those cards show their prepared lines.', () => fillApproaches({
           userDataPath, nodeId: args.nodeId, scopes,
-          generate: units => generateInterviewApproaches({ units, callText, signal, logWarning }) }));
+          generate: units => generateInterviewApproaches({ units: unansweredUnits(units), callText, signal, logWarning }) }));
         // Technical topics: the list is written once per posting and then left to the person to edit;
         // an unanswered technical question reported from past interviews becomes a topic, not a card.
         if (writesPosting) await optionalStep('technical topics', 'Technical topics could not be listed this time; add your own in the Q&A panel.', async () => {

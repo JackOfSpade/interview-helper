@@ -144,6 +144,10 @@ B is adopted: it halves the failure that was seen in the call at no cost in spee
 
 ## Log
 
+### 2026-12-13: `qa-write` particular-occasion wording
+
+**Level 1, no ladder:** two sentences changed (name the one case in a story; one string per cue). Sonnet medium kept. Six General sets (two career texts) per version, Sonnet 5.5 judge, 12 blind pairwise comparisons: the new wording won 10. A second change, varied story endings, won 6 and then 3 and was dropped. The `qa-approach-reminders` call now runs only for cards with no answer.
+
 ### 2026-12-13: `qa-write` point-then-proof wording, forward test first
 
 **Level 1, no ladder:** the career-text instructions changed wording and answer shape, not the task or its evidence. The owner's decision: keep Sonnet medium (proven 2026-11-20), judge regenerated banks in real rehearsal, and test model or effort only once a fault looks like one. The baseline does not move.

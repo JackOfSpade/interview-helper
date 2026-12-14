@@ -89,7 +89,9 @@ function spokenParts(card) {
   const opening = fresh(headline) ? headline : '';
   const spoken = (Array.isArray(card?.bullets) ? card.bullets : []).map(statementText).filter(fresh);
   const example = fresh(statementText(card?.example)) ? statementText(card?.example) : '';
-  return { opening, spoken, example, fresh, lines: [opening, ...spoken, example].filter(Boolean) };
+  // The writer is asked for one cue per distinct line but often cues the repeated example too.
+  const written = [headline, ...(Array.isArray(card?.bullets) ? card.bullets : []).map(statementText), statementText(card?.example)].filter(Boolean);
+  return { opening, spoken, example, written, lines: [opening, ...spoken, example].filter(Boolean) };
 }
 
 const CUE_STOP = new Set(('i me my mine we us our you your he she it its they them their this that these those the a an and or but so if then than as of to for with from by on at in into over under about is am are was were be been being have has had do does did will would can could should shall may might must just really very also actually basically some any each both all more most other such own same too not no only well like get got make made use used using one two there here which who whom what when while where why how').split(' '));
@@ -101,6 +103,19 @@ function fallbackCue(line) {
 }
 const wordsOf = value => String(value).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /**
+ * "BMO" stands for "Bank of Montreal", "AUM" for "American Utility Management": the letters appear in order
+ * in the line's capitalised words, starting at the first letter of one of them.
+ */
+function isShortFormOf(short, line) {
+  const names = (line.match(/\p{Lu}[\p{L}\p{N}]*/gu) || []).map(item => item.toLowerCase());
+  return names.some((_, start) => {
+    const rest = names.slice(start).join('');
+    let at = 0;
+    for (const letter of short) { at = rest.indexOf(letter, at) + 1; if (!at || rest[0] !== short[0]) return false; }
+    return true;
+  });
+}
+/**
  * A stored cue is trusted when it is short, clean, and belongs to its line: every number and every capitalised
  * word (a name, system or tool) is in the line, and at least one of its words of 4+ letters is. A cue may
  * reword the rest: a paraphrase recalls a line better than the chopped-up fallback. Joiners such as "→" are not words.
@@ -111,9 +126,10 @@ function validCue(cue, line) {
   const own = wordsOf(line);
   const inLine = word => own.some(item => item === word || (word.length >= 4 && item.slice(0, 4) === word.slice(0, 4)));
   const named = (cue.match(/\p{Lu}[\p{L}\p{N}]*|\p{N}+/gu) || []).flatMap(wordsOf);
-  if (!named.every(inLine)) return false;
+  const acronyms = new Set((cue.match(/\b\p{Lu}{2,5}\b/gu) || []).map(item => item.toLowerCase()));
+  if (!named.every(word => inLine(word) || (acronyms.has(word) && isShortFormOf(word, line)))) return false;
   const long = wordsOf(cue).filter(word => word.length >= 4 && /\p{L}/u.test(word));
-  return long.length === 0 || long.some(inLine);
+  return long.length === 0 || long.some(inLine) || [...acronyms].some(word => isShortFormOf(word, line));
 }
 
 /**
@@ -123,8 +139,10 @@ function validCue(cue, line) {
  */
 export function cardCueText(card) {
   if (answerOf(card)) return '';
-  const { lines } = spokenParts(card);
-  const stored = Array.isArray(card?.cues) && card.cues.length === lines.length ? card.cues : [];
+  const { lines, written } = spokenParts(card);
+  const given = Array.isArray(card?.cues) ? card.cues : [];
+  const stored = given.length === lines.length ? given
+    : given.length === written.length ? given.filter((_, index) => written.indexOf(written[index]) === index) : [];
   const cues = lines.map((line, index) => (validCue(stored[index], line) ? stored[index].trim() : fallbackCue(line))).filter(Boolean);
   const seen = new Set(lines);
   const approach = approachOf(card).map(item => item.text).filter(line => !seen.has(line));

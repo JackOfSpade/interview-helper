@@ -719,6 +719,9 @@ export default [
     assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL'] }), cardCueText(base), 'a wrong count triggers the fallback');
     assert.equal(cardCueText({ ...base, cues: 'nope' }), cardCueText(base), 'malformed cues fall back');
     assert.equal(cardCueText({ ...base, answer: 'Mine.' }), '', 'a written-answer card has no cues');
+    const repeated = { headline: { text: 'At Bank of Montreal I sped up a slow load.' }, bullets: [{ text: 'I split the large files.' }], example: { text: 'At Bank of Montreal I sped up a slow load.' } };
+    assert.equal(cardCueText({ ...repeated, cues: ['BMO: slow load', 'split large files', 'BMO: slow load'] }), '- BMO: slow load\n- split large files', 'a cue for the repeated example is skipped, and a short form of a name in the line is accepted');
+    assert.notEqual(cardCueText({ ...repeated, cues: ['IBM: slow load', 'split large files'] }).split('\n')[0], '- IBM: slow load', 'a short form the line does not spell out is replaced');
   } },
   { name: 'interview qa: cardAnswerText honours the card layout', run() {
     const base = { headline: statement('I start with the data.'), bullets: [{ text: 'Check the source.' }, { text: 'Compare two runs.' }, { text: 'Check the source.' }], example: statement('At Acme I fixed the import.') };

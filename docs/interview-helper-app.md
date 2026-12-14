@@ -311,7 +311,9 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   `interviewQaStore.js` returns the word-for-word spoken answer as prose with
   no list markers: headline and bullets in one paragraph, the example as a
   second paragraph. **Key points**: `cardCueText` returns `- ` recall cues, one
-  keyword phrase per spoken line in speaking order, then approach reminders and
+  keyword phrase per spoken line in speaking order, then approach reminders (written
+  since 2026-12-13 only for a card with no answer: on an answered card these
+  generic coaching lines only lengthened the key points) and
   (cards written before 2026-12-10 only) extension points, which are notes and
   never in the full answer. A reminder is shown without its example line
   (2026-12-13: the examples made Key points longer than the answer). The writer returns a `cues` array (1–8 words, at
@@ -331,6 +333,13 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   services (Oxford, LSE, MIT) say to memorise the points and keep a full script
   only as a reference. The practice call and its review read raw fields
   (`preparedAnswerText` prefers `answer`).
+- **Measured 2026-12-13** on two career texts, three General sets each per
+  version, with a Claude judge: key-point faults fell from about 24 severity
+  points a set to under 3. The writer now also gets cues for the repeated
+  example skipped and short forms such as "BMO" accepted. A story question must
+  name one particular case (won 10 of 12 blind comparisons). Asking for varied
+  story endings cut stock "What I took from it" closings but made stories
+  thinner (6 of 12, then 3 of 12), so it was not kept.
 - **Recall practice.** Answer cards start fully revealed. A card with cues has
   one Hide/Show button for all its key points and one for the whole full answer;
   any other answer has a single button (owner's request, 2026-12-13: no button
