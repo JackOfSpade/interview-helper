@@ -27,11 +27,14 @@ export default [
     assert(prompt.includes(ANSWER) && prompt.includes('Tell me about a win.'));
     assert.equal(INTERVIEW_KEY_POINTS_STAGE, 'qa-key-points');
     assert.deepEqual(INTERVIEW_KEY_POINTS_SCHEMA.required, ['points']);
-    assert.equal(INTERVIEW_KEY_POINTS_SCHEMA.properties.points.maxItems, 8);
+    assert.equal(INTERVIEW_KEY_POINTS_SCHEMA.properties.points.maxItems, 7);
+    assert.equal(INTERVIEW_KEY_POINTS_SCHEMA.properties.points.items.maxLength, 60);
   } },
-  { name: 'key points: the validator rejects an empty list, more than 8, long, multi-line and invented-number points, and strips a bullet', run() {
+  { name: 'key points: the validator rejects an empty list, more than 7, long, 9-word, multi-line and invented-number points, and strips a bullet', run() {
     const bad = points => assert.throws(() => validateInterviewKeyPoints({ points }, { answer: ANSWER }), Error, JSON.stringify(points));
-    bad([]); bad(Array.from({ length: 9 }, (_, index) => `point ${index}`)); bad(['x'.repeat(71)]); bad(['two\nlines']); bad(['cut to 9 hours']); bad(['']); bad([7]);
+    bad([]); bad(Array.from({ length: 8 }, (_, index) => `point ${index}`)); bad(['x'.repeat(61)]);
+    assert.throws(() => validateInterviewKeyPoints({ points: ['one two three four five six seven eight nine'] }, { answer: ANSWER }), /over 8 words/u);
+    assert.equal(validateInterviewKeyPoints({ points: ['one two three four five six seven eight'] }, { answer: ANSWER }).length, 1); bad(['two\nlines']); bad(['cut to 9 hours']); bad(['']); bad([7]);
     assert.throws(() => validateInterviewKeyPoints({}, { answer: ANSWER }), Error);
     assert.deepEqual(validateInterviewKeyPoints({ points: ['- Acme: report time 5 → 2 hours', '• automated exports'] }, { answer: ANSWER }), ['Acme: report time 5 → 2 hours', 'automated exports']);
   } },

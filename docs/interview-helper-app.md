@@ -315,8 +315,9 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   validator still accepts the field because stored banks have it), so a new
   card shows only the full answer and a "Make key points" button. The button
   calls `make-interview-qa-key-points` / `make-general-qa-key-points`, which run
-  one `qa-key-points` call (`interviewKeyPoints.js`: 2–8 keyword phrases of 1–8
-  words, speaking order, no invented number) on the current answer and store
+  one `qa-key-points` call (`interviewKeyPoints.js`: one cue per beat of the answer,
+  usually 3 or 4 bare triggers of 2–4 words; hard limits 7 points, 8 words, 60
+  characters; speaking order, no invented number) on the current answer and store
   the result as `keyPoints` with `keyPointsFor`, the sha256 of the answer they
   were made from (`makeInterviewQaKeyPoints`; the AI call runs outside the
   store lock and is stored only if the answer is unchanged). Approach reminders
@@ -330,11 +331,16 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   them into `keyPoints`, stale. An edit that empties the answer drops them.
   Research basis:
   public-speaking texts (Stand Up, Speak Out; Toastmasters) say cue cards hold
-  keywords, not sentences, about 2–6 words in speaking order, led by the
-  distinctive trigger word (a name, system, number or outcome). Careers
+  keywords, not sentences, in speaking order, led by the distinctive trigger
+  word (a name, system, number or outcome); the counts above (3 or 4 cues of
+  2–4 words) are this app's own choice, set by the measurement below. Careers
   services (Oxford, LSE, MIT) say to memorise the points and keep a full script
   only as a reference. The practice call and its review read raw fields
   (`preparedAnswerText` prefers `answer`).
+  2026-12-14: measured on 32 saved answers with a blind Claude judge, the new
+  prompt was preferred over the old on 29 of 32, cue-card words per
+  answer fell from 31 to 22, facts recallable from the cues fell from 97% to
+  90%.
 - **Measured 2026-12-13** on two career texts, three General sets each per
   version, with a Claude judge: key-point faults fell from about 24 severity
   points a set to under 3 (this measured the writer-made cues, which the
