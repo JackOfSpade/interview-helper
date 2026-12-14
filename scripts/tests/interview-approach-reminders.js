@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { approachReminderFailure, generateInterviewApproaches, interviewApproachPrompt } from '../../electron/ipc/interviewAnswerApproach.js';
 import { interviewAnswerBankPrompt, interviewLastRole } from '../../electron/ipc/interviewAnswerBank.js';
-import { fillInterviewQaApproaches, fillInterviewQaFromPreparation, loadInterviewQa, loadInterviewQaLiveCards, addInterviewQaCard, saveInterviewQaCard } from '../../electron/ipc/interviewQaStore.js';
+import { fillInterviewQaApproaches, fillInterviewQaFromPreparation, loadInterviewQa, loadInterviewQaLiveCards, addInterviewQaCard, saveInterviewQaCard, makeInterviewQaKeyPoints } from '../../electron/ipc/interviewQaStore.js';
 
 const HEADLINE = 'As Engineer at Acme School, I split the reporting rebuild into weekly releases.';
 const statement = text => ({ text, evidenceIds: ['career-1'], quotes: [] });
@@ -71,7 +71,9 @@ export default [
       assert.deepEqual(first, { requested: 1, saved: 1 });
       assert.deepEqual(asked[0].lines.map(line => line.id), ['headline[0]', 'bullets[0]', 'example[0]']);
       const [stored] = await allCards(dir);
-      assert(stored.cues.endsWith('- Split work into small tasks\n- Say what will slip') && !stored.cues.includes(HEADLINE), 'key points show the reminders without repeating a line of the answer');
+      assert.equal(stored.cues, '', 'a newly written card has no key points until the person makes them');
+      const made = await makeInterviewQaKeyPoints({ userDataPath: dir, nodeId: 'h', scope: stored.scope, cardId: stored.id, generate: async () => ['pressure: split work'] });
+      assert(made.cards[0].cues.endsWith('- Split work into small tasks\n- Say what will slip') && !made.cards[0].cues.includes(HEADLINE), 'made key points end with the reminders, without repeating a line of the answer');
       const [raw] = await loadInterviewQaLiveCards({ userDataPath: dir, nodeId: 'h' });
       assert.deepEqual(raw.approach.map(item => item.example), [HEADLINE, ''], 'an example that is not a current line of the card is not kept');
       assert(!stored.answer.split('\n').some(line => line.startsWith('- ')), 'the prose answer has no cue line');

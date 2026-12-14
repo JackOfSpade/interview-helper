@@ -306,27 +306,29 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
 - An edit saves `answer` with the structured fields emptied and
   `approach: []`, so no approach reminder is written into it later.
 - The answer writer still stores the structured shape, so its fact checks
-  and repair rounds work as before. A generated card shows two versions
-  (2026-12-13, owner's request). **Full answer**: `cardAnswerText` in
+  and repair rounds work as before. **Full answer**: `cardAnswerText` in
   `interviewQaStore.js` returns the word-for-word spoken answer as prose with
   no list markers: headline and bullets in one paragraph, the example as a
-  second paragraph. **Key points**: `cardCueText` returns `- ` recall cues, one
-  keyword phrase per spoken line in speaking order, then approach reminders (written
-  since 2026-12-13 only for a card with no answer: on an answered card these
-  generic coaching lines only lengthened the key points) and
-  (cards written before 2026-12-10 only) extension points, which are notes and
-  never in the full answer. A reminder is shown without its example line
-  (2026-12-13: the examples made Key points longer than the answer). The writer returns a `cues` array (1–8 words, at
-  most 70 characters each); it is optional when read. Stored cues are used
-  only when there is one per spoken line. A cue is used when every number and
-  capitalised word in it, and at least one of its words of 4+ letters, come
-  from its line (a word may share just its first four letters), which guards
-  against invented names and figures and cues for another line (2026-12-13: it
-  asked for most of the words, and good paraphrased cues were replaced by
-  chopped-up text); a line whose cue fails gets a deterministic cue
-  (leading "At/In/When/While", pronouns, articles, auxiliaries and filler
-  dropped, first seven words kept). Old cards show these fallback cues until
-  written again. A card with a written answer has no cues. Research basis:
+  second paragraph. **Key points are made by the person, after they have
+  reviewed and edited the answer** (owner's request, 2026-12-14). The writer no
+  longer returns `cues` (its schema and prompts do not ask for them; the
+  validator still accepts the field because stored banks have it), so a new
+  card shows only the full answer and a "Make key points" button. The button
+  calls `make-interview-qa-key-points` / `make-general-qa-key-points`, which run
+  one `qa-key-points` call (`interviewKeyPoints.js`: 2–8 keyword phrases of 1–8
+  words, speaking order, no invented number) on the current answer and store
+  the result as `keyPoints` with `keyPointsFor`, the sha256 of the answer they
+  were made from (`makeInterviewQaKeyPoints`; the AI call runs outside the
+  store lock and is stored only if the answer is unchanged). Approach reminders
+  of the card (text only) are appended. The projection sends `cues` (the stored
+  key points) and `keyPointsStale: true` when the answer has since changed; an
+  edit keeps the key points, which show with "The answer changed after these key
+  points were made." and an "Update key points" button. A card written before
+  this change with stored `cues` still shows them (`cardCueText`, unchanged:
+  stored cues are used only when there is one per spoken line and each passes
+  the number/name check, else a deterministic cue), and the first edit freezes
+  them into `keyPoints`, stale. An edit that empties the answer drops them.
+  Research basis:
   public-speaking texts (Stand Up, Speak Out; Toastmasters) say cue cards hold
   keywords, not sentences, about 2–6 words in speaking order, led by the
   distinctive trigger word (a name, system, number or outcome). Careers
@@ -335,16 +337,25 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   (`preparedAnswerText` prefers `answer`).
 - **Measured 2026-12-13** on two career texts, three General sets each per
   version, with a Claude judge: key-point faults fell from about 24 severity
-  points a set to under 3. The writer now also gets cues for the repeated
-  example skipped and short forms such as "BMO" accepted. A story question must
+  points a set to under 3 (this measured the writer-made cues, which the
+  writer no longer produces). A story question must
   name one particular case (won 10 of 12 blind comparisons). Asking for varied
   story endings cut stock "What I took from it" closings but made stories
   thinner (6 of 12, then 3 of 12), so it was not kept.
-- **Recall practice.** Answer cards start fully revealed. A card with cues has
+- **Recall practice.** Answer cards start fully revealed. A card with key points (made, or stored cues of an older card, whoever
+  edited it) has
   one Hide/Show button for all its key points and one for the whole full answer;
   any other answer has a single button (owner's request, 2026-12-13: no button
   per line). On General Q&A, each card keeps what is hidden while other
   questions are selected during the open page.
+- **Edit log (2026-12-14).** When an edit changes the answer of a generated
+  card, `interview-helper-qa/answer-edits.json` keeps
+  `{scope, cardId, question, generated, saved, at}`: one entry per generation of
+  a card (the card holds its `generatedAnswer`, so later edits are compared with
+  what the writer made), saved the latest, newest 200, private 0600. It survives
+  Clear all and Write again, and a failed log write never fails the save.
+  `node scripts/answer-edit-pairs.mjs [--data-dir dir]` prints the pairs; see
+  [answer-improvement-sessions.md](answer-improvement-sessions.md).
 - **Answer quality (2026-12-13).** The writer is told that every line must
   help answer its card's question and that a shorter answer beats a padded one.
   An example that repeats the headline word for word is accepted and shown

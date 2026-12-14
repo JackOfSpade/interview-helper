@@ -91,6 +91,13 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   };
   const recall = (part, name, title, text) => <RecallSection title={title} name={name} text={text} hidden={hiddenParts.includes(part)}
     onToggle={() => updateRecall(hiddenParts.includes(part) ? hiddenParts.filter(item => item !== part) : [...hiddenParts, part])} />;
+  const [making, setMaking] = useState(false);
+  const makeKeyPoints = async () => {
+    setError(''); setMaking(true);
+    try { await mutate('keyPoints', scope, card); }
+    catch (failure) { setError(failure?.message || 'Could not make key points. Try again.'); }
+    finally { setMaking(false); }
+  };
   const remove = async () => {
     setError('');
     try { await mutate('delete', scope, card); setConfirmDelete(false); onDeleted?.(card); }
@@ -107,13 +114,17 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     {editing ? <CardForm card={card} scope={scope} busy={busy || readOnly} onCancel={() => setEditing(false)} onSave={async draft => { await mutate('save', scope, draft); setEditing(false); }} /> : <>
       <InterviewQaBadges card={card} details />
       {(card.status === 'needs-prep' || card.status === 'empty') && <p className="text-xs text-amber-500">{scope === 'foundation' ? 'No prepared answer yet. Write your own answer here.' : 'No prepared answer yet. Write your own answer, or Prepare to fill empty answers.'}</p>}
-      {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done and how to carry on. If you have done it, edit the card with your real answer.</p>}
-      {answer.trim() && (card.author === 'generated' && cues.trim()
+      {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done. Its key points add reminders on how to carry on. If you have done it, edit the card with your real answer.</p>}
+      {answer.trim() && (cues.trim()
         ? <div className="space-y-3">
           {recall('cues', 'key points', 'Key points', cues)}
           {recall('answer', 'full answer', 'Full answer', answer)}
         </div>
         : recall('answer', 'answer', '', answer))}
+      {answer.trim() && (!cues.trim() || card.keyPointsStale === true) && <div className="space-y-1">
+        {cues.trim() && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
+        <button type="button" className={buttonClass} disabled={busy || readOnly || making} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : cues.trim() ? 'Update key points' : 'Make key points'}</button>
+      </div>}
       <div className="flex gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
     </>}
     {links?.length > 0 && <ul className="space-y-1 border-t border-white/15 pt-2 text-xs text-white/60">{links.map((link, index) => <li key={index}>Also asked at {company || 'this company'}: “{link.question}”{(/^https?:\/\//i.test(link.sourceUrl || '')) && <> — <a className="underline" href={link.sourceUrl} target="_blank" rel="noreferrer">source</a></>}</li>)}</ul>}

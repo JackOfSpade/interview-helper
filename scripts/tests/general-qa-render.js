@@ -116,6 +116,56 @@ export default [
     },
   },
   {
+    name: 'general qa render: a card without key points offers Make key points; making them shows both sections, then a stale card offers Update key points',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const wait = deferred();
+        const calls = [];
+        const plain = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.' });
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded([plain]),
+          makeGeneralQaKeyPoints: async args => {
+            calls.push(args); await wait.promise;
+            return calls.length === 1 ? loaded([{ ...plain, cues: '- build integrations' }]) : loaded([{ ...plain, cues: '- build integrations', keyPointsStale: false }]);
+          },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          const open = () => detail(window);
+          assert([...open().querySelectorAll('h4')].length === 0 && button(open(), 'Make key points'), 'one answer section and a Make key points button');
+          assert(!open().textContent.includes('The answer changed after these key points were made.'), 'no stale note without key points');
+          await act(bundle, async () => { button(open(), 'Make key points').click(); });
+          const running = button(open(), 'Making key points…');
+          assert(running && running.disabled, 'the button is disabled and says it is working');
+          await act(bundle, async () => { wait.resolve(); });
+          await settle(bundle);
+          assert(calls.length === 1 && calls[0].cardId === 'g1' && Object.keys(calls[0]).length === 1, `one request for this card, got ${JSON.stringify(calls)}`);
+          assert([...open().querySelectorAll('h4')].map(item => item.textContent).join('|') === 'Key points|Full answer', 'both sections show after making');
+          assert(!button(open(), 'Make key points') && !button(open(), 'Update key points'), 'fresh key points offer neither button');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: stale key points stay visible with a note and Update key points, and a failure shows in the alert',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const stale = card('g1', 'Tell me about yourself.', { answer: 'I build integrations, edited.', cues: '- build integrations', keyPointsStale: true, author: 'user' });
+        window.electronAPI = { loadGeneralQa: async () => loaded([stale]), makeGeneralQaKeyPoints: async () => ({ success: false, error: 'Could not make key points. Try again.' }) };
+        const root = await mountView(bundle, window);
+        try {
+          const open = () => detail(window);
+          assert([...open().querySelectorAll('h4')].map(item => item.textContent).join('|') === 'Key points|Full answer', 'an edited card keeps its key points visible');
+          assert(open().textContent.includes('The answer changed after these key points were made.') && button(open(), 'Update key points') && !button(open(), 'Make key points'), 'the stale note and Update key points show');
+          await act(bundle, async () => { button(open(), 'Update key points').click(); });
+          await settle(bundle);
+          assert(open().querySelector('[role="alert"]')?.textContent.includes('Could not make key points'), 'the failure shows in the card alert');
+          assert(button(open(), 'Update key points') && !button(open(), 'Update key points').disabled, 'the button is usable again');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
     name: 'general qa render: a generated card with cues shows Key points as a list and the Full answer as prose, sharing one recall state',
     async run() {
       await withBundle(VIEW_PROBE, async (bundle, window) => {

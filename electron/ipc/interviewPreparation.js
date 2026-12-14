@@ -35,7 +35,8 @@ import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
-import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard } from './interviewQaStore.js';
+import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints } from './interviewQaStore.js';
+import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
 import { createQuestionHistory } from '../practiceCall/questionHistory.js';
 import {
@@ -864,6 +865,7 @@ function validateQaDeleteArgs(args) {
   strictKeys(args, ['nodeId', 'scope', 'cardId'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope) || typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('Interview Q&A requires a valid request.');
 }
+const validateQaKeyPointsArgs = args => validateQaDeleteArgs(args);
 function validateQaClearCardsArgs(args) {
   strictKeys(args, ['nodeId', 'scope'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope)) throw new TypeError('Interview Q&A requires a valid request.');
@@ -1758,6 +1760,20 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateQaCardArgs(args, true);
     return saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card });
   }, { validateArgs: args => validateQaCardArgs(args, true) });
+  // Key points: one AI call on the card's current answer; the activity entry is removed when it ends.
+  let keyPointsRuns = 0;
+  const keyPointsFor = async ({ nodeId, scope, cardId }) => {
+    const activityKey = `interview-key-points:${Date.now().toString(36)}-${(keyPointsRuns += 1)}`;
+    try {
+      const { callText } = aiTransport.withActivity?.(activityKey, nodeId) || aiTransport;
+      return await makeInterviewQaKeyPoints({ userDataPath: appInstance.getPath('userData'), nodeId, scope, cardId,
+        generate: ({ question, answer }) => generateInterviewKeyPoints({ question, answer, callText }) });
+    } finally { standaloneClaudeActivity.remove(activityKey); }
+  };
+  registerHandler('make-interview-qa-key-points', async (_event, args) => {
+    validateQaKeyPointsArgs(args);
+    return keyPointsFor(args);
+  }, { validateArgs: validateQaKeyPointsArgs });
   registerHandler('add-interview-qa-card', async (_event, args) => {
     validateQaCardArgs(args, false);
     return addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card });
@@ -1795,6 +1811,10 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateGeneralQaCardArgs(args, true);
     return countedGeneral(await saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));
   }, { validateArgs: args => validateGeneralQaCardArgs(args, true) });
+  registerHandler('make-general-qa-key-points', async (_event, args) => {
+    validateGeneralQaDeleteArgs(args);
+    return countedGeneral(await keyPointsFor({ nodeId: null, scope: 'foundation', cardId: args.cardId }));
+  }, { validateArgs: validateGeneralQaDeleteArgs });
   registerHandler('add-general-qa-card', async (_event, args) => {
     validateGeneralQaCardArgs(args, false);
     return countedGeneral(await addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));

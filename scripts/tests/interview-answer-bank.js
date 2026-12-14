@@ -101,7 +101,7 @@ function responseFixture(context) {
     const [set, kind, question] = OWN_WORDING[index];
     // The fields in the order the writer returns them (no variants: the writer no longer writes any).
     const { id, headline, bullets, example, extensions, consistency, thinEvidence } = card;
-    return { id, set, kind, question, layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence, cues: [] };
+    return { id, set, kind, question, layout: 'points', headline, bullets, example, ...(extensions ? { extensions } : {}), consistency, thinEvidence };
   }) };
 }
 // A bank as sealed before variants were dropped: every current card also carries its variants.
@@ -112,10 +112,16 @@ function sealedWithVariantsFixture(context) {
 }
 const cueTests = [
   {
-    name: 'interview answer bank: cues are required by the writer schema but optional and never fatal when read',
+    name: 'interview answer bank: the writer schema and prompts no longer ask for cues, but stored cues stay optional and never fatal when read',
     run: () => {
       const schema = INTERVIEW_ANSWER_BANK_SCHEMA.properties.cards.items;
-      assert(schema.required.includes('cues') && schema.properties.cues.type === 'array' && schema.properties.cues.maxItems === 7 && schema.properties.cues.items.maxLength === 70, 'the schema requires a cues array of short strings');
+      assert(!schema.required.includes('cues') && !('cues' in schema.properties), 'the writer schema does not ask for cues');
+      const promptContext = contextFixture();
+      const prompt = interviewAnswerBankPrompt({ ...promptContext, evidence: buildInterviewAnswerEvidence(promptContext) });
+      assert(!prompt.includes('cues') && !prompt.includes('recall cue'), 'the writer prompt does not mention cues');
+      const repairCard = responseFixture(promptContext).cards[0];
+      const repair = interviewAnswerRepairPrompt({ ...promptContext, evidence: buildInterviewAnswerEvidence(promptContext), cards: [repairCard], failures: [], basePrompt: prompt });
+      assert(!repair.includes('cues') && !repair.includes('recall cue'), 'the repair prompt does not mention cues');
       const context = contextFixture();
       const withCues = responseFixture(context);
       withCues.cards.forEach(card => { card.cues = ['led research', 'tested checklist', 'automated reports'].slice(0, 1 + card.bullets.length); });

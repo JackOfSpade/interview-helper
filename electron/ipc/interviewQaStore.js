@@ -313,11 +313,19 @@ async function locked(userDataPath, scope, nodeId, task) {
 // ------------------------------------------------------------- projection --
 
 /** Public, renderer-safe projection (no evidence IDs or private quotes). */
+const MAX_KEY_POINTS = 1500;
+const answerHash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
+const keyPointsOf = card => (typeof card?.keyPoints === 'string' && card.keyPoints.trim() && card.keyPoints.length <= MAX_KEY_POINTS && !hasControl(card.keyPoints) ? card.keyPoints.trim() : '');
+const hasStoredCues = card => Array.isArray(card?.cues) && card.cues.length > 0;
+
 function toQaCard(card, scope) {
+  const keyPoints = keyPointsOf(card);
+  const answer = cardAnswerText(card);
   return {
     id: card.id, scope, question: card.question,
-    answer: cardAnswerText(card),
-    cues: cardCueText(card),
+    answer,
+    cues: keyPoints || (hasStoredCues(card) ? cardCueText(card) : ''),
+    ...(keyPoints && card.keyPointsFor !== answerHash(answer) ? { keyPointsStale: true } : {}),
     origin: ORIGINS.has(card.origin) ? card.origin : 'catalog',
     source: card.source && typeof card.source.url === 'string' ? { url: card.source.url, date: String(card.source.date || 'unknown'), quote: String(card.source.quote || '') } : null,
     author: card.author === 'user' ? 'user' : 'generated',
@@ -394,8 +402,83 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     if (store.cards.some(item => item.id !== previous.id && normalizeQuestion(item.question) === normalizeQuestion(edited.question))) {
       throw new Error('That question is already in this section.');
     }
+    // Key points survive an edit; a legacy card's cues are frozen first, tied to the old answer.
+    let keyPoints = keyPointsOf(previous);
+    let keyPointsFor = keyPoints ? previous.keyPointsFor : undefined;
+    const previousAnswer = cardAnswerText(previous);
+    if (!keyPoints && hasStoredCues(previous)) { keyPoints = cardCueText(previous); keyPointsFor = answerHash(previousAnswer); }
+    if (!edited.answer) keyPoints = '';
+    // What the writer made stays on the card, so a later edit is still compared with it.
+    const generatedAnswer = typeof previous.generatedAnswer === 'string' ? previous.generatedAnswer : previous.author !== 'user' ? previousAnswer : '';
     // The kind of answer the question asks for survives an edit of its words.
-    store.cards[index] = { ...edited, ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
+    store.cards[index] = { ...edited, ...(generatedAnswer ? { generatedAnswer } : {}), ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}), ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
+    await writeStore(userDataPath, scope, nodeId, store);
+    if (generatedAnswer) await recordAnswerEdit(userDataPath, { scope, cardId: previous.id, question: edited.question, generated: generatedAnswer, saved: edited.answer });
+    return section(store, scope);
+  });
+}
+
+// ------------------------------------------------------------ edit log --
+
+const EDIT_LOG_FILE = 'answer-edits.json';
+const MAX_EDIT_ENTRIES = 200;
+/** Records generated/saved answer pairs for later prompt improvement. A failed write never fails the save. */
+async function recordAnswerEdit(userDataPath, { scope, cardId, question, generated, saved }) {
+  try {
+    const root = await storeRoot(userDataPath);
+    const file = path.join(root, EDIT_LOG_FILE);
+    let entries = [];
+    try {
+      const stat = await fs.promises.lstat(file);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= MAX_STORE_BYTES) {
+        const parsed = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+        if (Array.isArray(parsed?.entries)) entries = parsed.entries.filter(item => item && typeof item.cardId === 'string' && typeof item.generated === 'string');
+      }
+    } catch { /* no log yet */ }
+    // A card id returns when the set is written again, so a pair is one generation of one card.
+    const index = entries.findIndex(item => item.scope === scope && item.cardId === cardId && item.generated === generated);
+    const at = new Date().toISOString();
+    if (index < 0) {
+      if (generated === saved) return;
+      entries.push({ scope, cardId, question, generated, saved, at });
+    } else {
+      if (entries[index].saved === saved && entries[index].question === question) return;
+      // Put back as generated: there is no edit left to learn from.
+      if (generated === saved) entries.splice(index, 1);
+      else entries.splice(index, 1, { ...entries[index], question, saved, at });
+    }
+    entries = entries.slice(-MAX_EDIT_ENTRIES);
+    const tmp = path.join(root, `.${EDIT_LOG_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`);
+    try {
+      await fs.promises.writeFile(tmp, JSON.stringify({ version: 1, entries }), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      await fs.promises.rename(tmp, file);
+    } finally { await fs.promises.rm(tmp, { force: true }).catch(() => {}); }
+  } catch { /* the log is evidence only */ }
+}
+
+/**
+ * Makes the key points of a card's current answer. `generate({ question, answer })` resolves to an array of
+ * lines; it runs outside the lock, and the result is stored only if the answer did not change meanwhile.
+ */
+export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, cardId, generate }) {
+  assertScope(scope);
+  const find = store => store.cards.find(item => item.id === cardId);
+  const first = find(await readStore(userDataPath, scope, nodeId));
+  if (!first) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
+  const answer = cardAnswerText(first);
+  if (!answer.trim()) throw new Error('Write an answer before making key points.');
+  const generated = await generate({ question: first.question, answer });
+  const lines = (Array.isArray(generated) ? generated : []).map(line => String(line).replace(/^\s*(?:[-•*]\s+)/u, '').trim()).filter(Boolean);
+  const seen = new Set(lines);
+  const reminders = approachOf(first).map(item => item.text).filter(line => !seen.has(line));
+  const keyPoints = [...lines, ...reminders].map(line => `- ${line}`).join('\n');
+  if (!lines.length || keyPoints.length > MAX_KEY_POINTS || hasControl(keyPoints)) throw new Error('Could not make key points. Try again.');
+  return locked(userDataPath, scope, nodeId, async () => {
+    const store = await readStore(userDataPath, scope, nodeId);
+    const card = find(store);
+    if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while key points were being made. Try again.');
+    card.keyPoints = keyPoints;
+    card.keyPointsFor = answerHash(answer);
     await writeStore(userDataPath, scope, nodeId, store);
     return section(store, scope);
   });

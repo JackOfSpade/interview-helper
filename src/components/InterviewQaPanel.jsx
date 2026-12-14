@@ -115,9 +115,9 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     try { await run(); } finally { mutating.current = false; setBusy(false); }
   };
   const mutate = (operation, scope, card) => guarded(async () => {
-    const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards' }[operation];
+    const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', keyPoints: 'makeInterviewQaKeyPoints' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' ? { nodeId, scope } : operation === 'delete' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
+    const reply = await window.electronAPI[method](operation === 'clear' ? { nodeId, scope } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
