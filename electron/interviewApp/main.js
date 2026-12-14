@@ -126,8 +126,10 @@ function createMainWindow() {
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
-  if (DEV_SERVER_URL) win.loadURL(new URL('interview.html?view=interview-helper', DEV_SERVER_URL).toString());
-  else win.loadFile(RENDERER_HTML, { search: 'view=interview-helper' });
+  // The run id lets the renderer keep a draft across window reopenings but drop it after a restart.
+  const runQuery = `view=interview-helper&run=${encodeURIComponent(String(PROCESS_STARTED_AT))}`;
+  if (DEV_SERVER_URL) win.loadURL(new URL(`interview.html?${runQuery}`, DEV_SERVER_URL).toString());
+  else win.loadFile(RENDERER_HTML, { search: runQuery });
   return win;
 }
 

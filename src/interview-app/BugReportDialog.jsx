@@ -2,10 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Clipboard, Save } from 'lucide-react';
 import { eventLogSnapshot, logEvent, screenMessages } from '../utils/eventLog';
 
-// Kept while the app is open, so closing the dialog does not lose what was typed.
+// Kept until the app restarts (a new run id), even across closing and reopening the main window.
 const DRAFT_KEY = 'interview-helper-bug-report-draft';
 const DESCRIPTION_MAX = 20_000;
-const readDraft = () => { try { return sessionStorage.getItem(DRAFT_KEY) || ''; } catch { return ''; } };
+const currentRun = () => new URLSearchParams(window.location.search).get('run') || '';
+const readDraft = () => {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || 'null');
+    return stored && stored.run === currentRun() && typeof stored.text === 'string' ? stored.text : '';
+  } catch { return ''; }
+};
 
 /** What the window itself knows; the main process adds versions, states and logs. */
 function rendererDetails(selectedIndex, dialogElement) {
@@ -26,7 +32,7 @@ export function BugReportDialog({ onClose, selectedIndex = -1 }) {
   const [result, setResult] = useState(null); // { tone, text }
   const dialogRef = useRef(null);
 
-  useEffect(() => { try { sessionStorage.setItem(DRAFT_KEY, description); } catch { /* storage unavailable */ } }, [description]);
+  useEffect(() => { try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ run: currentRun(), text: description })); } catch { /* storage unavailable */ } }, [description]);
   useEffect(() => {
     const onKey = (event) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -46,12 +52,10 @@ export function BugReportDialog({ onClose, selectedIndex = -1 }) {
       if (!response?.success) {
         setResult({ tone: 'error', text: response?.error || 'The report could not be made.' });
       } else if (mode === 'save') {
-        if (!response.canceled) { setDescription(''); setResult({ tone: 'ok', text: `Saved to ${response.savedPath}.` }); }
+        if (!response.canceled) setResult({ tone: 'ok', text: `Saved to ${response.savedPath}.` });
       } else if (response.delivery === 'file-pointer') {
-        setDescription('');
         setResult({ tone: 'ok', text: `Saved to ${response.savedPath}. Its path and your description are on the clipboard: paste them to your AI assistant, which reads the file from there.` });
       } else {
-        setDescription('');
         setResult({ tone: 'warn', text: `The report file could not be saved (${response.saveError}), so the whole report was copied to the clipboard instead.` });
       }
     } catch (error) {

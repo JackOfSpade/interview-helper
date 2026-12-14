@@ -534,6 +534,76 @@ const tests = [
       }
     },
   },
+  {
+    name: 'interview app: the bug report description survives copy, save, and closing then reopening the dialog',
+    async run() {
+      const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
+      const entryDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ic-interview-app-entry-'));
+      const entry = path.join(entryDirectory, 'entry.mjs');
+      await fs.promises.writeFile(entry, `export { BugReportDialog } from ${JSON.stringify(path.resolve('src/interview-app/BugReportDialog.jsx'))};\n`);
+      let bundle = null;
+      const hadLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+      try {
+        await withDom(async window => {
+          bundle = await bundleComponent(entry, {});
+          // The shared DOM helper does not install a localStorage global.
+          Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: window.localStorage });
+          window.history.pushState({}, '', '?view=interview-helper&run=run-1');
+          const calls = [];
+          window.interviewAppAPI = {
+            copyBugReport: async args => { calls.push(['copy', args.description]); return { success: true, delivery: 'file-pointer', savedPath: '/tmp-like/x.md' }; },
+            saveBugReport: async args => { calls.push(['save', args.description]); return { success: true, canceled: false, savedPath: '/x.md' }; },
+          };
+          const root = bundle.module.createRoot(window.document.getElementById('root'));
+          const { act, React, BugReportDialog } = bundle.module;
+          const area = () => window.document.querySelector('#bug-report-description');
+          const buttonByText = text => [...window.document.querySelectorAll('button')].find(b => b.textContent.includes(text));
+          const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+          const typed = 'Clicking Start froze the window';
+          try {
+            await act(async () => { root.render(React.createElement(BugReportDialog, { onClose: () => {} })); });
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+            await act(async () => { setter.call(area(), typed); area().dispatchEvent(new window.Event('input', { bubbles: true })); });
+            assert.equal(area().value, typed, 'the description is typed');
+
+            await act(async () => { buttonByText('Copy to clipboard').click(); });
+            await settle();
+            assert.deepEqual(calls, [['copy', typed]], 'copy was sent with the description');
+            assert.match(window.document.querySelector('[role="status"]').textContent, /Saved to \/tmp-like\/x\.md/u, 'copy finished');
+            assert.equal(area().value, typed, 'the description is kept after copy');
+
+            await act(async () => { buttonByText('Save to file').click(); });
+            await settle();
+            assert.deepEqual(calls[1], ['save', typed], 'save was sent with the description');
+            assert.match(window.document.querySelector('[role="status"]').textContent, /Saved to \/x\.md/u, 'save finished');
+            assert.equal(area().value, typed, 'the description is kept after save');
+
+            await act(async () => { root.render(null); });
+            assert.equal(area(), null, 'the dialog is closed');
+            await act(async () => { root.render(React.createElement(BugReportDialog, { onClose: () => {} })); });
+            assert.equal(area().value, typed, 'the description is still there after reopening');
+
+            // A fresh window of the same run (same localStorage) still shows it.
+            await act(async () => { root.render(null); });
+            window.history.pushState({}, '', '?view=interview-helper&run=run-1');
+            await act(async () => { root.render(React.createElement(BugReportDialog, { onClose: () => {} })); });
+            assert.equal(area().value, typed, 'the description survives a new window of the same run');
+
+            // After an app restart (different run id) the box is empty.
+            await act(async () => { root.render(null); });
+            window.history.pushState({}, '', '?view=interview-helper&run=run-2');
+            await act(async () => { root.render(React.createElement(BugReportDialog, { onClose: () => {} })); });
+            assert.equal(area().value, '', 'the description is not shown after an app restart');
+          } finally { await act(async () => root.unmount()); }
+        });
+      } finally {
+        if (hadLocalStorage) Object.defineProperty(globalThis, 'localStorage', hadLocalStorage);
+        else delete globalThis.localStorage;
+        if (bundle) await bundle.dispose();
+        await fs.promises.rm(entryDirectory, { recursive: true, force: true });
+      }
+    },
+  },
 ];
 
 export default tests;
