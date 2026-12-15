@@ -327,7 +327,7 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   card shows only the full answer and a "Make key points" button. The button
   calls `make-interview-qa-key-points` / `make-general-qa-key-points`, which run
   one `qa-key-points` call (`interviewKeyPoints.js`: one cue per beat of the answer,
-  usually 3 or 4 bare triggers of 2–4 words; hard limits 7 points, 8 words, 60
+  usually 3 or 4 bare triggers of 2–4 words; hard limits 7 points, 5 words, 60
   characters; speaking order, no invented number) on the current answer and store
   the result as `keyPoints` with `keyPointsFor`, the sha256 of the answer they
   were made from (`makeInterviewQaKeyPoints`; the AI call runs outside the
