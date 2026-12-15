@@ -137,6 +137,13 @@ export default [
         [['Why Acme?', 'New answer.', true], ['What would you change?', 'Old answer to What would you change?', false]]);
       const restored = await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
       assert.deepEqual(restored.cards, before);
+      let seen;
+      await rewriteInterviewQaAnswer({ ...at, cardId: before[0].id, steer: '  focus on migration ', generate: async args => { seen = args; return 'Steered answer.'; } });
+      assert.equal(seen.steer, 'focus on migration', 'generate receives the trimmed steer');
+      await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
+      await rewriteInterviewQaAnswer({ ...at, cardId: before[0].id, generate: async args => { seen = args; return 'Plain answer.'; } });
+      assert.equal('steer' in seen, false, 'a blank steer is not passed to generate');
+      await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
       await assert.rejects(restoreInterviewQaAnswer({ ...at, cardId: before[0].id }), /no previous answer/);
     });
   } },

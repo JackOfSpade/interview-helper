@@ -511,14 +511,15 @@ export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, ca
  * points it runs outside the lock and is stored only if the answer did not change meanwhile. The card it replaces
  * is kept on it until the next edit, so it can be restored.
  */
-export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate }) {
+export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate, steer = '' }) {
   assertScope(scope);
   const find = store => store.cards.findIndex(item => item.id === cardId);
   const before = await readStore(userDataPath, scope, nodeId);
   const first = before.cards[find(before)];
   if (!first) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
   const answer = cardAnswerText(first);
-  const written = await generate({ question: first.question, answer, company: before.company || '' });
+  const steerText = typeof steer === 'string' ? steer.trim() : '';
+  const written = await generate({ question: first.question, answer, company: before.company || '', ...(steerText ? { steer: steerText } : {}) });
   return locked(userDataPath, scope, nodeId, async () => {
     const store = await readStore(userDataPath, scope, nodeId);
     const index = find(store);

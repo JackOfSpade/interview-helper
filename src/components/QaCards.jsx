@@ -122,9 +122,15 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     finally { setMaking(false); }
   };
   const [rewriting, setRewriting] = useState(false);
+  const [steer, setSteer] = useState('');
   const rewrite = async operation => {
     setError(''); setRewriting(operation === 'rewrite');
-    try { await mutate(operation, scope, card); }
+    try {
+      const steerText = operation === 'rewrite' ? steer.trim() : '';
+      if (steerText) await mutate(operation, scope, card, { steer: steerText });
+      else await mutate(operation, scope, card);
+      if (operation === 'rewrite') setSteer('');
+    }
     catch (failure) { setError(failure?.message || 'Could not change this answer. Try again.'); }
     finally { setRewriting(false); }
   };
@@ -155,7 +161,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
         {cues.trim() && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
         <button type="button" className={buttonClass} disabled={busy || readOnly || making} title={cues.trim() ? 'Writes new key points only; the answer is not changed.' : undefined} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : !cues.trim() ? 'Make key points' : card.keyPointsStale === true ? 'Update key points' : 'Regenerate key points'}</button>
       </div>}
-      <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite('rewrite'); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>{card.canRestore && <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { void rewrite('restore'); }}>Restore previous answer</button>}<button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
+      <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><input type="text" className="w-full rounded border border-white/15 bg-transparent px-2 py-1 text-xs" aria-label="Steer the regenerated answer (optional)" value={steer} disabled={busy || readOnly} onChange={event => setSteer(event.target.value)} placeholder="Optional: steer the new answer, e.g. focus on the migration project, shorter, more about leadership" /><button type="button" className={buttonClass} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite('rewrite'); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>{card.canRestore && <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { void rewrite('restore'); }}>Restore previous answer</button>}<button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
     </>}
     {links?.length > 0 && <ul className="space-y-1 border-t border-white/15 pt-2 text-xs text-white/60">{links.map((link, index) => <li key={index}>Also asked at {company || 'this company'}: “{link.question}”{(/^https?:\/\//i.test(link.sourceUrl || '')) && <> — <a className="underline" href={link.sourceUrl} target="_blank" rel="noreferrer">source</a></>}</li>)}</ul>}
     {confirmDelete && <div role="group" aria-label="Confirm card deletion" className="space-y-2 rounded-md border border-amber-500/40 p-2 text-xs">

@@ -74,8 +74,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('make-interview-qa-key-points', { nodeId, scope, cardId });
   },
   rewriteInterviewQaAnswer: (args) => {
-    const { nodeId, scope, cardId, snapshotId, bundleArtifactId = null } = args || {};
-    return ipcRenderer.invoke('rewrite-interview-qa-answer', { nodeId, scope, cardId, snapshotId, bundleArtifactId });
+    const { nodeId, scope, cardId, snapshotId, bundleArtifactId = null, steer } = args || {};
+    return ipcRenderer.invoke('rewrite-interview-qa-answer', { nodeId, scope, cardId, snapshotId, bundleArtifactId, steer });
   },
   restoreInterviewQaAnswer: (args) => {
     const { nodeId, scope, cardId } = args || {};
@@ -117,8 +117,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('make-general-qa-key-points', { cardId });
   },
   rewriteGeneralQaAnswer: (args) => {
-    const { cardId, snapshotId } = args || {};
-    return ipcRenderer.invoke('rewrite-general-qa-answer', { cardId, snapshotId });
+    const { cardId, snapshotId, steer } = args || {};
+    return ipcRenderer.invoke('rewrite-general-qa-answer', { cardId, snapshotId, steer });
   },
   restoreGeneralQaAnswer: (args) => {
     const { cardId } = args || {};

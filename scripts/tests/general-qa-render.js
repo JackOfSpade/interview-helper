@@ -269,6 +269,15 @@ export default [
           await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
           await settle(bundle);
           assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && typeof calls[2][1].snapshotId === 'string' && detail(window).textContent.includes('Regenerated text') && button(detail(window), 'Restore previous answer'), `Regenerate rewrites the selected card only, got ${JSON.stringify(calls[2])}`);
+          assert(!('steer' in calls[2][1]), 'a blank steer is not sent');
+          calls.splice(2, 1); events.length = 1;
+          const steerInput = () => detail(window).querySelector('input[aria-label^="Steer the regenerated answer"]');
+          assert(steerInput() && steerInput().maxLength === -1, 'the steer input is shown, with no character limit');
+          await act(bundle, async () => { setValue(window, steerInput(), '  shorter, about leadership  '); });
+          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
+          await settle(bundle);
+          assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && calls[2][1].steer === 'shorter, about leadership', `Regenerate sends the trimmed steer, got ${JSON.stringify(calls[2])}`);
+          assert(steerInput().value === '', 'the steer is cleared after a successful regenerate');
           calls.splice(2, 1); events.length = 1;
 
           // A search that the new card will not match is active when it is added.
