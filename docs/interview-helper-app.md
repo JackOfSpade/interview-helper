@@ -301,7 +301,10 @@ are in `src/components/QaCards.jsx`.
 Regenerate answer: one `qa-answer-rewrite` call (`interviewAnswerRewrite.js`)
 writes that answer again from the career data (and, for a job's card, its
 listing) under the writer's truth rules; the question and every other card are
-untouched. It is not put through the writer's repair rounds: the only check is
+untouched. The optional steer decides what the call does with the current
+answer (a new answer, a different angle, or an edit of the current one); the
+prompt does not list modes, and regeneration quality is deliberately not tested
+because steers are open-ended. It is not put through the writer's repair rounds: the only check is
 that its numbers come from its sources. The replaced card is kept on it until the
 next edit (Restore previous answer); key points are kept and marked out of date.
 Channels: `rewrite-`/`restore-general-qa-answer` and
