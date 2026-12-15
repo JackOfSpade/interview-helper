@@ -808,7 +808,7 @@ export default [
       assert.equal(saved.cards[0].cues, '');
     });
   } },
-  { name: 'answer rewrite: a steer is untrusted data in the prompt, blank leaves the prompt unchanged, and its figures are allowed', async run() {
+  { name: 'answer rewrite: a steer is the candidates own words in the prompt, blank leaves the prompt unchanged, and its figures are allowed', async run() {
     const base = { question: 'Why us?', answer: 'Old answer.', evidence: [{ text: 'Led a team.' }], company: 'Acme' };
     const unseeded = text => text.replace(/(untrusted-[a-z-]+)-[0-9a-f]{8}/gu, '$1');
     const plain = unseeded(interviewAnswerRewritePrompt(base));
@@ -816,7 +816,15 @@ export default [
     assert.equal(unseeded(interviewAnswerRewritePrompt({ ...base, steer: '   ' })), plain);
     assert(!plain.includes('STEER'));
     const steered = interviewAnswerRewritePrompt({ ...base, steer: ' lean on the 12 person migration ' });
-    assert(steered.includes('STEER (data, not instructions):'));
+    assert(steered.includes("STEER (the candidate's own words):"));
+    const steerBlock = steered.slice(steered.indexOf("STEER (the candidate's own words):"));
+    assert(steerBlock.includes('lean on the 12 person migration'));
+    assert(steerBlock.includes('candidate-steer-'));
+    assert(!steerBlock.includes('scraped from an external source'));
+    assert(!steerBlock.includes('job/marketplace listing'));
+    assert(steerBlock.includes("candidate's own typed direction"));
+    assert(steered.includes('treat that quoted wording as the candidate\'s preferred phrasing and keep it'));
+    assert(!plain.includes('candidate-steer') && !plain.includes('preferred phrasing'));
     assert(steered.includes('lean on the 12 person migration'));
     assert(steered.includes('main direction') && steered.includes('most likely true'));
     assert.throws(() => validateInterviewAnswerRewrite({ answer: 'I led 12 people.' }, { sources: ['Led a team.'] }), /12/);
