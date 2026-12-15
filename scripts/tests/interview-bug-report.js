@@ -421,6 +421,40 @@ const tests = [
       assert.equal(typeof buildMacApplication, 'function');
     },
   },
+  {
+    name: 'bug report dialog: the drag offset keeps 48px of the dialog inside the window on every side',
+    async run() {
+      const { bundleComponent } = await import('./fixtures/practice-connector/mountComponent.js');
+      const entryDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ic-bug-dialog-entry-'));
+      const entry = path.join(entryDirectory, 'entry.mjs');
+      await fs.promises.writeFile(entry, `export { clampDialogOffset } from ${JSON.stringify(path.resolve('src/interview-app/dialogOffset.js'))};\n`);
+      let bundle = null;
+      try {
+        bundle = await bundleComponent(entry, {});
+        const { clampDialogOffset } = bundle.module;
+        const viewport = { width: 1000, height: 800 };
+        // Centred 400x300 dialog with no offset: left 300, top 250.
+        const rectAt = (x, y) => ({ left: 300 + x, top: 250 + y, width: 400, height: 300 });
+        const clamp = (x, y) => clampDialogOffset({ offsetX: x, offsetY: y, rect: rectAt(x, y), viewport, margin: 48 });
+        assert.deepEqual(clamp(10, -20), { x: 10, y: -20 }, 'an in-bounds offset is unchanged');
+        assert.deepEqual(clamp(0, 0), { x: 0, y: 0 });
+        assert.deepEqual(clamp(5000, 0), { x: 652, y: 0 }, 'right: left edge stops 48px before the window edge');
+        assert.deepEqual(clamp(-5000, 0), { x: -652, y: 0 }, 'left: right edge stops 48px inside the window');
+        assert.deepEqual(clamp(0, 5000), { x: 0, y: 502 }, 'bottom');
+        assert.deepEqual(clamp(0, -5000), { x: 0, y: -502 }, 'top');
+        assert.deepEqual(clamp(652, 502), { x: 652, y: 502 }, 'exactly at the limit is kept');
+        assert.deepEqual(clamp(653, 503), { x: 652, y: 502 }, 'one pixel past the limit is pulled back');
+        assert.deepEqual(clamp(-653, -503), { x: -652, y: -502 });
+        // A window that shrank: the current offset is pulled back in.
+        const small = clampDialogOffset({ offsetX: 600, offsetY: 400, rect: rectAt(600, 400), viewport: { width: 500, height: 400 }, margin: 48 });
+        assert.deepEqual(small, { x: 152, y: 102 });
+        assert.deepEqual(clampDialogOffset({ offsetX: 99, offsetY: 0, rect: rectAt(99, 0), viewport }), { x: 99, y: 0 }, 'the margin defaults to 48');
+      } finally {
+        if (bundle) await bundle.dispose();
+        await fs.promises.rm(entryDirectory, { recursive: true, force: true });
+      }
+    },
+  },
 ];
 
 export default tests;

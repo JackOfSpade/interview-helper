@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Clipboard, Save } from 'lucide-react';
+import { clampDialogOffset } from './dialogOffset';
 import { eventLogSnapshot, logEvent, screenMessages } from '../utils/eventLog';
 
 // Kept until the app restarts (a new run id), even across closing and reopening the main window.
@@ -31,6 +32,49 @@ export function BugReportDialog({ onClose, selectedIndex = -1 }) {
   const [busy, setBusy] = useState(null); // 'copy' | 'save'
   const [result, setResult] = useState(null); // { tone, text }
   const dialogRef = useRef(null);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const offsetRef = useRef(offset);
+  useEffect(() => { offsetRef.current = offset; }, [offset]);
+  const dragRef = useRef(null);
+
+  const viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
+  useEffect(() => {
+    const onResize = () => {
+      const element = dialogRef.current;
+      if (!element) return;
+      const { x, y } = offsetRef.current;
+      const next = clampDialogOffset({ offsetX: x, offsetY: y, rect: element.getBoundingClientRect(), viewport: viewport() });
+      if (next.x !== x || next.y !== y) setOffset(next);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const startDrag = (event) => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    if (event.target.closest?.('input, button, textarea, select, a')) return;
+    const element = dialogRef.current;
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, origin: offsetRef.current, rect };
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+    event.preventDefault();
+  };
+  const moveDrag = (event) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    const { rect } = drag;
+    const moved = { left: rect.left + dx, top: rect.top + dy, width: rect.width, height: rect.height };
+    setOffset(clampDialogOffset({ offsetX: drag.origin.x + dx, offsetY: drag.origin.y + dy, rect: moved, viewport: viewport() }));
+  };
+  const endDrag = (event) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+  };
 
   useEffect(() => { try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ run: currentRun(), text: description })); } catch { /* storage unavailable */ } }, [description]);
   useEffect(() => {
@@ -66,8 +110,8 @@ export function BugReportDialog({ onClose, selectedIndex = -1 }) {
 
   const tone = { ok: 'border-emerald-400/30 bg-emerald-500/10 text-emerald-100', warn: 'border-amber-400/30 bg-amber-500/10 text-amber-100', error: 'border-red-400/30 bg-red-500/10 text-red-100' };
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <form ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="bug-report-title" className="flex w-full max-w-md flex-col gap-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 shadow-2xl" onSubmit={(event) => { event.preventDefault(); void submit('copy'); }}>
-      <h2 id="bug-report-title" className="text-sm font-semibold text-white">Report a bug</h2>
+    <form ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="bug-report-title" className="flex max-h-[calc(100vh-2rem)] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-lg border border-white/15 bg-[#1b1924] p-4 shadow-2xl" style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }} onSubmit={(event) => { event.preventDefault(); void submit('copy'); }}>
+      <h2 id="bug-report-title" className="cursor-grab select-none text-sm font-semibold text-white active:cursor-grabbing" style={{ touchAction: 'none' }} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>Report a bug</h2>
       <div>
         <label htmlFor="bug-report-description" className="block text-[10px] font-semibold uppercase text-white/45">What went wrong? <span className="font-normal normal-case text-white/35">(optional)</span></label>
         <textarea id="bug-report-description" autoFocus className="mt-1 h-28 w-full resize-none rounded-md border border-white/15 bg-[#0f0e14] p-2 text-sm text-white placeholder:text-white/40 focus:border-violet-400/60 focus:outline-none" placeholder="What you did, what you expected, and what happened instead…" value={description} onChange={event => setDescription(event.target.value)} />

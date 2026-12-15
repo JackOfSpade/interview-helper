@@ -340,6 +340,15 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   stored cues are used only when there is one per spoken line and each passes
   the number/name check, else a deterministic cue), and the first edit freezes
   them into `keyPoints`, stale. An edit that empties the answer drops them.
+  **Edit and regenerate key points (2026-12-15, owner's request).** The Edit form
+  shows a "Key points" textarea when the card has key points (one per line, with
+  or without a leading `-`, `•` or `*`) and sends it as `card.keyPoints`.
+  `saveInterviewQaCard` normalises it to `- line` lines (limit `MAX_KEY_POINTS`,
+  control characters rejected). A changed text is stored with `keyPointsFor` = hash of the
+  saved answer, so it is not stale; an unchanged text keeps the old
+  `keyPointsFor`; an emptied box removes the key points. A card with fresh key
+  points also shows "Regenerate key points", which replaces only the key points
+  (never the answer, `generatedAnswer` or the restore data).
   Research basis:
   public-speaking texts (Stand Up, Speak Out; Toastmasters) say cue cards hold
   keywords, not sentences, in speaking order, led by the distinctive trigger

@@ -64,11 +64,15 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
   const [draft, setDraft] = useState(() => ({ ...card, answer: card.answer || '' }));
   const [error, setError] = useState('');
   const field = (key, value) => setDraft(previous => ({ ...previous, [key]: value }));
+  const hasKeyPoints = typeof card.cues === 'string' && card.cues.trim() !== '';
   const save = async event => {
     event.preventDefault();
     if (!draft.question.trim()) { setError('Write a question before saving.'); return; }
     setError('');
-    try { await onSave({ ...draft, scope, author: 'user' }); }
+    try {
+      const { keyPoints, ...rest } = draft;
+      await onSave({ ...rest, ...(hasKeyPoints ? { keyPoints: keyPoints ?? card.cues } : {}), scope, author: 'user' });
+    }
     catch (failure) { setError(failure?.message || 'Could not save this answer. Your text is still here; try again.'); }
   };
   return <form onSubmit={save} className="space-y-3 rounded-lg border border-blue-400/40 p-3" aria-label={card.id ? `Edit ${card.question}` : `Add ${scope} card`} aria-busy={busy}>
@@ -76,6 +80,7 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
     <fieldset disabled={busy} className="space-y-3">
       <label className="block text-xs">Question<input autoFocus className={inputClass} value={draft.question} onChange={event => field('question', event.target.value)} /></label>
       <AnswerEditor value={draft.answer || ''} onChange={text => field('answer', text)} inputClass={inputClass} />
+      {hasKeyPoints && <label className="block text-xs">Key points<textarea className={inputClass} rows={5} value={draft.keyPoints ?? card.cues} onChange={event => field('keyPoints', event.target.value)} /><span className="text-white/50">One point per line. Emptying this removes the key points.</span></label>}
       {error && <p role="alert" className="text-xs text-amber-500">{error}</p>}
       <div className="flex gap-2"><button type="submit" className={buttonClass}>Save</button><button type="button" className={buttonClass} onClick={onCancel}>Cancel</button></div>
     </fieldset>
@@ -146,9 +151,9 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
           {recall('answer', 'full answer', 'Full answer', answer)}
         </div>
         : recall('answer', 'answer', '', answer))}
-      {answer.trim() && (!cues.trim() || card.keyPointsStale === true) && <div className="space-y-1">
-        {cues.trim() && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
-        <button type="button" className={buttonClass} disabled={busy || readOnly || making} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : cues.trim() ? 'Update key points' : 'Make key points'}</button>
+      {answer.trim() && <div className="space-y-1">
+        {cues.trim() && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
+        <button type="button" className={buttonClass} disabled={busy || readOnly || making} title={cues.trim() ? 'Writes new key points only; the answer is not changed.' : undefined} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : !cues.trim() ? 'Make key points' : card.keyPointsStale === true ? 'Update key points' : 'Regenerate key points'}</button>
       </div>}
       <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite('rewrite'); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>{card.canRestore && <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { void rewrite('restore'); }}>Restore previous answer</button>}<button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
     </>}

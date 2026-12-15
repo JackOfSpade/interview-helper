@@ -50,7 +50,7 @@ export default [
     await assert.rejects(generateInterviewKeyPoints({ question: 'Q?', answer: ANSWER, callText: async () => ({ points: [] }) }), Error);
     await assert.rejects(generateInterviewKeyPoints({ question: 'Q?', answer: ANSWER }), TypeError);
   } },
-  { name: 'key points: making them stores them, an edit keeps them visible and marks them stale, and a payload key points field is ignored', async run() {
+  { name: 'key points: making them stores them, an edit keeps them visible and marks them stale, and a payload key points field is the person\'s own edit (fresh, not stale)', async run() {
     await userData(async dir => {
       const shown = await seed(dir, generated('w1', 'Tell me about a win.', ANSWER));
       assert.equal(shown.cues, '', 'a new card has no key points'); assert.equal(shown.keyPointsStale, undefined);
@@ -59,8 +59,8 @@ export default [
       assert.deepEqual(asked, [{ question: 'Tell me about a win.', answer: ANSWER }]);
       assert.equal(made.cards[0].cues, '- Acme\n- report time 5 → 2 hours'); assert.equal(made.cards[0].keyPointsStale, undefined);
       const edited = await edit(dir, shown, `${ANSWER} Edited.`, { keyPoints: '- injected' });
-      assert.equal(edited.cards[0].cues, '- Acme\n- report time 5 → 2 hours', 'the key points stay, and the renderer cannot replace them');
-      assert.equal(edited.cards[0].keyPointsStale, true);
+      assert.equal(edited.cards[0].cues, '- injected', 'key points the person edited replace the stored ones');
+      assert.equal(edited.cards[0].keyPointsStale, undefined, 'edited key points were reviewed against the saved answer');
       const again = await make(dir, shown, async () => ['Acme edited']);
       assert.equal(again.cards[0].cues, '- Acme edited'); assert.equal(again.cards[0].keyPointsStale, undefined);
       const emptied = await edit(dir, shown, '');

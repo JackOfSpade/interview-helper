@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, cardAnswerText, cardCueText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
-  loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
+  makeInterviewQaKeyPoints, loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
 } from '../../electron/ipc/interviewQaStore.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport, firstJsonObject, interviewClaudeStage, interviewStageMayOffload, INTERVIEW_RESEARCH_MAX_TURNS } from '../../electron/ipc/interviewClaudeTransport.js';
@@ -765,6 +766,45 @@ export default [
       await assert.rejects(saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...saved.cards[0], answer: 'x'.repeat(8001) } }), /too long \(up to 8000 characters\)/u);
       assert.equal((await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...saved.cards[0], answer: 'x'.repeat(8000) } })).cards[0].answer.length, 8000, '8000 characters are accepted');
       await assert.rejects(addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Control?', answer: 'bad\u0007text' } }), /unsupported characters/u);
+    });
+  } },
+  { name: 'interview Q&A: edited key points are normalised, fresh, and an unchanged text keeps its stale marker', async run() {
+    await userData(async dir => {
+      const answer = 'I led the migration to Postgres.';
+      const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Key points edit?', answer } });
+      const id = added.cards[0].id;
+      const base = { userDataPath: dir, nodeId: null, scope: 'foundation' };
+      await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['Postgres move', 'Led team'] });
+      let shown = (await loadInterviewGeneralQa({ userDataPath: dir })).cards[0];
+      assert.equal(shown.cues, '- Postgres move\n- Led team');
+      // Changed text: bullets with and without markers, blank lines dropped, stored fresh for the new answer.
+      const answer2 = `${answer} Twice.`;
+      let saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: answer2, keyPoints: '• Postgres\n\n  * Twice\nPlain line\r\n- - Nested' } });
+      assert.equal(saved.cards[0].cues, '- Postgres\n- Twice\n- Plain line\n- Nested');
+      assert.equal('keyPointsStale' in saved.cards[0], false, 'edited key points are not stale');
+      const stored = JSON.parse(await fs.promises.readFile(path.join(dir, 'interview-helper-qa', (await fs.promises.readdir(path.join(dir, 'interview-helper-qa'))).find(name => name.includes('foundation') || name.includes('general')) ), 'utf8')).cards[0];
+      assert.equal(stored.keyPointsFor, crypto.createHash('sha256').update(answer2).digest('hex'));
+      // Unchanged text (as shown) with an edited answer: still stale.
+      shown = saved.cards[0];
+      saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: shown.cues } });
+      assert.equal(saved.cards[0].keyPointsStale, true, 'unchanged key-point text keeps the stale marker');
+      assert.equal(saved.cards[0].cues, shown.cues);
+      // Control characters are rejected.
+      await assert.rejects(saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '- bad\u0007' } }), /unsupported characters/u);
+      // Emptying removes them.
+      saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '  \n ' } });
+      assert.equal(saved.cards[0].cues, '');
+      assert.equal('keyPointsStale' in saved.cards[0], false);
+    });
+  } },
+  { name: 'interview Q&A: emptying the answer still drops edited key points', async run() {
+    await userData(async dir => {
+      const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Drop?', answer: 'Some answer.' } });
+      const id = added.cards[0].id;
+      const base = { userDataPath: dir, nodeId: null, scope: 'foundation' };
+      await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['One'] });
+      const saved = await saveInterviewQaCard({ ...base, card: { id, question: 'Drop?', answer: '', keyPoints: '- Two' } });
+      assert.equal(saved.cards[0].cues, '');
     });
   } },
 ];

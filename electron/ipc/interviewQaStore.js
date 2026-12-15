@@ -397,6 +397,15 @@ function userCardFromPayload(payload, { id }) {
   };
 }
 
+/** Edited key-point text as '- line' lines: bullet markers stripped, empties dropped. Throws on control characters or excess length. */
+function normalizeKeyPointsText(value) {
+  const lines = String(value).split(/\r?\n/u).map(line => line.replace(/^\s*(?:[-•*]\s*)+/u, '').trim()).filter(Boolean);
+  const joined = lines.map(line => `- ${line}`).join('\n');
+  if (hasControl(String(value))) throw new Error('These key points contain unsupported characters.');
+  if (joined.length > MAX_KEY_POINTS) throw new Error(`These key points are too long (up to ${MAX_KEY_POINTS} characters).`);
+  return joined;
+}
+
 function assertScope(scope) { if (!SCOPES.has(scope)) throw new Error('This Q&A section is invalid.'); }
 
 export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card }) {
@@ -415,6 +424,11 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     let keyPointsFor = keyPoints ? previous.keyPointsFor : undefined;
     const previousAnswer = cardAnswerText(previous);
     if (!keyPoints && hasStoredCues(previous)) { keyPoints = cardCueText(previous); keyPointsFor = answerHash(previousAnswer); }
+    // Key points the person edited: stored as '- line', tied to the answer just saved (reviewed, so not stale).
+    if (keyPoints && typeof card.keyPoints === 'string') {
+      const typed = normalizeKeyPointsText(card.keyPoints);
+      if (typed !== normalizeKeyPointsText(keyPoints)) { keyPoints = typed; keyPointsFor = answerHash(edited.answer); }
+    }
     if (!edited.answer) keyPoints = '';
     // What the writer made stays on the card, so a later edit is still compared with it.
     const generatedAnswer = typeof previous.generatedAnswer === 'string' ? previous.generatedAnswer : previous.author !== 'user' ? previousAnswer : '';
