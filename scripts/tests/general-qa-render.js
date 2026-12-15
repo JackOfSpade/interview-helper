@@ -242,7 +242,9 @@ export default [
           saveGeneralQaCard: async args => { calls.push(['save', args]); if (failSave) { failSave = false; return { success: false, error: 'Disk full.' }; } return { status: 'partial', cards: BIG().map(item => item.id === args.card.id ? { ...args.card, practiced: undefined } : item) }; },
           addGeneralQaCard: async args => { calls.push(['add', args]); return { status: 'partial', cards: [...BIG(), { ...args.card, id: 'g9', origin: 'user' }] }; },
           deleteGeneralQaCard: async args => { calls.push(['delete', args]); return { status: 'partial', cards: BIG().filter(item => item.id !== args.cardId) }; },
-          clearGeneralQaCards: async args => { calls.push(['clear', args]); return { status: 'missing', cards: [] }; },
+          clearGeneralQaCards: async args => { calls.push(['clear', args]); return { status: 'missing', cards: [], undoCount: 7 }; },
+          rewriteGeneralQaAnswer: async args => { calls.push(['rewrite', args]); return { status: 'partial', cards: BIG().map(item => item.id === args.cardId ? { ...item, answer: 'Regenerated text', canRestore: true } : item) }; },
+          undoClearGeneralQaCards: async args => { calls.push(['undo', args]); return { status: 'partial', cards: BIG() }; },
           generateGeneralQa: async () => ({ cancelled: true }),
         };
         const events = []; window.addEventListener('general-qa-changed', () => events.push(1));
@@ -263,6 +265,11 @@ export default [
           await settle(bundle);
           assert(!detail(window).querySelector('form') && detail(window).textContent.includes('New answer') && detail(window).querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a saved edit shows and keeps the practised count');
           assert(events.length === 1, 'a change tells the interview panels through general-qa-changed');
+
+          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
+          await settle(bundle);
+          assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && typeof calls[2][1].snapshotId === 'string' && detail(window).textContent.includes('Regenerated text') && button(detail(window), 'Restore previous answer'), `Regenerate rewrites the selected card only, got ${JSON.stringify(calls[2])}`);
+          calls.splice(2, 1); events.length = 1;
 
           // A search that the new card will not match is active when it is added.
           await act(bundle, async () => { setValue(window, window.document.querySelector('input[aria-label="Search questions"]'), 'weakness'); });
@@ -295,6 +302,10 @@ export default [
           await settle(bundle);
           assert(calls[4][0] === 'clear' && JSON.stringify(calls[4][1]) === '{}' && options(window).length === 0, 'clear sends no arguments and empties the list');
           assert(button(window.document, 'Generate General Q&A') && !moreTrigger(window) && !button(window.document, 'Add card') && !body(window).includes('Your General Q&A starts here'), 'the emptied set goes back to the one next step: Generate, with no list or menu');
+          assert(body(window).includes('Cleared 7 cards.'), 'the emptied set says what was cleared');
+          await act(bundle, async () => { button(window.document, 'Undo clear').click(); });
+          await settle(bundle);
+          assert(calls[5][0] === 'undo' && JSON.stringify(calls[5][1]) === '{}' && options(window).length === 8 && !body(window).includes('Cleared 7 cards.'), 'Undo clear brings the cards back');
         } finally { await unmount(bundle, root); }
       });
     },

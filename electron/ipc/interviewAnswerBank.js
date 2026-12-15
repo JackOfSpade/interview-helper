@@ -262,7 +262,7 @@ function numbersIn(value) {
 }
 
 /** The truth rules for plain career text, shared by the writer and repair prompts. */
-const CAREER_TRUTH_RULES = `THE RECORD AND WHAT IS MOST LIKELY TRUE:
+export const CAREER_TRUTH_RULES = `THE RECORD AND WHAT IS MOST LIKELY TRUE:
 - The career text is the record. Employers, job titles, dates, degrees, certifications, team sizes, tools, and whether work was solo, shared, inherited or supporting stay exactly as it says. Never add an employer, title or credential, and never upgrade the person's ownership of the work.
 - Where the text is silent on something a good answer needs (the difficulty, what the person did about it and why, how they learned what users needed, how they worked with others, a qualitative result, what they took from it), fill it with what most probably happened to this person in that role doing that work. Prefer the ordinary explanation over the dramatic or impressive one. It must follow from the work described and suit their seniority, with no heroics or rescues. Ordinary does not mean trouble-free: where a question asks about a problem, the problem is a real one. The bar: the candidate reads it and says that is very likely how it went. Among the likely accounts, choose the one that answers the question best. A detail that cannot reasonably be guessed stays out.
 - Give no exact figures (counts, percentages, money, time saved) unless the career text holds them; results without numbers are fine.

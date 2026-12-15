@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ClearAll, PractisedCount, CardForm, QaCard, buttonClass, inputClass } from './QaCards';
+import { ClearAll, UndoClear, PractisedCount, CardForm, QaCard, buttonClass, inputClass } from './QaCards';
 
 const emptyQa = () => ({ company: { status: 'missing', company: '', cards: [], topics: [], foundationLinks: [] } });
 
@@ -12,6 +12,7 @@ function QaSection({ section, company, foundationLinks, mutate, busy, readOnly }
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold" title="Another interview for the same company and posting shows this same set.">{title}</h3><div className="flex gap-2"><ClearAll label={`${company || 'this job'} Q&A`} count={section.cards.length} disabled={busy || readOnly} onClear={() => mutate('clear', scope)}
       consequence="Another interview for the same posting loses them too. The next Prepare writes this tab again." /><button type="button" className={buttonClass} disabled={busy || readOnly || adding} onClick={() => setAdding(true)}>Add card</button></div></div>
     {!section.cards.length && <p className="text-xs text-white/60">No cards yet.</p>}
+    {!section.cards.length && <UndoClear count={section.undoCount} disabled={busy || readOnly} onUndo={() => mutate('undoClear', scope)} />}
     {adding && <CardForm scope={scope} card={{ scope, question: '', answer: '', origin: 'user', source: null, author: 'user', status: 'empty' }} busy={busy || readOnly}
       onCancel={() => setAdding(false)} onSave={async draft => { await mutate('add', scope, draft); setAdding(false); }} />}
     {section.cards.map(card => <QaCard key={card.id} card={card} scope={scope} company={company} links={[]} mutate={mutate} busy={busy} readOnly={readOnly} />)}
@@ -23,7 +24,7 @@ function QaSection({ section, company, foundationLinks, mutate, busy, readOnly }
 }
 
 /** Technical topics: subjects only. A practice interviewer makes up its own question on a topic each call. */
-function TopicsSection({ topics, company, mutateTopic, busy, readOnly }) {
+function TopicsSection({ topics, undoCount, company, mutateTopic, busy, readOnly }) {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
   const run = async (operation, value) => {
@@ -35,6 +36,7 @@ function TopicsSection({ topics, company, mutateTopic, busy, readOnly }) {
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold" title="Topics only, with no prepared answers: the right answer depends on how the question is asked. A practice interviewer makes up its own question on a topic each call.">Technical topics · {company || 'this job'}</h3><ClearAll label="technical topics" count={topics.length} disabled={busy || readOnly} onClear={() => mutateTopic('clear')}
       consequence="Prepare does not list topics again for this posting, so you would add new ones by hand." /></div>
     {!topics.length && <p className="text-xs text-white/60">No topics yet. Prepare lists them, or add your own.</p>}
+    {!topics.length && <UndoClear count={undoCount} noun="topic" disabled={busy || readOnly} onUndo={() => mutateTopic('undoClear')} />}
     <ul className="space-y-1">{topics.map(topic => <li key={topic.id} className="flex items-center gap-2 rounded-lg border border-white/15 p-2 text-xs">
       <span className="min-w-0 flex-1">{topic.text}{topic.author === 'user' && <span className="ml-1 text-[10px] text-white/45">· added by you</span>}</span>
       <PractisedCount count={topic.practiced} />
@@ -115,28 +117,28 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     try { await run(); } finally { mutating.current = false; setBusy(false); }
   };
   const mutate = (operation, scope, card) => guarded(async () => {
-    const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', keyPoints: 'makeInterviewQaKeyPoints' }[operation];
+    const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', undoClear: 'undoClearInterviewQaCards', rewrite: 'rewriteInterviewQaAnswer', restore: 'restoreInterviewQaAnswer', keyPoints: 'makeInterviewQaKeyPoints' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' ? { nodeId, scope } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' || operation === 'keyPoints' || operation === 'restore' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
     // An edit reply carries no counts: keep the ones already shown.
     setQa(previous => {
       const counts = new Map(previous[scope].cards.map(item => [item.id, item.practiced]));
-      return { ...previous, [scope]: { ...previous[scope], ...reply, cards: reply.cards.map(item => ({ ...item, practiced: counts.get(item.id) || 0 })), ...(scope === 'company' ? { topics: previous.company.topics } : {}) } };
+      return { ...previous, [scope]: { ...previous[scope], undoCount: 0, ...reply, cards: reply.cards.map(item => ({ ...item, practiced: counts.get(item.id) || 0 })), ...(scope === 'company' ? { topics: previous.company.topics } : {}) } };
     });
     // Other interviews reload the shared sets; local edits use the
     // authoritative returned section instead of a second, racing read.
     window.dispatchEvent(new window.CustomEvent('interview-qa-changed', { detail: { nodeId, scope } }));
-  });
+  }).then(() => (operation === 'undoClear' ? reload() : undefined));
   const mutateTopic = (operation, value) => guarded(async () => {
-    const method = { add: 'addInterviewQaTopic', delete: 'deleteInterviewQaTopic', clear: 'clearInterviewQaTopics' }[operation];
+    const method = { add: 'addInterviewQaTopic', delete: 'deleteInterviewQaTopic', clear: 'clearInterviewQaTopics', undoClear: 'undoClearInterviewQaTopics' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('Topic editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' ? { nodeId } : operation === 'add' ? { nodeId, text: value } : { nodeId, topicId: value });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId } : operation === 'add' ? { nodeId, text: value } : { nodeId, topicId: value });
     if (reply?.success === false) throw new Error(reply.error || 'The topics could not be changed.');
     if (!Array.isArray(reply?.topics)) throw new Error('The topics could not be changed.');
-    setQa(previous => ({ ...previous, company: { ...previous.company, topics: reply.topics } }));
+    setQa(previous => ({ ...previous, company: { ...previous.company, topics: reply.topics, topicsUndoCount: reply.topicsUndoCount || 0 } }));
     window.dispatchEvent(new window.CustomEvent('interview-qa-changed', { detail: { nodeId, scope: 'company' } }));
   });
   const topics = qa.company.topics || [];
@@ -154,7 +156,7 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
       {loading && <p role="status" className="text-xs text-white/60">Loading Q&A…</p>}
       {error && <p role="alert" className="text-xs text-amber-200">{error} <button type="button" className="underline" disabled={loading || busy} onClick={() => { void reload(); }}>Retry loading Q&A</button></p>}
       {tab === 'company' && <QaSection section={qa.company} company={company} foundationLinks={qa.company.foundationLinks || []} mutate={mutate} busy={busy} readOnly={disabled} />}
-      {tab === 'topics' && <TopicsSection topics={topics} company={company} mutateTopic={mutateTopic} busy={busy} readOnly={disabled} />}
+      {tab === 'topics' && <TopicsSection topics={topics} undoCount={qa.company.topicsUndoCount} company={company} mutateTopic={mutateTopic} busy={busy} readOnly={disabled} />}
     </div>
   </aside>;
 }

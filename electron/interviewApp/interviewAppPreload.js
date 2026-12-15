@@ -73,6 +73,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const { nodeId, scope, cardId } = args || {};
     return ipcRenderer.invoke('make-interview-qa-key-points', { nodeId, scope, cardId });
   },
+  rewriteInterviewQaAnswer: (args) => {
+    const { nodeId, scope, cardId, snapshotId, bundleArtifactId = null } = args || {};
+    return ipcRenderer.invoke('rewrite-interview-qa-answer', { nodeId, scope, cardId, snapshotId, bundleArtifactId });
+  },
+  restoreInterviewQaAnswer: (args) => {
+    const { nodeId, scope, cardId } = args || {};
+    return ipcRenderer.invoke('restore-interview-qa-answer', { nodeId, scope, cardId });
+  },
   clearInterviewQaCards: (args) => {
     const { nodeId, scope } = args || {};
     return ipcRenderer.invoke('clear-interview-qa-cards', { nodeId, scope });
@@ -80,6 +88,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   clearInterviewQaTopics: (args) => {
     const { nodeId } = args || {};
     return ipcRenderer.invoke('clear-interview-qa-topics', { nodeId });
+  },
+  undoClearInterviewQaCards: (args) => {
+    const { nodeId, scope } = args || {};
+    return ipcRenderer.invoke('undo-clear-interview-qa-cards', { nodeId, scope });
+  },
+  undoClearInterviewQaTopics: (args) => {
+    const { nodeId } = args || {};
+    return ipcRenderer.invoke('undo-clear-interview-qa-topics', { nodeId });
   },
 
   // General Q&A: one set for every interview, written from career data alone
@@ -100,7 +116,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const { cardId } = args || {};
     return ipcRenderer.invoke('make-general-qa-key-points', { cardId });
   },
+  rewriteGeneralQaAnswer: (args) => {
+    const { cardId, snapshotId } = args || {};
+    return ipcRenderer.invoke('rewrite-general-qa-answer', { cardId, snapshotId });
+  },
+  restoreGeneralQaAnswer: (args) => {
+    const { cardId } = args || {};
+    return ipcRenderer.invoke('restore-general-qa-answer', { cardId });
+  },
   clearGeneralQaCards: () => ipcRenderer.invoke('clear-general-qa-cards', {}),
+  undoClearGeneralQaCards: () => ipcRenderer.invoke('undo-clear-general-qa-cards', {}),
   generateGeneralQa: (args) => {
     const { snapshotId, runId, replace = false } = args || {};
     return ipcRenderer.invoke('generate-general-qa', { snapshotId, runId, replace: replace === true });

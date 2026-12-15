@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, FileText, MoreHorizontal, Plus, Search } from 'lucide-react';
-import { CardForm, ClearAll, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
+import { CardForm, ClearAll, UndoClear, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
 import { careerChoices } from './sessions';
 import { CareerConversionList } from './CareerConversionList';
 import { PopoverMenu, menuItemClass } from './PopoverMenu';
@@ -94,7 +94,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       const reply = await window.electronAPI.loadGeneralQa();
       if (reply?.success === false) throw new Error(reply.error || 'General Q&A response was invalid.');
       if (!Array.isArray(reply?.cards)) throw new Error('General Q&A response was invalid.');
-      if (request === sequence.current) setQa({ status: reply.status || 'missing', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || null });
+      if (request === sequence.current) setQa({ status: reply.status || 'missing', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || null, undoCount: reply.undoCount || 0 });
     } catch (failure) { if (request === sequence.current) setLoadError(failure?.message || 'Could not load General Q&A. Try again.'); }
     finally { setFirstLoad(false); if (request === sequence.current) setLoading(false); }
   }, []);
@@ -141,9 +141,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     try { return await operation(); } finally { mutating.current = false; setBusy(false); }
   };
   const mutate = (operation, scope, card) => guarded(async () => {
-    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', keyPoints: 'makeGeneralQaKeyPoints' }[operation];
+    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', restore: 'restoreGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('General Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' ? {} : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : { card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' || operation === 'restore' ? { cardId: card.id } : { card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
@@ -153,12 +153,13 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     const before = new Set(qa.cards.map(item => item.id));
     setQa(previous => {
       const counts = new Map(previous.cards.map(item => [item.id, item.practiced]));
-      return { ...previous, status: reply.status || previous.status, cards: reply.cards.map(item => ({ ...item, practiced: item.practiced ?? (counts.get(item.id) || 0) })) };
+      return { ...previous, status: reply.status || previous.status, undoCount: reply.undoCount || 0, cards: reply.cards.map(item => ({ ...item, practiced: item.practiced ?? (counts.get(item.id) || 0) })) };
     });
     // A new card is shown even when the search or a filter would hide it.
     if (operation === 'add') { const created = reply.cards.find(item => !before.has(item.id)); if (created) { setQuery(''); setFilter('all'); setSelectedId(created.id); } }
     window.dispatchEvent(new window.CustomEvent('general-qa-changed', { detail: { source: 'general-view' } }));
-  });
+    // The restored set's date and career data come from the store.
+  }).then(() => (operation === 'undoClear' ? reload() : undefined));
   const afterDelete = card => {
     const index = visibleCards.findIndex(item => item.id === card.id);
     const next = visibleCards[index + 1] || visibleCards[index - 1] || null;
@@ -320,6 +321,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
           ? <p className="max-w-2xl text-sm text-white/60">Answers to the questions almost every interview asks, written from your career data.</p>
           : !empty && <p data-testid="general-qa-stats" className="text-xs tabular-nums text-white/60">{statsLine}</p>}
       </div>
+
+      {!awaitingFirstLoad && empty && !running && <UndoClear count={qa.undoCount} disabled={readOnly || busy} onUndo={() => mutate('undoClear', 'foundation')} />}
 
       {needsDrop && <div className={`space-y-2 rounded-lg border border-dashed px-4 py-5 ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-white/20 bg-white/[0.03]'}`}>
         {progress ? null : <>

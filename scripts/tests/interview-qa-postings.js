@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics,
-  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics,
+  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, restoreInterviewQaAnswer, rewriteInterviewQaAnswer,
 } from '../../electron/ipc/interviewQaStore.js';
 
 async function userData(fn) {
@@ -102,6 +102,42 @@ export default [
       assert.deepEqual([qa.company.topics.length, qa.company.cards.length, qa.foundation.cards.length], [0, 1, 1], 'cleared topics are not generated again and the cards stay');
       await addInterviewQaTopic({ userDataPath: dir, nodeId: 'n', text: 'Caching' });
       assert.equal((await loadInterviewQaTopics({ userDataPath: dir, nodeId: 'n' })).length, 1, 'a cleared topic can be added back by hand');
+    });
+  } },
+  { name: 'interview Q&A: undo puts back what clear all removed while the list is still empty', async run() {
+    await userData(async dir => {
+      const at = { userDataPath: dir, nodeId: 'n' };
+      const questions = async () => (await loadInterviewQa(at)).company.cards.map(item => item.question);
+      await addInterviewQaCard({ ...at, scope: 'company', card: card('Why Acme?') });
+      await addInterviewQaTopic({ ...at, text: 'Caching' });
+      assert.equal((await clearInterviewQaCards({ ...at, scope: 'company' })).undoCount, 1);
+      assert.equal((await clearInterviewQaCards({ ...at, scope: 'company' })).undoCount, 1, 'clearing the empty tab keeps the copy');
+      assert.equal((await clearInterviewQaTopics(at)).topicsUndoCount, 1);
+      assert.deepEqual((await undoClearInterviewQaCards({ ...at, scope: 'company' })).cards.map(item => item.question), ['Why Acme?']);
+      assert.equal((await undoClearInterviewQaTopics(at)).topics[0].text, 'Caching');
+      await assert.rejects(undoClearInterviewQaCards({ ...at, scope: 'company' }), /nothing to undo/);
+      await assert.rejects(undoClearInterviewQaTopics(at), /nothing to undo/);
+      await clearInterviewQaCards({ ...at, scope: 'company' });
+      await addInterviewQaCard({ ...at, scope: 'company', card: card('A new one?') });
+      await assert.rejects(undoClearInterviewQaCards({ ...at, scope: 'company' }), /nothing to undo/, 'a tab with new cards is never overwritten');
+      assert.deepEqual(await questions(), ['A new one?']);
+    });
+  } },
+  { name: 'interview Q&A: regenerating one answer changes only that card and can be restored', async run() {
+    await userData(async dir => {
+      const at = { userDataPath: dir, nodeId: 'n', scope: 'company' };
+      const own = question => ({ question, answer: `Old answer to ${question}` });
+      await addInterviewQaCard({ ...at, card: own('Why Acme?') });
+      const before = (await addInterviewQaCard({ ...at, card: own('What would you change?') })).cards;
+      const written = await rewriteInterviewQaAnswer({ ...at, cardId: before[0].id, generate: async ({ question, answer }) => {
+        assert.deepEqual([question, answer], ['Why Acme?', 'Old answer to Why Acme?']);
+        return 'New answer.';
+      } });
+      assert.deepEqual(written.cards.map(item => [item.question, item.answer, item.canRestore === true]),
+        [['Why Acme?', 'New answer.', true], ['What would you change?', 'Old answer to What would you change?', false]]);
+      const restored = await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
+      assert.deepEqual(restored.cards, before);
+      await assert.rejects(restoreInterviewQaAnswer({ ...at, cardId: before[0].id }), /no previous answer/);
     });
   } },
   { name: 'interview Q&A topics: generation runs once, a deleted generated topic stays deleted and user topics survive', async run() {

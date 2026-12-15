@@ -31,7 +31,7 @@ export function ClearAll({ label, count, consequence, onClear, disabled, open, o
     {asking && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) close(); }} onKeyDown={event => { if (event.key === 'Escape') close(); }}>
       <div role="alertdialog" aria-modal="true" aria-label={`Clear all ${label}`} className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">
         <p className="text-sm font-semibold">Clear all {label}?</p>
-        <p className="text-white/70">This deletes {count === 1 ? 'the 1 item' : `all ${count} items`} in this tab and cannot be undone. {consequence}</p>
+        <p className="text-white/70">This deletes {count === 1 ? 'the 1 item' : `all ${count} items`} in this tab. You can undo this while the tab stays empty. {consequence}</p>
         {error && <p role="alert" className="text-amber-500">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" autoFocus className={buttonClass} disabled={working} onClick={close}>Cancel</button>
@@ -40,6 +40,24 @@ export function ClearAll({ label, count, consequence, onClear, disabled, open, o
       </div>
     </div>}
   </>;
+}
+
+/** Offered in place of an emptied list. `onUndo` rejects with the reason when it fails. */
+export function UndoClear({ count, noun = 'card', onUndo, disabled }) {
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  if (!count) return null;
+  const undo = async () => {
+    setWorking(true); setError('');
+    try { await onUndo(); }
+    catch (failure) { setError(failure?.message || 'Could not undo. Try again.'); }
+    finally { setWorking(false); }
+  };
+  return <div className="flex flex-wrap items-center gap-2 text-xs text-white/70">
+    <span>Cleared {count} {noun}{count === 1 ? '' : 's'}.</span>
+    <button type="button" className={buttonClass} disabled={disabled || working} onClick={() => { void undo(); }}>Undo clear</button>
+    {error && <p role="alert" className="text-amber-500">{error}</p>}
+  </div>;
 }
 
 export function CardForm({ card, scope, onSave, onCancel, busy }) {
@@ -98,6 +116,13 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     catch (failure) { setError(failure?.message || 'Could not make key points. Try again.'); }
     finally { setMaking(false); }
   };
+  const [rewriting, setRewriting] = useState(false);
+  const rewrite = async operation => {
+    setError(''); setRewriting(operation === 'rewrite');
+    try { await mutate(operation, scope, card); }
+    catch (failure) { setError(failure?.message || 'Could not change this answer. Try again.'); }
+    finally { setRewriting(false); }
+  };
   const remove = async () => {
     setError('');
     try { await mutate('delete', scope, card); setConfirmDelete(false); onDeleted?.(card); }
@@ -125,7 +150,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
         {cues.trim() && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
         <button type="button" className={buttonClass} disabled={busy || readOnly || making} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : cues.trim() ? 'Update key points' : 'Make key points'}</button>
       </div>}
-      <div className="flex gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
+      <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button><button type="button" className={buttonClass} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite('rewrite'); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>{card.canRestore && <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { void rewrite('restore'); }}>Restore previous answer</button>}<button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button></div>
     </>}
     {links?.length > 0 && <ul className="space-y-1 border-t border-white/15 pt-2 text-xs text-white/60">{links.map((link, index) => <li key={index}>Also asked at {company || 'this company'}: “{link.question}”{(/^https?:\/\//i.test(link.sourceUrl || '')) && <> — <a className="underline" href={link.sourceUrl} target="_blank" rel="noreferrer">source</a></>}</li>)}</ul>}
     {confirmDelete && <div role="group" aria-label="Confirm card deletion" className="space-y-2 rounded-md border border-amber-500/40 p-2 text-xs">

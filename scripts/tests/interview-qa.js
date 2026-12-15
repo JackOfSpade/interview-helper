@@ -658,7 +658,7 @@ export default [
       await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: SNAP, bank: bank(own('q1', 'Tell me about a piece of work you are proud of?', 'A.')) });
       const cleared = await clearInterviewQaCards({ userDataPath: dir, scope: 'foundation' });
       assert.equal(cleared.cards.length, 0);
-      assert.deepEqual(await loadInterviewGeneralQa({ userDataPath: dir }), { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null });
+      assert.deepEqual(await loadInterviewGeneralQa({ userDataPath: dir }), { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null, undoCount: 1 });
       assert(!fs.existsSync(path.join(dir, 'interview-helper-qa', 'company')) || (await fs.promises.readdir(path.join(dir, 'interview-helper-qa', 'company'))).length === 0, 'no posting store was written');
     });
   } },

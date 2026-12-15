@@ -283,7 +283,11 @@ async function readStore(userDataPath, scope, nodeId) {
 async function writeStore(userDataPath, scope, nodeId, store) {
   const root = await storeRoot(userDataPath);
   const file = storeFile(root, scope, nodeId, scope === 'company' ? await aliasesOf(userDataPath) : null);
-  const encoded = JSON.stringify({ ...store, version: STORE_VERSION, scope });
+  const kept = { ...store };
+  // What Clear all removed stays only while its list is still empty.
+  if (kept.cards.length) delete kept.cleared;
+  if (kept.topics?.length) delete kept.clearedTopics;
+  const encoded = JSON.stringify({ ...kept, version: STORE_VERSION, scope });
   if (Buffer.byteLength(encoded, 'utf8') > MAX_STORE_BYTES) throw new Error('Interview Q&A is too large to save.');
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomBytes(8).toString('hex')}.tmp`);
   try {
@@ -326,6 +330,7 @@ function toQaCard(card, scope) {
     answer,
     cues: keyPoints || (hasStoredCues(card) ? cardCueText(card) : ''),
     ...(keyPoints && card.keyPointsFor !== answerHash(answer) ? { keyPointsStale: true } : {}),
+    ...(card.previous ? { canRestore: true } : {}),
     origin: ORIGINS.has(card.origin) ? card.origin : 'catalog',
     source: card.source && typeof card.source.url === 'string' ? { url: card.source.url, date: String(card.source.date || 'unknown'), quote: String(card.source.quote || '') } : null,
     author: card.author === 'user' ? 'user' : 'generated',
@@ -340,9 +345,12 @@ function toQaCard(card, scope) {
 function section(store, scope) {
   const cards = store.cards.map(card => toQaCard(card, scope));
   const status = !cards.length ? 'missing' : cards.every(card => card.status === 'ready') ? 'ready' : 'partial';
-  return scope === 'company'
-    ? { status, company: store.company || '', cards, topics: topicsOf(store), foundationLinks: store.foundationLinks.map(link => ({ foundationQuestion: link.foundationQuestion, question: link.question, sourceUrl: link.sourceUrl })) }
-    : { status, cards };
+  // How many items Undo clear would bring back; absent when there is nothing to undo.
+  const undo = !cards.length && store.cleared?.cards?.length ? { undoCount: store.cleared.cards.length } : {};
+  if (scope !== 'company') return { status, cards, ...undo };
+  const topics = topicsOf(store);
+  const topicsUndo = !topics.length && store.clearedTopics?.topics?.length ? { topicsUndoCount: store.clearedTopics.topics.length } : {};
+  return { status, company: store.company || '', cards, topics, ...undo, ...topicsUndo, foundationLinks: store.foundationLinks.map(link => ({ foundationQuestion: link.foundationQuestion, question: link.question, sourceUrl: link.sourceUrl })) };
 }
 
 const SNAPSHOT_ID = /^[a-f0-9]{64}$/u;
@@ -484,6 +492,51 @@ export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, ca
   });
 }
 
+/**
+ * Writes one card's answer again. `generate({ question, answer, company })` resolves to the new text; like the key
+ * points it runs outside the lock and is stored only if the answer did not change meanwhile. The card it replaces
+ * is kept on it until the next edit, so it can be restored.
+ */
+export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate }) {
+  assertScope(scope);
+  const find = store => store.cards.findIndex(item => item.id === cardId);
+  const before = await readStore(userDataPath, scope, nodeId);
+  const first = before.cards[find(before)];
+  if (!first) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
+  const answer = cardAnswerText(first);
+  const written = await generate({ question: first.question, answer, company: before.company || '' });
+  return locked(userDataPath, scope, nodeId, async () => {
+    const store = await readStore(userDataPath, scope, nodeId);
+    const index = find(store);
+    const card = store.cards[index];
+    if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while it was being written. Try again.');
+    const next = userCardFromPayload({ question: card.question, answer: written }, { id: card.id });
+    // Key points stay, marked as out of date; a legacy card's cues are frozen first.
+    let keyPoints = keyPointsOf(card);
+    let keyPointsFor = keyPoints ? card.keyPointsFor : undefined;
+    if (!keyPoints && hasStoredCues(card)) { keyPoints = cardCueText(card); keyPointsFor = answerHash(answer); }
+    const { previous: _previous, ...replaced } = card;
+    store.cards[index] = { ...next, author: 'generated', generatedAnswer: next.answer, origin: card.origin || 'catalog', source: card.source || null,
+      ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}),
+      ...(INTERVIEW_CARD_KIND_NAMES.includes(card.kind) ? { kind: card.kind } : {}), previous: replaced };
+    await writeStore(userDataPath, scope, nodeId, store);
+    return section(store, scope);
+  });
+}
+
+/** Puts back the answer the last Regenerate replaced. */
+export async function restoreInterviewQaAnswer({ userDataPath, nodeId, scope, cardId }) {
+  assertScope(scope);
+  return locked(userDataPath, scope, nodeId, async () => {
+    const store = await readStore(userDataPath, scope, nodeId);
+    const index = store.cards.findIndex(item => item.id === cardId);
+    if (!store.cards[index]?.previous) throw new Error('There is no previous answer to restore.');
+    store.cards[index] = store.cards[index].previous;
+    await writeStore(userDataPath, scope, nodeId, store);
+    return section(store, scope);
+  });
+}
+
 export async function addInterviewQaCard({ userDataPath, nodeId, scope, card }) {
   assertScope(scope);
   return locked(userDataPath, scope, nodeId, async () => {
@@ -518,10 +571,29 @@ export async function clearInterviewQaCards({ userDataPath, nodeId, scope }) {
   return locked(userDataPath, scope, nodeId, async () => {
     const store = await readStore(userDataPath, scope, nodeId);
     const removed = store.cards.map(card => normalizeQuestion(card.question));
+    // Clearing an empty tab keeps the earlier copy.
+    if (store.cards.length) store.cleared = { cards: store.cards, tombstones: store.tombstones, generatedAt: store.generatedAt, careerSnapshotId: store.careerSnapshotId };
     store.cards = [];
     store.tombstones = [...store.tombstones.filter(item => !removed.includes(item)), ...new Set(removed)].slice(-MAX_TOMBSTONES);
     // An emptied General set was written from no career data any more.
     if (scope === 'foundation') { delete store.generatedAt; delete store.careerSnapshotId; }
+    await writeStore(userDataPath, scope, nodeId, store);
+    return section(store, scope);
+  });
+}
+
+/** Puts back what the last Clear all removed, while the tab is still empty. */
+export async function undoClearInterviewQaCards({ userDataPath, nodeId, scope }) {
+  assertScope(scope);
+  return locked(userDataPath, scope, nodeId, async () => {
+    const store = await readStore(userDataPath, scope, nodeId);
+    const { cards, tombstones, generatedAt, careerSnapshotId } = store.cleared || {};
+    if (store.cards.length || !cards?.length) throw new Error('There is nothing to undo here any more.');
+    store.cards = cards;
+    store.tombstones = Array.isArray(tombstones) ? tombstones : [];
+    if (generatedAt) store.generatedAt = generatedAt;
+    if (careerSnapshotId) store.careerSnapshotId = careerSnapshotId;
+    delete store.cleared;
     await writeStore(userDataPath, scope, nodeId, store);
     return section(store, scope);
   });
@@ -916,8 +988,23 @@ export async function clearInterviewQaTopics({ userDataPath, nodeId }) {
   return locked(userDataPath, 'company', nodeId, async () => {
     const store = await readStore(userDataPath, 'company', nodeId);
     const removed = topicsOf(store).map(item => item.id);
+    if (removed.length) store.clearedTopics = { topics: store.topics, tombstones: topicTombstonesOf(store) };
     store.topics = [];
     store.topicTombstones = [...new Set([...topicTombstonesOf(store), ...removed])].slice(-MAX_TOMBSTONES);
+    await writeStore(userDataPath, 'company', nodeId, store);
+    return section(store, 'company');
+  });
+}
+
+/** Puts back the topics the last Clear all removed, while the list is still empty. */
+export async function undoClearInterviewQaTopics({ userDataPath, nodeId }) {
+  return locked(userDataPath, 'company', nodeId, async () => {
+    const store = await readStore(userDataPath, 'company', nodeId);
+    const { topics, tombstones } = store.clearedTopics || {};
+    if (topicsOf(store).length || !topics?.length) throw new Error('There is nothing to undo here any more.');
+    store.topics = topics;
+    store.topicTombstones = Array.isArray(tombstones) ? tombstones : [];
+    delete store.clearedTopics;
     await writeStore(userDataPath, 'company', nodeId, store);
     return section(store, 'company');
   });

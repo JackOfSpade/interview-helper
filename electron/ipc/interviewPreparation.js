@@ -35,7 +35,8 @@ import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
-import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints } from './interviewQaStore.js';
+import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer, restoreInterviewQaAnswer } from './interviewQaStore.js';
+import { generateInterviewAnswerRewrite } from './interviewAnswerRewrite.js';
 import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
 import { createQuestionHistory } from '../practiceCall/questionHistory.js';
@@ -881,6 +882,16 @@ function validateGeneralQaDeleteArgs(args) {
   strictKeys(args, ['cardId'], 'General Q&A requires a valid request.');
   if (typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('General Q&A requires a valid request.');
 }
+// Regenerate and restore one answer. `snapshotId` (the career data) is required only to regenerate.
+function validateQaRewriteArgs(args) {
+  strictKeys(args, ['nodeId', 'scope', 'cardId', 'snapshotId', 'bundleArtifactId'], 'Interview Q&A requires a valid request.');
+  validateQaKeyPointsArgs({ nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
+  if (!isInterviewHelperSnapshotId(args.snapshotId) || (args.bundleArtifactId !== null && !ID_RE.test(args.bundleArtifactId))) throw new TypeError('Choose career data before regenerating an answer.');
+}
+function validateGeneralQaRewriteArgs(args) {
+  strictKeys(args, ['cardId', 'snapshotId'], 'General Q&A requires a valid request.');
+  if (typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId) || !isInterviewHelperSnapshotId(args.snapshotId)) throw new TypeError('Choose career data before regenerating an answer.');
+}
 export function validateGeneralQaGenerateArgs(args) {
   strictKeys(args, ['snapshotId', 'runId', 'replace'], 'General Q&A requires a valid request.');
   if (!isInterviewHelperSnapshotId(args.snapshotId) || typeof args.runId !== 'string' || !RUN_ID_RE.test(args.runId) || typeof args.replace !== 'boolean') throw new TypeError('General Q&A requires a valid request.');
@@ -1573,6 +1584,9 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   loadStoredQa = loadInterviewQa,
   fillApproaches = fillInterviewQaApproaches,
   fillGaps = fillInterviewQaGaps,
+  // Regenerate one answer: the career data, and the listing of a job's card (files only).
+  loadCareer = loadInterviewHelperCareerSnapshot,
+  loadListing = loadPrivateInterviewPreparationBundle,
   // General Q&A (career data only): the writer, the store write and the read of its set. Unit suites pass fakes.
   buildGeneralAnswers = buildInterviewGeneralAnswers,
   fillGeneral = fillInterviewQaGeneral,
@@ -1774,6 +1788,29 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateQaKeyPointsArgs(args);
     return keyPointsFor(args);
   }, { validateArgs: validateQaKeyPointsArgs });
+  // One answer written again: one AI call, from the career data and, for a job's card, its listing.
+  let rewriteRuns = 0;
+  const rewriteAnswer = async ({ nodeId, scope, cardId, snapshotId, bundleArtifactId = null }) => {
+    const userDataPath = appInstance.getPath('userData');
+    const activityKey = `interview-answer-rewrite:${Date.now().toString(36)}-${(rewriteRuns += 1)}`;
+    const snapshot = await loadCareer({ snapshotId, userDataPath });
+    if (!snapshot) throw new Error('The career data for this answer is unavailable.');
+    const bundle = bundleArtifactId ? await loadListing({ artifactId: bundleArtifactId, userDataPath }).catch(() => null) : null;
+    try {
+      const { callText } = aiTransport.withActivity?.(activityKey, nodeId) || aiTransport;
+      return await rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId,
+        generate: ({ question, answer, company }) => generateInterviewAnswerRewrite({ question, answer, snapshot, callText,
+          company: scope === 'company' ? company : '', listingText: scope === 'company' ? bundle?.listingText || '' : '' }) });
+    } finally { standaloneClaudeActivity.remove(activityKey); }
+  };
+  registerHandler('rewrite-interview-qa-answer', async (_event, args) => {
+    validateQaRewriteArgs(args);
+    return rewriteAnswer(args);
+  }, { validateArgs: validateQaRewriteArgs });
+  registerHandler('restore-interview-qa-answer', async (_event, args) => {
+    validateQaDeleteArgs(args);
+    return restoreInterviewQaAnswer({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
+  }, { validateArgs: validateQaDeleteArgs });
   registerHandler('add-interview-qa-card', async (_event, args) => {
     validateQaCardArgs(args, false);
     return addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card });
@@ -1794,6 +1831,14 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   registerHandler('clear-interview-qa-topics', async (_event, args) => {
     validateQaClearTopicsArgs(args);
     return topicsReply(args.nodeId, await clearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
+  }, { validateArgs: validateQaClearTopicsArgs });
+  registerHandler('undo-clear-interview-qa-cards', async (_event, args) => {
+    validateQaClearCardsArgs(args);
+    return undoClearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+  }, { validateArgs: validateQaClearCardsArgs });
+  registerHandler('undo-clear-interview-qa-topics', async (_event, args) => {
+    validateQaClearTopicsArgs(args);
+    return topicsReply(args.nodeId, await undoClearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
   }, { validateArgs: validateQaClearTopicsArgs });
   // ------------------------------------------------------- General Q&A --
   // One set shared by every interview, written from career data alone (no listing, no research).
@@ -1827,6 +1872,18 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateGeneralQaEmptyArgs(args);
     return countedGeneral(await clearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
   }, { validateArgs: validateGeneralQaEmptyArgs });
+  registerHandler('undo-clear-general-qa-cards', async (_event, args) => {
+    validateGeneralQaEmptyArgs(args);
+    return countedGeneral(await undoClearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
+  }, { validateArgs: validateGeneralQaEmptyArgs });
+  registerHandler('rewrite-general-qa-answer', async (_event, args) => {
+    validateGeneralQaRewriteArgs(args);
+    return countedGeneral(await rewriteAnswer({ nodeId: null, scope: 'foundation', cardId: args.cardId, snapshotId: args.snapshotId }));
+  }, { validateArgs: validateGeneralQaRewriteArgs });
+  registerHandler('restore-general-qa-answer', async (_event, args) => {
+    validateGeneralQaDeleteArgs(args);
+    return countedGeneral(await restoreInterviewQaAnswer({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', cardId: args.cardId }));
+  }, { validateArgs: validateGeneralQaDeleteArgs });
   const generalRuns = new Map();
   registerHandler('generate-general-qa', async (_event, args, outer) => {
     validateGeneralQaGenerateArgs(args);

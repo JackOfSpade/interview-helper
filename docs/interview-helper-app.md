@@ -274,6 +274,7 @@ are in `src/components/QaCards.jsx`.
   scope `foundation`), not part of any interview: deleting an interview never
   touches it. Its own IPC channels need no interview: `load-general-qa`,
   `save/add/delete-general-qa-card`, `clear-general-qa-cards`,
+  `undo-clear-general-qa-cards`,
   `generate-general-qa`, `cancel-general-qa`.
 - **Generate needs career data only.** The page's "Career data" choice lists the
   career data of every interview (newest first, the default) and files chosen on
@@ -295,6 +296,16 @@ are in `src/components/QaCards.jsx`.
   question, so practice counts follow questions that come back with the same
   wording.
 - Unit- and render-tested; not yet run against Claude from the window.
+
+**Regenerate one answer (2026-12-14, owner's request).** Each card has
+Regenerate answer: one `qa-answer-rewrite` call (`interviewAnswerRewrite.js`)
+writes that answer again from the career data (and, for a job's card, its
+listing) under the writer's truth rules; the question and every other card are
+untouched. It is not put through the writer's repair rounds: the only check is
+that its numbers come from its sources. The replaced card is kept on it until the
+next edit (Restore previous answer); key points are kept and marked out of date.
+Channels: `rewrite-`/`restore-general-qa-answer` and
+`rewrite-`/`restore-interview-qa-answer`.
 
 **Answers are free text (2026-12-10, owner's request).** A card shows and
 edits one answer in free text, not a headline, labelled points, example,
@@ -400,7 +411,11 @@ count and an Open button:
 Each tab has a Clear all button that deletes everything in it after a
 confirmation popup. It counts as deleting each item: an emptied posting tab is
 written again by the next Prepare, an emptied General set by the next Generate,
-and cleared topics stay gone. When Prepare or Generate writes Q&A the main
+and cleared topics stay gone. While the list stays empty it offers **Undo
+clear** (General, the posting tab and topics), also after a restart: the removed
+items are kept in the same store file (`cleared`, `clearedTopics`) and dropped by
+the next write that leaves the list non-empty (Generate, Prepare or adding one).
+When Prepare or Generate writes Q&A the main
 process sends `interview-app:qa-changed` and the windows on screen reload.
 
 **Prepare writes only the job's Q&A (2026-12-09).** It writes the posting's tab
