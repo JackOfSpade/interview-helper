@@ -242,7 +242,7 @@ function mainLogSection({ logs }) {
 // ── Practice calls ───────────────────────────────────────────────────────────
 // Each call writes `debug.jsonl` (practiceCall/callDebugLog.js): phases, setup steps, engine and
 // audio helper events, the candidate's actions, the call window's own events and every step of the
-// feedback review. A report shows every call of this run (the newest call when none ran yet) with
+// feedback review. A report shows every call of this run, and no earlier one, with
 // its transcript and every line of that log, secrets masked.
 
 /** One debug.jsonl line as a report line: `+up [call ms] event data`. */
@@ -293,15 +293,14 @@ function practiceCallsSection({ calls, windowEvents, logStats, now }) {
   const yes = value => (value ? 'yes' : 'no');
   const out = [
     '## Practice calls',
-    '> Every call with a debug log started during this run (the newest call when none was), newest first: its folder, what the call record and review say, the transcript, then every line the call logged (phases, setup, engine and audio events, the candidate\'s actions, the call window\'s events and each feedback step).',
+    '> Every call with a debug log started during this run, newest first: its folder, what the call record and review say, the transcript, then every line the call logged (phases, setup, engine and audio events, the candidate\'s actions, the call window\'s events and each feedback step).',
   ];
   if (logStats && Number.isFinite(logStats.count)) out.push(`- Debug logs on disk: ${count(logStats.count)} · ${count(logStats.bytes).toLocaleString('en-US')} bytes`);
-  if (!list.length) out.push('- No practice call has a debug log.');
+  if (!list.length) out.push('- No practice call with a debug log was started during this run.');
   list.forEach((call, position) => {
     const record = call?.record;
     const analysis = call?.analysis;
-    const before = Number.isFinite(call?.startedAt) && call.startedAt < PROCESS_STARTED_AT ? ' · before this run' : '';
-    out.push('', `### Call ${position + 1}${position === 0 ? ' (newest)' : ''}: started ${isoTime(call?.startedAt)}${Number.isFinite(call?.startedAt) ? ` (${seconds(now - call.startedAt)} ago)` : ''}${before}`);
+    out.push('', `### Call ${position + 1}${position === 0 ? ' (newest)' : ''}: started ${isoTime(call?.startedAt)}${Number.isFinite(call?.startedAt) ? ` (${seconds(now - call.startedAt)} ago)` : ''}`);
     if (typeof call?.dir === 'string') out.push(`- Folder: \`${call.dir}\` (call.json, analysis.json, debug.jsonl, call.m4a)`);
     out.push(record
       ? `- Record: length ${recordLength(record)} · ended ${code(record.reason) || 'unknown'}${record.endedBy ? ` (${code(record.endedBy) || 'other'})` : ''}${record.returnedCall ? ` · returned call (${code(record.returnedCall) || 'yes'})` : ''}`

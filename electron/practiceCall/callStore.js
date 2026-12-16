@@ -252,8 +252,8 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
   }
 
   /**
-   * For bug reports: every call with a debug log that started at or after `since` (the newest one
-   * when none did), newest first, each with its folder, the whole log, the record's states and
+   * For bug reports: every call with a debug log that started at or after `since` (none from
+   * before it), newest first, each with its folder, the whole log, the record's states and
    * counts, the transcript and the review's status.
    */
   async function recentDiagnostics({ since = null, limit = Infinity } = {}) {
@@ -268,7 +268,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     }
     calls.sort((left, right) => right.at - left.at);
     const inRun = Number.isFinite(since) ? calls.filter(item => item.at >= since) : calls;
-    const chosen = (inRun.length ? inRun : calls.slice(0, 1)).slice(0, Math.max(0, limit));
+    const chosen = inRun.slice(0, Math.max(0, limit));
     const out = [];
     for (const item of chosen) {
       let text = '';

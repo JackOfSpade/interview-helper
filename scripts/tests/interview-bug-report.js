@@ -383,7 +383,7 @@ const tests = [
       assert.ok(paused.includes('answered 1 (plus an unprepared question asked by B, not counted)') && !paused.includes('SECRET'), 'the unprepared question is named, its text is not');
       // No call at all, or no practice call service, still writes the section.
       const empty = await buildBugReportMarkdown({ payload: {}, sources: sources({ practiceCalls: () => ({ calls: [] }) }) });
-      assert.match(empty, /## Practice calls[\s\S]*- No practice call has a debug log\.[\s\S]*### Call window events \(0\)/u);
+      assert.match(empty, /## Practice calls[\s\S]*- No practice call with a debug log was started during this run\.[\s\S]*### Call window events \(0\)/u);
     },
   },
   {

@@ -140,7 +140,7 @@ test('debug log counts and sizes are available for the data folder listing', asy
   assert.deepEqual(await store.debugLogStats(), { count: 3, bytes: 9 });
 });
 
-test('recentDiagnostics returns every call of the run (else the newest) with its whole log, folder and transcript', async () => {
+test('recentDiagnostics returns only the calls of the run, each with its whole log, folder and transcript', async () => {
   const { store, rootDir } = await seedCalls(5);
   const runStart = Date.now() - 1000;
   const transcript = [{ speaker: 'interviewer', text: 'QUESTION' }, { speaker: 'candidate', text: 'ANSWER' }];
@@ -166,8 +166,8 @@ test('recentDiagnostics returns every call of the run (else the newest) with its
   });
   assert.equal(newest.analysis.status, 'failed');
   assert.equal(newest.analysis.hasFeedback, false);
-  // No call in this run: the newest call is still shown.
-  assert.deepEqual((await store.recentDiagnostics({ since: Date.now() + 60_000 })).map(call => call.callId), ['call-4']);
+  // No call in this run: none is shown, not even the newest earlier one.
+  assert.deepEqual(await store.recentDiagnostics({ since: Date.now() + 60_000 }), []);
 });
 
 export default cases;

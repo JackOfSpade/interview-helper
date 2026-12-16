@@ -63,7 +63,7 @@ optional description and two actions, modelled on Infinite Canvas.
   report shows all of it. Main log lines from before about a minute before this
   launch (left in the buffer by the previous one) are left out.
 - **Practice calls.** Every call with a `debug.jsonl` that started during this
-  run, newest first; when none did, the newest call
+  run, newest first; calls from earlier runs are left out
   (`callStore.recentDiagnostics({ since })`). For each: its folder (with
   `call.json`, `analysis.json`, `debug.jsonl`, `call.m4a`), the record's states
   and counts, the review's status and error, the transcript (time, speaker and
