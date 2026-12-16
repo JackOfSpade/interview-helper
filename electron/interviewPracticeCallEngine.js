@@ -3375,7 +3375,10 @@ export function createPracticeCallEngine({
     // counted from the turn start, so its words are part of the answer before the first final arrives.
     // A sentence the recogniser began inside a cut-off entry is divided by speechSplit below, from its own start: it is not clamped.
     const splitHandles = !!speechSplit && item.startMs < speechSplit.atMs && item.startMs >= speechSplit.fromMs;
-    if (!item.final && !splitHandles && Number.isFinite(turnStartMs) && item.startMs < turnStartMs && item.endMs > turnStartMs) {
+    // A final one is clamped only when it starts just before the turn (the onset trails the recogniser's start) and lies mostly after it.
+    const straddles = Number.isFinite(turnStartMs) && item.startMs < turnStartMs && item.endMs > turnStartMs
+      && (!item.final || (turnStartMs - item.startMs <= OVERLAP_LOOKBACK_MS && item.endMs - turnStartMs > turnStartMs - item.startMs));
+    if (!splitHandles && straddles) {
       item.startMs = turnStartMs;
       if (volatileClampedTurn !== turnStartMs) {
         volatileClampedTurn = turnStartMs;

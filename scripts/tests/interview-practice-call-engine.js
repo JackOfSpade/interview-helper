@@ -1412,6 +1412,39 @@ test('a volatile result that straddles the turn start is clamped once per turn h
   assert.equal(clamped[0].endMs, rig.clock.now() - 600 - HELPER_OFFSET, 'the end of the first volatile result');
 });
 
+/** The candidate talks over the reply until it is stopped; the recogniser's final result then starts `lead` ms before the onset. */
+async function overlapThenFinal(lead) {
+  const rig = makeRig();
+  await greet(rig);
+  await toPlaying(rig);
+  rig.h.vad(true);
+  const onset = rig.clock.now();
+  rig.h.transcript('um', 'v1', onset);
+  await rig.clock.advance(701);
+  rig.h.playback('utt2', 'cancelled', 900);
+  await flush();
+  rig.h.transcript('Right, take 19 seconds.', 'f1', onset - lead, true, onset + 1500);
+  await rig.clock.advance(800);
+  rig.h.vad(false);
+  await rig.clock.advance(1500);
+  return rig;
+}
+
+test('a final result starting just before the interruption and mostly after it is part of the new turn, once', async () => {
+  const rig = await overlapThenFinal(140);
+  const message = rig.sessions.opener.calls[1].message;
+  assert.match(message, /Candidate: 'Right, take 19 seconds\.'$/u, message);
+  assert.equal(message.split('take 19').length - 1, 1, message);
+  assert.equal(rig.sessions.opener.calls.length, 2, 'one turn for the interruption');
+});
+
+test('a final result starting well before the interruption stays out of the new turn', async () => {
+  const rig = await overlapThenFinal(600);
+  const messages = rig.sessions.opener.calls.map(call => call.message).join('\n');
+  assert(!messages.includes('take 19'), messages);
+  assert(!rig.engine.state().transcript.some(entry => entry.text.includes('take 19')));
+});
+
 test('a kept answer nobody takes up again is answered as it stands a few seconds after the resume', async () => {
   const rig = makeRig();
   await greet(rig);
