@@ -121,19 +121,6 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     catch (failure) { setError(failure?.message || 'Could not make key points. Try again.'); }
     finally { setMaking(false); }
   };
-  const [rewriting, setRewriting] = useState(false);
-  const [steer, setSteer] = useState('');
-  const rewrite = async operation => {
-    setError(''); setRewriting(operation === 'rewrite');
-    try {
-      const steerText = operation === 'rewrite' ? steer.trim() : '';
-      if (steerText) await mutate(operation, scope, card, { steer: steerText });
-      else await mutate(operation, scope, card);
-      if (operation === 'rewrite') setSteer('');
-    }
-    catch (failure) { setError(failure?.message || 'Could not change this answer. Try again.'); }
-    finally { setRewriting(false); }
-  };
   const remove = async () => {
     setError('');
     try { await mutate('delete', scope, card); setConfirmDelete(false); onDeleted?.(card); }
@@ -159,14 +146,9 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
         : recall('answer', 'answer', '', answer))}
       <div className="space-y-2 border-t border-white/10 pt-2">
         {answer.trim() && cues.trim() && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
-        <div className="flex gap-2">
-          <input type="text" className="min-w-0 flex-1 rounded-md border border-white/15 bg-[#0f0e14] px-2 py-1 text-xs text-white focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40" aria-label="Steer the regenerated answer (optional)" value={steer} disabled={busy || readOnly} onChange={event => setSteer(event.target.value)} placeholder="Prompt" />
-          <button type="button" className={`${buttonClass} shrink-0`} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite('rewrite'); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>
-        </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button>
           {answer.trim() && <button type="button" className={buttonClass} disabled={busy || readOnly || making} title={cues.trim() ? 'Writes new key points only; the answer is not changed.' : undefined} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : !cues.trim() ? 'Make key points' : card.keyPointsStale === true ? 'Update key points' : 'Regenerate key points'}</button>}
-          {card.canRestore && <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { void rewrite('restore'); }}>Restore previous answer</button>}
           <button type="button" className="ml-auto rounded-md px-2 py-1 text-xs text-red-300 hover:bg-red-500/15 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-red-300" disabled={busy || readOnly} onClick={() => setConfirmDelete(true)}>Delete</button>
         </div>
       </div>

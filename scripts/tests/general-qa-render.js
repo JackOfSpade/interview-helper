@@ -243,7 +243,6 @@ export default [
           addGeneralQaCard: async args => { calls.push(['add', args]); return { status: 'partial', cards: [...BIG(), { ...args.card, id: 'g9', origin: 'user' }] }; },
           deleteGeneralQaCard: async args => { calls.push(['delete', args]); return { status: 'partial', cards: BIG().filter(item => item.id !== args.cardId) }; },
           clearGeneralQaCards: async args => { calls.push(['clear', args]); return { status: 'missing', cards: [], undoCount: 7 }; },
-          rewriteGeneralQaAnswer: async args => { calls.push(['rewrite', args]); return { status: 'partial', cards: BIG().map(item => item.id === args.cardId ? { ...item, answer: 'Regenerated text', canRestore: true } : item) }; },
           undoClearGeneralQaCards: async args => { calls.push(['undo', args]); return { status: 'partial', cards: BIG() }; },
           generateGeneralQa: async () => ({ cancelled: true }),
         };
@@ -266,19 +265,6 @@ export default [
           assert(!detail(window).querySelector('form') && detail(window).textContent.includes('New answer') && detail(window).querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a saved edit shows and keeps the practised count');
           assert(events.length === 1, 'a change tells the interview panels through general-qa-changed');
 
-          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
-          await settle(bundle);
-          assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && typeof calls[2][1].snapshotId === 'string' && detail(window).textContent.includes('Regenerated text') && button(detail(window), 'Restore previous answer'), `Regenerate rewrites the selected card only, got ${JSON.stringify(calls[2])}`);
-          assert(!('steer' in calls[2][1]), 'a blank steer is not sent');
-          calls.splice(2, 1); events.length = 1;
-          const steerInput = () => detail(window).querySelector('input[aria-label^="Steer the regenerated answer"]');
-          assert(steerInput() && steerInput().maxLength === -1, 'the steer input is shown, with no character limit');
-          await act(bundle, async () => { setValue(window, steerInput(), '  shorter, about leadership  '); });
-          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
-          await settle(bundle);
-          assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && calls[2][1].steer === 'shorter, about leadership', `Regenerate sends the trimmed steer, got ${JSON.stringify(calls[2])}`);
-          assert(steerInput().value === '', 'the steer is cleared after a successful regenerate');
-          calls.splice(2, 1); events.length = 1;
 
           // A search that the new card will not match is active when it is added.
           await act(bundle, async () => { setValue(window, window.document.querySelector('input[aria-label="Search questions"]'), 'weakness'); });

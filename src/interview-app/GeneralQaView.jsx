@@ -140,10 +140,10 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     mutating.current = true; sequence.current += 1; setLoading(false); setBusy(true);
     try { return await operation(); } finally { mutating.current = false; setBusy(false); }
   };
-  const mutate = (operation, scope, card, extra) => guarded(async () => {
-    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', restore: 'restoreGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints' }[operation];
+  const mutate = (operation, scope, card) => guarded(async () => {
+    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', keyPoints: 'makeGeneralQaKeyPoints' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('General Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId, ...(extra?.steer ? { steer: extra.steer } : {}) } : operation === 'delete' || operation === 'keyPoints' || operation === 'restore' ? { cardId: card.id } : { card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? {} : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : { card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);

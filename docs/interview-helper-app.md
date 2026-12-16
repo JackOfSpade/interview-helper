@@ -297,19 +297,6 @@ are in `src/components/QaCards.jsx`.
   wording.
 - Unit- and render-tested; not yet run against Claude from the window.
 
-**Regenerate one answer (2026-12-14, owner's request).** Each card has
-Regenerate answer: one `qa-answer-rewrite` call (`interviewAnswerRewrite.js`)
-writes that answer again from the career data (and, for a job's card, its
-listing) under the writer's truth rules; the question and every other card are
-untouched. The optional steer decides what the call does with the current
-answer (a new answer, a different angle, or an edit of the current one); the
-prompt does not list modes, and regeneration quality is deliberately not tested
-because steers are open-ended. It is not put through the writer's repair rounds: the only check is
-that its numbers come from its sources. The replaced card is kept on it until the
-next edit (Restore previous answer); key points are kept and marked out of date.
-Channels: `rewrite-`/`restore-general-qa-answer` and
-`rewrite-`/`restore-interview-qa-answer`.
-
 **Answers are free text (2026-12-10, owner's request).** A card shows and
 edits one answer in free text, not a headline, labelled points, example,
 extension points, approach reminders and a thin-evidence warning. The text uses

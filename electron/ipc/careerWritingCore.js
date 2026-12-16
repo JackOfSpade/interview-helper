@@ -79,8 +79,6 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   // qa-technical-topics (the list of technical subjects a posting's interview would test, one call per posting): Sonnet low, not yet tested. Chosen by analogy with qa-disclosures, another extraction from supplied text where Sonnet low kept everything and Haiku dropped items.
   // qa-key-points (recall cues made from one answer the person reviewed; electron/ipc/interviewKeyPoints.js): Sonnet low, chosen by analogy, not measured.
   'qa-key-points': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
-  // qa-answer-rewrite (one saved answer written again on request; electron/ipc/interviewAnswerRewrite.js): Sonnet medium, as qa-write, not measured.
-  'qa-answer-rewrite': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'medium' }),
   'qa-technical-topics': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }), // [routed]
   // Typed-job stages (a typed link, or a company and role, turned into a job for Prepare; electron/ipc/interviewTypedJob.js). All four are chosen by analogy and need a test (docs/ai-model-selection.md).
   // typed-job-intake: short-text understanding into JSON, like job-preference-interpretation, where Haiku medium was judged best.

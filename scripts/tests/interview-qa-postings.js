@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics,
-  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, restoreInterviewQaAnswer, rewriteInterviewQaAnswer,
+  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard,
 } from '../../electron/ipc/interviewQaStore.js';
 
 async function userData(fn) {
@@ -123,28 +123,22 @@ export default [
       assert.deepEqual(await questions(), ['A new one?']);
     });
   } },
-  { name: 'interview Q&A: regenerating one answer changes only that card and can be restored', async run() {
+  { name: 'interview Q&A: a stored card with a legacy previous field still loads, edits and saves, and offers no restore', async run() {
     await userData(async dir => {
       const at = { userDataPath: dir, nodeId: 'n', scope: 'company' };
-      const own = question => ({ question, answer: `Old answer to ${question}` });
-      await addInterviewQaCard({ ...at, card: own('Why Acme?') });
-      const before = (await addInterviewQaCard({ ...at, card: own('What would you change?') })).cards;
-      const written = await rewriteInterviewQaAnswer({ ...at, cardId: before[0].id, generate: async ({ question, answer }) => {
-        assert.deepEqual([question, answer], ['Why Acme?', 'Old answer to Why Acme?']);
-        return 'New answer.';
-      } });
-      assert.deepEqual(written.cards.map(item => [item.question, item.answer, item.canRestore === true]),
-        [['Why Acme?', 'New answer.', true], ['What would you change?', 'Old answer to What would you change?', false]]);
-      const restored = await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
-      assert.deepEqual(restored.cards, before);
-      let seen;
-      await rewriteInterviewQaAnswer({ ...at, cardId: before[0].id, steer: '  focus on migration ', generate: async args => { seen = args; return 'Steered answer.'; } });
-      assert.equal(seen.steer, 'focus on migration', 'generate receives the trimmed steer');
-      await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
-      await rewriteInterviewQaAnswer({ ...at, cardId: before[0].id, generate: async args => { seen = args; return 'Plain answer.'; } });
-      assert.equal('steer' in seen, false, 'a blank steer is not passed to generate');
-      await restoreInterviewQaAnswer({ ...at, cardId: before[0].id });
-      await assert.rejects(restoreInterviewQaAnswer({ ...at, cardId: before[0].id }), /no previous answer/);
+      const added = await addInterviewQaCard({ ...at, card: { question: 'Why Acme?', answer: 'Current answer.' } });
+      const files = [];
+      const walk = directory => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.json')) files.push(full); } };
+      walk(dir);
+      const stored = files.filter(file => Array.isArray(JSON.parse(fs.readFileSync(file, 'utf8')).cards));
+      assert.equal(stored.length, 1);
+      const data = JSON.parse(fs.readFileSync(stored[0], 'utf8'));
+      data.cards[0].previous = { id: data.cards[0].id, question: 'Why Acme?', answer: 'Older answer.' };
+      fs.writeFileSync(stored[0], JSON.stringify(data));
+      const loaded = (await loadInterviewQa({ userDataPath: dir, nodeId: 'n' })).company.cards;
+      assert.deepEqual(loaded.map(item => [item.question, item.answer, 'canRestore' in item, 'previous' in item]), [['Why Acme?', 'Current answer.', false, false]]);
+      const saved = await saveInterviewQaCard({ ...at, card: { id: added.cards[0].id, question: 'Why Acme?', answer: 'Edited answer.' } });
+      assert.deepEqual(saved.cards.map(item => [item.answer, 'canRestore' in item]), [['Edited answer.', false]]);
     });
   } },
   { name: 'interview Q&A topics: generation runs once, a deleted generated topic stays deleted and user topics survive', async run() {
