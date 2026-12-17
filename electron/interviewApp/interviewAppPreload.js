@@ -73,6 +73,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const { nodeId, scope, cardId } = args || {};
     return ipcRenderer.invoke('make-interview-qa-key-points', { nodeId, scope, cardId });
   },
+  rewriteInterviewQaAnswer: (args) => {
+    const { nodeId, scope, cardId, snapshotId, bundleArtifactId = null, steer } = args || {};
+    return ipcRenderer.invoke('rewrite-interview-qa-answer', { nodeId, scope, cardId, snapshotId, bundleArtifactId, steer });
+  },
   clearInterviewQaCards: (args) => {
     const { nodeId, scope } = args || {};
     return ipcRenderer.invoke('clear-interview-qa-cards', { nodeId, scope });
@@ -107,6 +111,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   makeGeneralQaKeyPoints: (args) => {
     const { cardId } = args || {};
     return ipcRenderer.invoke('make-general-qa-key-points', { cardId });
+  },
+  rewriteGeneralQaAnswer: (args) => {
+    const { cardId, snapshotId, steer } = args || {};
+    return ipcRenderer.invoke('rewrite-general-qa-answer', { cardId, snapshotId, steer });
   },
   clearGeneralQaCards: () => ipcRenderer.invoke('clear-general-qa-cards', {}),
   undoClearGeneralQaCards: () => ipcRenderer.invoke('undo-clear-general-qa-cards', {}),

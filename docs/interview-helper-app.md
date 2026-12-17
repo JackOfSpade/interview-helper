@@ -297,6 +297,26 @@ are in `src/components/QaCards.jsx`.
   wording.
 - Unit- and render-tested; not yet run against Claude from the window.
 
+**Regenerate one answer (2026-12-17, owner's request).** Each card has
+Regenerate answer: one `qa-answer-rewrite` call (`interviewAnswerRewrite.js`)
+writes that answer again from the career data (and, for a job's card, its
+listing) under the writer's truth rules; the question and every other card are
+untouched. The optional steer decides what the call does with the current
+answer (a new answer, a different angle, or an edit of the current one).
+Each card keeps `passedOn`, the answers the candidate replaced by regenerating
+(newest last, at most the newest 6, no empty or repeated answers). It is kept
+across hand edits, is sent to the call with the current answer so the new answer
+differs in substance, and is never returned to the window. The call also gets
+the card's siblings, the other cards' answers in the same set (at most 20, each
+cut to 1500 characters, 20000 in all), and a new answer about the same project,
+employer or occasion must agree with them. As a backstop in code, without a
+steer a reply whose word 5-grams overlap the current or any passed-on answer by
+0.5 or more is rejected (`answerOverlap`); with a steer the check is skipped.
+It is not put through the writer's repair rounds: the other check is that its
+numbers come from its sources. There is no Restore: a legacy stored `previous`
+field is ignored. Key points are kept and marked out of date.
+Channels: `rewrite-general-qa-answer` and `rewrite-interview-qa-answer`.
+
 **Answers are free text (2026-12-10, owner's request).** A card shows and
 edits one answer in free text, not a headline, labelled points, example,
 extension points, approach reminders and a thin-evidence warning. The text uses

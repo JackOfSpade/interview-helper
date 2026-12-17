@@ -321,6 +321,14 @@ const MAX_KEY_POINTS = 1500;
 const answerHash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
 const keyPointsOf = card => (typeof card?.keyPoints === 'string' && card.keyPoints.trim() && card.keyPoints.length <= MAX_KEY_POINTS && !hasControl(card.keyPoints) ? card.keyPoints.trim() : '');
 const hasStoredCues = card => Array.isArray(card?.cues) && card.cues.length > 0;
+// Answers the candidate passed on (newest last). Never sent to the renderer; dropped when not a list of strings.
+const MAX_PASSED_ON = 6;
+const passedOnOf = card => (Array.isArray(card?.passedOn) && card.passedOn.every(item => typeof item === 'string')
+  ? card.passedOn.filter((item, index, all) => item.trim() && all.indexOf(item) === index).slice(-MAX_PASSED_ON) : []);
+const withPassedOn = (list, answer) => (typeof answer === 'string' && answer.trim() && !list.includes(answer) ? [...list, answer] : list).slice(-MAX_PASSED_ON);
+const MAX_SIBLING_CHARS = 1500;
+const MAX_SIBLINGS = 20;
+const MAX_SIBLINGS_TOTAL = 20000;
 
 function toQaCard(card, scope) {
   const keyPoints = keyPointsOf(card);
@@ -432,7 +440,7 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     // What the writer made stays on the card, so a later edit is still compared with it.
     const generatedAnswer = typeof previous.generatedAnswer === 'string' ? previous.generatedAnswer : previous.author !== 'user' ? previousAnswer : '';
     // The kind of answer the question asks for survives an edit of its words.
-    store.cards[index] = { ...edited, ...(generatedAnswer ? { generatedAnswer } : {}), ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}), ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
+    store.cards[index] = { ...edited, ...(generatedAnswer ? { generatedAnswer } : {}), ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}), ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), ...(passedOnOf(previous).length ? { passedOn: passedOnOf(previous) } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
     await writeStore(userDataPath, scope, nodeId, store);
     if (generatedAnswer) await recordAnswerEdit(userDataPath, { scope, cardId: previous.id, question: edited.question, generated: generatedAnswer, saved: edited.answer });
     return section(store, scope);
@@ -500,6 +508,48 @@ export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, ca
     if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while key points were being made. Try again.');
     card.keyPoints = keyPoints;
     card.keyPointsFor = answerHash(answer);
+    await writeStore(userDataPath, scope, nodeId, store);
+    return section(store, scope);
+  });
+}
+
+/**
+ * Writes one card's answer again. `generate({ question, answer, company, passedOn, siblings })` resolves to the new
+ * text; like the key points it runs outside the lock and is stored only if the answer did not change meanwhile.
+ * The answer it replaces is added to the card's passedOn list (newest last, at most 6), so later rewrites differ from it.
+ */
+export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate, steer = '' }) {
+  assertScope(scope);
+  const find = store => store.cards.findIndex(item => item.id === cardId);
+  const before = await readStore(userDataPath, scope, nodeId);
+  const first = before.cards[find(before)];
+  if (!first) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
+  const answer = cardAnswerText(first);
+  const passedOn = passedOnOf(first);
+  let total = 0;
+  const siblings = [];
+  for (const other of before.cards) {
+    if (other === first || siblings.length >= MAX_SIBLINGS) continue;
+    const text = cardAnswerText(other).trim().slice(0, MAX_SIBLING_CHARS);
+    if (!text || total + text.length > MAX_SIBLINGS_TOTAL) continue;
+    total += text.length; siblings.push(text);
+  }
+  const steerText = typeof steer === 'string' ? steer.trim() : '';
+  const written = await generate({ question: first.question, answer, company: before.company || '', passedOn, siblings, ...(steerText ? { steer: steerText } : {}) });
+  return locked(userDataPath, scope, nodeId, async () => {
+    const store = await readStore(userDataPath, scope, nodeId);
+    const index = find(store);
+    const card = store.cards[index];
+    if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while it was being written. Try again.');
+    const next = userCardFromPayload({ question: card.question, answer: written }, { id: card.id });
+    // Key points stay, marked as out of date; a legacy card's cues are frozen first.
+    let keyPoints = keyPointsOf(card);
+    let keyPointsFor = keyPoints ? card.keyPointsFor : undefined;
+    if (!keyPoints && hasStoredCues(card)) { keyPoints = cardCueText(card); keyPointsFor = answerHash(answer); }
+    const history = withPassedOn(passedOnOf(card), answer);
+    store.cards[index] = { ...next, author: 'generated', generatedAnswer: next.answer, origin: card.origin || 'catalog', source: card.source || null,
+      ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}),
+      ...(INTERVIEW_CARD_KIND_NAMES.includes(card.kind) ? { kind: card.kind } : {}), ...(history.length ? { passedOn: history } : {}) };
     await writeStore(userDataPath, scope, nodeId, store);
     return section(store, scope);
   });

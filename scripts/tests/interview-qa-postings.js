@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics,
-  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard,
+  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard, rewriteInterviewQaAnswer,
 } from '../../electron/ipc/interviewQaStore.js';
 
 async function userData(fn) {
@@ -139,6 +139,60 @@ export default [
       assert.deepEqual(loaded.map(item => [item.question, item.answer, 'canRestore' in item, 'previous' in item]), [['Why Acme?', 'Current answer.', false, false]]);
       const saved = await saveInterviewQaCard({ ...at, card: { id: added.cards[0].id, question: 'Why Acme?', answer: 'Edited answer.' } });
       assert.deepEqual(saved.cards.map(item => [item.answer, 'canRestore' in item]), [['Edited answer.', false]]);
+    });
+  } },
+  { name: 'interview Q&A: regenerating keeps a capped passedOn history, passes siblings, and never returns either to the renderer', async run() {
+    await userData(async dir => {
+      const at = { userDataPath: dir, nodeId: 'n', scope: 'company' };
+      const files = [];
+      const walk = directory => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.json')) files.push(full); } };
+      const storedCard = id => { files.length = 0; walk(dir); const file = files.find(item => Array.isArray(JSON.parse(fs.readFileSync(item, 'utf8')).cards)); return JSON.parse(fs.readFileSync(file, 'utf8')).cards.find(item => item.id === id); };
+      const first = (await addInterviewQaCard({ ...at, card: { question: 'Why Acme?', answer: 'Answer 0.' } })).cards[0];
+      await addInterviewQaCard({ ...at, card: { question: 'Other?', answer: 'Other answer.' } });
+      await addInterviewQaCard({ ...at, card: { question: 'Blank?', answer: '' } });
+      const seen = [];
+      const rewrite = async text => rewriteInterviewQaAnswer({ ...at, cardId: first.id, generate: async args => { seen.push(args); return text; } });
+      let result = await rewrite('Answer 1.');
+      assert.deepEqual(seen[0].passedOn, [], 'the first rewrite has no history');
+      assert.equal(seen[0].answer, 'Answer 0.');
+      assert.deepEqual(seen[0].siblings, ['Other answer.'], 'siblings are the other non-empty answers, not the card own');
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.']);
+      await rewrite('Answer 2.');
+      assert.deepEqual(seen[1].passedOn, ['Answer 0.'], 'generate gets the list as it was before appending the current answer');
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.']);
+      // A hand edit keeps the history.
+      await saveInterviewQaCard({ ...at, card: { id: first.id, question: 'Why Acme?', answer: 'Hand edit.' } });
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.']);
+      // Passing on an answer already listed adds nothing.
+      await rewrite('Answer 1.');
+      await rewrite('Answer 4.');
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.', 'Hand edit.'], 'a repeated answer is not listed twice');
+      for (const text of ['Answer 5.', 'Answer 6.', 'Answer 7.', 'Answer 8.']) await rewrite(text);
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 1.', 'Hand edit.', 'Answer 4.', 'Answer 5.', 'Answer 6.', 'Answer 7.'], 'capped at 6, newest last, oldest dropped');
+      result = await loadInterviewQa({ userDataPath: dir, nodeId: 'n' });
+      for (const item of result.company.cards) assert.equal('passedOn' in item || 'previous' in item || 'canRestore' in item, false);
+      assert.equal('passedOn' in (await rewrite('Answer 9.')).cards[0], false, 'the rewrite reply carries no history');
+      const mine = (await rewriteInterviewQaAnswer({ ...at, cardId: first.id, generate: async args => { seen.push(args); return 'Answer 10.'; } })).cards[0];
+      assert.equal(mine.answer, 'Answer 10.');
+      assert.deepEqual(seen.at(-1).siblings, ['Other answer.'], 'the card own answer is not a sibling');
+      assert.equal(seen.at(-1).answer, 'Answer 9.');
+    });
+  } },
+  { name: 'interview Q&A: passedOn drops empty and duplicate answers and ignores a malformed stored value', async run() {
+    await userData(async dir => {
+      const at = { userDataPath: dir, nodeId: 'n', scope: 'company' };
+      const added = (await addInterviewQaCard({ ...at, card: { question: 'Why Acme?', answer: 'Now.' } })).cards[0];
+      const files = [];
+      const walk = directory => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.json')) files.push(full); } };
+      walk(dir);
+      const file = files.find(item => Array.isArray(JSON.parse(fs.readFileSync(item, 'utf8')).cards));
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      data.cards[0].passedOn = ['a', 3];
+      fs.writeFileSync(file, JSON.stringify(data));
+      let seen;
+      await rewriteInterviewQaAnswer({ ...at, cardId: added.id, generate: async args => { seen = args; return 'Next.'; } });
+      assert.deepEqual(seen.passedOn, [], 'a passedOn that is not a list of strings is dropped');
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).cards[0].passedOn, ['Now.']);
     });
   } },
   { name: 'interview Q&A topics: generation runs once, a deleted generated topic stays deleted and user topics survive', async run() {
