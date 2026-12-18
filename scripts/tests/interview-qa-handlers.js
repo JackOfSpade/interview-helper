@@ -55,15 +55,13 @@ const RUN = 'interview-general-abc123';
 const generalArgs = (extra = {}) => ({ snapshotId: SNAPSHOT, runId: RUN, replace: false, ...extra });
 
 export default [
-  { name: 'Q&A rewrite handlers: the steer is optional text with no length limit', async run() {
+  { name: 'Q&A rewrite handlers: no steer key is accepted', async run() {
     await withGeneral(async ({ validators }) => {
       const company = { nodeId: 'node-1', scope: 'company', cardId: 'c1', snapshotId: SNAPSHOT, bundleArtifactId: null };
       const general = { cardId: 'c1', snapshotId: SNAPSHOT };
       for (const [channel, args] of [['rewrite-interview-qa-answer', company], ['rewrite-general-qa-answer', general]]) {
         validators.get(channel)(args);
-        validators.get(channel)({ ...args, steer: '' });
-        validators.get(channel)({ ...args, steer: 'x'.repeat(5000) });
-        for (const bad of [123, null, ['a'], { a: 1 }]) assert.throws(() => validators.get(channel)({ ...args, steer: bad }), TypeError, `${channel} ${JSON.stringify(bad)}`);
+        for (const bad of ['', 'x', 123, null, ['a'], { a: 1 }]) assert.throws(() => validators.get(channel)({ ...args, steer: bad }), TypeError, `${channel} ${JSON.stringify(bad)}`);
       }
       assert.equal(validators.has('restore-interview-qa-answer') && validators.has('restore-general-qa-answer'), false, 'no restore channels exist');
     });

@@ -116,10 +116,10 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     mutating.current = true; sequence.current += 1; setLoading(false); setBusy(true);
     try { await run(); } finally { mutating.current = false; setBusy(false); }
   };
-  const mutate = (operation, scope, card, extra) => guarded(async () => {
+  const mutate = (operation, scope, card) => guarded(async () => {
     const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', undoClear: 'undoClearInterviewQaCards', rewrite: 'rewriteInterviewQaAnswer', keyPoints: 'makeInterviewQaKeyPoints' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId, ...(extra?.steer ? { steer: extra.steer } : {}) } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);

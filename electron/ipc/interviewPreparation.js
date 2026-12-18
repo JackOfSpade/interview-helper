@@ -882,20 +882,14 @@ function validateGeneralQaDeleteArgs(args) {
   strictKeys(args, ['cardId'], 'General Q&A requires a valid request.');
   if (typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('General Q&A requires a valid request.');
 }
-function validateQaSteer(steer) {
-  if (steer === undefined) return;
-  if (typeof steer !== 'string') throw new TypeError('The steer must be text.');
-}
 // Regenerate one answer. `snapshotId` (the career data) is required.
 function validateQaRewriteArgs(args) {
-  strictKeys(args, ['nodeId', 'scope', 'cardId', 'snapshotId', 'bundleArtifactId', ...(Object.hasOwn(args || {}, 'steer') ? ['steer'] : [])], 'Interview Q&A requires a valid request.');
+  strictKeys(args, ['nodeId', 'scope', 'cardId', 'snapshotId', 'bundleArtifactId'], 'Interview Q&A requires a valid request.');
   validateQaKeyPointsArgs({ nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
-  validateQaSteer(args.steer);
   if (!isInterviewHelperSnapshotId(args.snapshotId) || (args.bundleArtifactId !== null && !ID_RE.test(args.bundleArtifactId))) throw new TypeError('Choose career data before regenerating an answer.');
 }
 function validateGeneralQaRewriteArgs(args) {
-  strictKeys(args, ['cardId', 'snapshotId', ...(Object.hasOwn(args || {}, 'steer') ? ['steer'] : [])], 'General Q&A requires a valid request.');
-  validateQaSteer(args.steer);
+  strictKeys(args, ['cardId', 'snapshotId'], 'General Q&A requires a valid request.');
   if (typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId) || !isInterviewHelperSnapshotId(args.snapshotId)) throw new TypeError('Choose career data before regenerating an answer.');
 }
 export function validateGeneralQaGenerateArgs(args) {
@@ -1796,7 +1790,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   }, { validateArgs: validateQaKeyPointsArgs });
   // One answer written again: one AI call, from the career data and, for a job's card, its listing.
   let rewriteRuns = 0;
-  const rewriteAnswer = async ({ nodeId, scope, cardId, snapshotId, bundleArtifactId = null, steer = '' }) => {
+  const rewriteAnswer = async ({ nodeId, scope, cardId, snapshotId, bundleArtifactId = null }) => {
     const userDataPath = appInstance.getPath('userData');
     const activityKey = `interview-answer-rewrite:${Date.now().toString(36)}-${(rewriteRuns += 1)}`;
     const snapshot = await loadCareer({ snapshotId, userDataPath });
@@ -1804,8 +1798,8 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     const bundle = bundleArtifactId ? await loadListing({ artifactId: bundleArtifactId, userDataPath }).catch(() => null) : null;
     try {
       const { callText } = aiTransport.withActivity?.(activityKey, nodeId) || aiTransport;
-      return await rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, steer,
-        generate: ({ question, answer, company, passedOn, siblings, steer: steerText }) => generateInterviewAnswerRewrite({ question, answer, snapshot, callText, steer: steerText, passedOn, siblings,
+      return await rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId,
+        generate: ({ question, answer, company, passedOn, siblings }) => generateInterviewAnswerRewrite({ question, answer, snapshot, callText, passedOn, siblings,
           company: scope === 'company' ? company : '', listingText: scope === 'company' ? bundle?.listingText || '' : '' }) });
     } finally { standaloneClaudeActivity.remove(activityKey); }
   };
@@ -1880,7 +1874,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   }, { validateArgs: validateGeneralQaEmptyArgs });
   registerHandler('rewrite-general-qa-answer', async (_event, args) => {
     validateGeneralQaRewriteArgs(args);
-    return countedGeneral(await rewriteAnswer({ nodeId: null, scope: 'foundation', cardId: args.cardId, snapshotId: args.snapshotId, steer: args.steer }));
+    return countedGeneral(await rewriteAnswer({ nodeId: null, scope: 'foundation', cardId: args.cardId, snapshotId: args.snapshotId }));
   }, { validateArgs: validateGeneralQaRewriteArgs });
   const generalRuns = new Map();
   registerHandler('generate-general-qa', async (_event, args, outer) => {

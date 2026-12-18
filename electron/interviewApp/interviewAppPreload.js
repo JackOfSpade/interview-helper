@@ -74,8 +74,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('make-interview-qa-key-points', { nodeId, scope, cardId });
   },
   rewriteInterviewQaAnswer: (args) => {
-    const { nodeId, scope, cardId, snapshotId, bundleArtifactId = null, steer } = args || {};
-    return ipcRenderer.invoke('rewrite-interview-qa-answer', { nodeId, scope, cardId, snapshotId, bundleArtifactId, steer });
+    const { nodeId, scope, cardId, snapshotId, bundleArtifactId = null } = args || {};
+    return ipcRenderer.invoke('rewrite-interview-qa-answer', { nodeId, scope, cardId, snapshotId, bundleArtifactId });
   },
   clearInterviewQaCards: (args) => {
     const { nodeId, scope } = args || {};
@@ -113,8 +113,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('make-general-qa-key-points', { cardId });
   },
   rewriteGeneralQaAnswer: (args) => {
-    const { cardId, snapshotId, steer } = args || {};
-    return ipcRenderer.invoke('rewrite-general-qa-answer', { cardId, snapshotId, steer });
+    const { cardId, snapshotId } = args || {};
+    return ipcRenderer.invoke('rewrite-general-qa-answer', { cardId, snapshotId });
   },
   clearGeneralQaCards: () => ipcRenderer.invoke('clear-general-qa-cards', {}),
   undoClearGeneralQaCards: () => ipcRenderer.invoke('undo-clear-general-qa-cards', {}),

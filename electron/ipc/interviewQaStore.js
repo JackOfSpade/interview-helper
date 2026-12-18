@@ -518,7 +518,7 @@ export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, ca
  * text; like the key points it runs outside the lock and is stored only if the answer did not change meanwhile.
  * The answer it replaces is added to the card's passedOn list (newest last, at most 6), so later rewrites differ from it.
  */
-export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate, steer = '' }) {
+export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate }) {
   assertScope(scope);
   const find = store => store.cards.findIndex(item => item.id === cardId);
   const before = await readStore(userDataPath, scope, nodeId);
@@ -534,8 +534,7 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
     if (!text || total + text.length > MAX_SIBLINGS_TOTAL) continue;
     total += text.length; siblings.push(text);
   }
-  const steerText = typeof steer === 'string' ? steer.trim() : '';
-  const written = await generate({ question: first.question, answer, company: before.company || '', passedOn, siblings, ...(steerText ? { steer: steerText } : {}) });
+  const written = await generate({ question: first.question, answer, company: before.company || '', passedOn, siblings });
   return locked(userDataPath, scope, nodeId, async () => {
     const store = await readStore(userDataPath, scope, nodeId);
     const index = find(store);

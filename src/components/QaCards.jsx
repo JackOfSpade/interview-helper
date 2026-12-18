@@ -122,15 +122,9 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     finally { setMaking(false); }
   };
   const [rewriting, setRewriting] = useState(false);
-  const [steer, setSteer] = useState('');
   const rewrite = async () => {
     setError(''); setRewriting(true);
-    try {
-      const steerText = steer.trim();
-      if (steerText) await mutate('rewrite', scope, card, { steer: steerText });
-      else await mutate('rewrite', scope, card);
-      setSteer('');
-    }
+    try { await mutate('rewrite', scope, card); }
     catch (failure) { setError(failure?.message || 'Could not change this answer. Try again.'); }
     finally { setRewriting(false); }
   };
@@ -159,8 +153,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
         : recall('answer', 'answer', '', answer))}
       <div className="space-y-2 border-t border-white/10 pt-2">
         {answer.trim() && cues.trim() && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
-        <div className="flex gap-2">
-          <input type="text" className="min-w-0 flex-1 rounded-md border border-white/15 bg-[#0f0e14] px-2 py-1 text-xs text-white focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40" aria-label="Steer the regenerated answer (optional)" value={steer} disabled={busy || readOnly} onChange={event => setSteer(event.target.value)} placeholder="Prompt" />
+        <div className="flex">
           <button type="button" className={`${buttonClass} shrink-0`} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite(); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
