@@ -154,7 +154,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
       <div className="space-y-2 border-t border-white/10 pt-2">
         {answer.trim() && cues.trim() && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
         <div className="flex">
-          <button type="button" className={`${buttonClass} shrink-0`} disabled={busy || readOnly} title="Writes a new answer for this question only." onClick={() => { void rewrite(); }}>{rewriting ? 'Regenerating…' : 'Regenerate answer'}</button>
+          <button type="button" className={`${buttonClass} shrink-0`} disabled={busy || readOnly} title={String(card.answer || '').trim() ? 'Writes a new answer for this question only.' : 'Writes an answer for this question only.'} onClick={() => { void rewrite(); }}>{String(card.answer || '').trim() ? (rewriting ? 'Regenerating…' : 'Regenerate answer') : (rewriting ? 'Writing…' : 'Write answer')}</button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={buttonClass} disabled={busy || readOnly} onClick={() => { setEditing(true); setError(''); }}>Edit</button>

@@ -662,4 +662,98 @@ export default [
       });
     },
   },
+  {
+    name: 'general qa render: a hand-added card reads "added by you", while an edited generated card still reads "edited by you"',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const cards = [card('a1', 'Mine?', { origin: 'user', author: 'user' }), card('a2', 'Edited one?', { author: 'user' }), card('a3', 'Plain?')];
+        window.electronAPI = { loadGeneralQa: async () => loaded(cards) };
+        const root = await mountView(bundle, window);
+        try {
+          const text = options(window).map(item => item.textContent);
+          assert(text[0].includes('added by you') && !text[0].includes('edited by you'), `a hand-added row says added, got ${text[0]}`);
+          assert(text[1].includes('edited by you') && !text[1].includes('added by you'), `an edited row says edited, got ${text[1]}`);
+          assert(!text[2].includes('by you'), 'a generated, untouched row has neither');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: a card with no answer offers Write answer and one with an answer offers Regenerate answer',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        window.electronAPI = { loadGeneralQa: async () => loaded(BIG()) };
+        const root = await mountView(bundle, window);
+        try {
+          assert(button(detail(window), 'Regenerate answer') && !button(detail(window), 'Write answer'), 'a card with an answer regenerates');
+          await act(bundle, async () => { options(window)[1].click(); });
+          const write = button(detail(window), 'Write answer');
+          assert(write && write.title === 'Writes an answer for this question only.' && !button(detail(window), 'Regenerate answer'), 'a card without an answer offers Write answer');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: a rewrite that hides the shown card clears the filter and keeps it shown; otherwise the view is left alone',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        let current = [...BIG(), card('g9', 'Another empty one?', { answer: '', status: 'needs-prep' })];
+        let gate = null;
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded(current),
+          rewriteGeneralQaAnswer: async args => {
+            if (gate) await gate.promise;
+            current = current.map(item => item.id === args.cardId ? { ...item, answer: 'Fresh answer.', status: 'ready' } : item);
+            return loaded(current);
+          },
+        };
+        const root = await mountView(bundle, window);
+        const pressed = label => [...window.document.querySelectorAll('[aria-label="Filter questions"] button')].find(item => item.textContent.startsWith(label))?.getAttribute('aria-pressed');
+        try {
+          await act(bundle, async () => { button(window.document, 'No answer yet 2').click(); });
+          assert(options(window).length === 2 && pressed('No answer yet') === 'true', 'the filter shows the two empty cards');
+          // The person moves to another row while the rewrite runs: their view is left alone.
+          gate = deferred();
+          await act(bundle, async () => { button(detail(window), 'Write answer').click(); });
+          await act(bundle, async () => { options(window)[1].click(); });
+          await act(bundle, async () => { gate.resolve(); });
+          await settle(bundle);
+          assert(pressed('No answer yet') === 'true' && options(window).length === 1 && detail(window).querySelector('h3').textContent === 'Another empty one?', 'a different selection keeps the filter and the person\'s card');
+          // Now the shown card is the one rewritten, and it no longer passes the filter.
+          current = [...BIG(), card('g9', 'Another empty one?', { answer: '', status: 'needs-prep' })];
+          current[1] = { ...current[1], answer: '', status: 'needs-prep' };
+          await act(bundle, async () => { window.dispatchEvent(new window.CustomEvent('general-qa-changed')); });
+          await settle(bundle);
+          gate = null;
+          assert(detail(window).querySelector('h3').textContent === 'Another empty one?', 'the shown card is still g9');
+          await act(bundle, async () => { button(detail(window), 'Write answer').click(); });
+          await settle(bundle);
+          assert(pressed('All') === 'true' && options(window).length === 9, `the filter is cleared, got ${options(window).length}`);
+          assert(detail(window).querySelector('h3').textContent === 'Another empty one?' && detail(window).textContent.includes('Fresh answer.'), 'the rewritten card stays shown');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: a rewrite that leaves the card visible keeps the filter and the search',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        let current = BIG();
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded(current),
+          rewriteGeneralQaAnswer: async args => { current = current.map(item => item.id === args.cardId ? { ...item, answer: 'Project text.', status: 'ready' } : item); return loaded(current); },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          await act(bundle, async () => { button(window.document, 'Not practised 2').click(); });
+          await act(bundle, async () => { setValue(window, window.document.querySelector('input[aria-label="Search questions"]'), 'project'); });
+          assert(options(window).length === 1 && detail(window).querySelector('h3').textContent === 'Describe a project you led.', 'the filter and search leave g3');
+          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
+          await settle(bundle);
+          assert(window.document.querySelector('input[aria-label="Search questions"]').value === 'project' && options(window).length === 1 && detail(window).textContent.includes('Project text.'), 'the search and the shown card are unchanged');
+          assert([...window.document.querySelectorAll('[aria-label="Filter questions"] button')].find(item => item.textContent.startsWith('Not practised')).getAttribute('aria-pressed') === 'true', 'the filter is unchanged');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
 ];

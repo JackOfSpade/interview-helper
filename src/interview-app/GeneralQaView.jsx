@@ -131,6 +131,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     return cards.filter(card => matches(card, needle) && (activeFilter === 'all' || FILTER_TEST[activeFilter](card)));
   }, [cards, query, activeFilter, showSearch]);
   const selected = adding ? null : visibleCards.find(card => card.id === selectedId) || visibleCards[0] || null;
+  // The closure of mutate is stale after an await, so the current view is read from a ref.
+  const viewRef = useRef({ shownId: null, needle: '', filterKey: 'all' });
+  useEffect(() => { viewRef.current = { shownId: selected?.id ?? null, needle: showSearch ? query.trim().toLocaleLowerCase() : '', filterKey: activeFilter }; });
   const selectedAnswer = typeof selected?.answer === 'string' ? selected.answer : '';
   const selectedRecall = selected ? recallStates[selected.id] : null;
   const selectedHiddenParts = selectedRecall?.answer === selectedAnswer ? selectedRecall.hiddenParts : [];
@@ -156,6 +159,14 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       return { ...previous, status: reply.status || previous.status, undoCount: reply.undoCount || 0, cards: reply.cards.map(item => ({ ...item, practiced: item.practiced ?? (counts.get(item.id) || 0) })) };
     });
     // A new card is shown even when the search or a filter would hide it.
+    if (operation === 'save' || operation === 'rewrite') {
+      const updated = reply.cards.find(item => item.id === card?.id);
+      const { shownId, needle, filterKey } = viewRef.current;
+      if (updated && shownId === updated.id) {
+        const passes = matches(updated, needle) && (filterKey === 'all' || FILTER_TEST[filterKey](updated));
+        if (!passes) { setQuery(''); setFilter('all'); setSelectedId(updated.id); }
+      }
+    }
     if (operation === 'add') { const created = reply.cards.find(item => !before.has(item.id)); if (created) { setQuery(''); setFilter('all'); setSelectedId(created.id); } }
     window.dispatchEvent(new window.CustomEvent('general-qa-changed', { detail: { source: 'general-view' } }));
     // The restored set's date and career data come from the store.
@@ -383,18 +394,18 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
           {[['all', 'All'], ...FILTERS.filter(([key]) => filterKeys.includes(key))].map(([key, label]) => <button key={key} type="button" aria-pressed={activeFilter === key} className={`rounded-full px-2.5 py-1 text-[11px] focus-visible:outline-2 focus-visible:outline-violet-300 ${activeFilter === key ? 'bg-violet-500/25 text-white' : 'border border-white/10 text-white/60 hover:bg-white/5'}`} onClick={() => setFilter(key)}>{`${label} ${key === 'all' ? cards.length : filterCounts[key]}`}</button>)}
         </div>}
         {visibleCards.length > 0
-          ? <ul role="listbox" tabIndex={0} aria-label="General questions" aria-activedescendant={selected ? `general-qa-option-${selected.id}` : undefined} onKeyDown={onListKeyDown}
-            className="max-h-80 min-h-0 flex-1 space-y-1 overflow-y-auto rounded-lg border border-white/10 p-1 focus-visible:outline-2 focus-visible:outline-violet-300 lg:max-h-none">
+          ? <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-white/10 max-h-80 lg:max-h-none"><ul role="listbox" tabIndex={0} aria-label="General questions" aria-activedescendant={selected ? `general-qa-option-${selected.id}` : undefined} onKeyDown={onListKeyDown}
+            className="min-h-0 flex-1 space-y-1 overflow-y-auto p-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-300">
             {visibleCards.map(card => {
               const active = selected?.id === card.id;
               return <li key={card.id} id={`general-qa-option-${card.id}`} role="option" aria-selected={active} onClick={() => { setAdding(false); setSelectedId(card.id); showDetailWhenStacked(); }}
                 className={`cursor-pointer rounded-md px-2.5 py-2 text-left ${active ? 'bg-violet-500/20 text-white' : 'text-white/75 hover:bg-white/5'}`}>
                 <div className="flex items-start gap-2"><p className="line-clamp-2 min-w-0 flex-1 text-[13px] leading-5">{card.question}</p><PractisedCount count={card.practiced} /></div>
-                {(noAnswer(card) || card.gap || card.author === 'user') && <p className="mt-1 flex flex-wrap gap-x-2 text-[10px]">
-                  {noAnswer(card) && <span className="text-amber-500">no answer</span>}{card.gap && <span className="text-sky-200">honest gap</span>}{card.author === 'user' && <span className="text-white/45">edited by you</span>}</p>}
+                {(noAnswer(card) || card.gap || card.author === 'user' || card.origin === 'user') && <p className="mt-1 flex flex-wrap gap-x-2 text-[10px]">
+                  {noAnswer(card) && <span className="text-amber-500">no answer</span>}{card.gap && <span className="text-sky-200">honest gap</span>}{card.origin === 'user' ? <span className="text-white/45">added by you</span> : card.author === 'user' && <span className="text-white/45">edited by you</span>}</p>}
               </li>;
             })}
-          </ul>
+          </ul></div>
           : <p className="rounded-lg border border-dashed border-white/10 p-3 text-xs text-white/50">No question matches. Clear the search or choose All.</p>}
       </div>}
 

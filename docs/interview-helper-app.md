@@ -303,6 +303,8 @@ writes that answer again from the career data (and, for a job's card, its
 listing) under the writer's truth rules; the question and every other card are
 untouched. The button takes no typed prompt: each press asks for a new answer
 that differs from the current one.
+A card with no answer shows Write answer instead (same channel and call); its
+prompt does not ask for a different take, since there is no answer to differ from.
 Each card keeps `passedOn`, the answers the candidate replaced by regenerating
 (newest last, every one kept, no empty or repeated answers). If the current
 answer was hand-edited, the generated answer it was edited from is added too. It is kept
@@ -317,6 +319,11 @@ It is not put through the writer's repair rounds: the other check is that its
 numbers come from its sources. There is no Restore: a legacy stored `previous`
 field is ignored. Key points are kept and marked out of date.
 Channels: `rewrite-general-qa-answer` and `rewrite-interview-qa-answer`.
+A hand-added card may repeat a question already in its section: it starts with
+its own id and no history, and writing its answer does not send same-question
+cards as siblings, so it is written from scratch. Changing a card's question
+into another card's question is still rejected; deleting one of two
+same-question cards leaves no tombstone, deleting the last one does.
 
 **Answers are free text (2026-12-10, owner's request).** A card shows and
 edits one answer in free text, not a headline, labelled points, example,

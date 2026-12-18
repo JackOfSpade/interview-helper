@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics,
-  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard, rewriteInterviewQaAnswer, deleteInterviewQa,
+  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard, rewriteInterviewQaAnswer, deleteInterviewQa, deleteInterviewQaCard,
 } from '../../electron/ipc/interviewQaStore.js';
 
 async function userData(fn) {
@@ -178,6 +178,43 @@ export default [
       assert.equal(mine.answer, 'Answer 10.');
       assert.deepEqual(seen.at(-1).siblings, ['Other answer.'], 'the card own answer is not a sibling');
       assert.equal(seen.at(-1).answer, 'Answer 9.');
+    });
+  } },
+  { name: 'interview Q&A: a hand-added duplicate question is its own clean card', async run() {
+    await userData(async dir => {
+      const at = { userDataPath: dir, nodeId: 'n', scope: 'company' };
+      const one = (await addInterviewQaCard({ ...at, card: { question: 'Why Acme?', answer: 'First.' } })).cards[0];
+      const twoCards = (await addInterviewQaCard({ ...at, card: { question: ' why acme? ', answer: 'Second.', passedOn: ['x'], generatedAnswer: 'g', keyPoints: '- k' } })).cards;
+      assert.equal(twoCards.length, 2, 'the duplicate is added');
+      const two = twoCards[1];
+      assert.notEqual(two.id, one.id);
+      assert.match(two.id, /^user-[a-f0-9]{12}$/u);
+      const files = [];
+      const walk = directory => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.json')) files.push(full); } };
+      walk(dir);
+      const file = files.find(item => Array.isArray(JSON.parse(fs.readFileSync(item, 'utf8')).cards));
+      const stored = JSON.parse(fs.readFileSync(file, 'utf8')).cards.find(item => item.id === two.id);
+      for (const key of ['passedOn', 'generatedAnswer', 'keyPoints', 'keyPointsFor']) assert.equal(key in stored, false, `no ${key}`);
+      // Editing a duplicate's answer saves.
+      const saved = await saveInterviewQaCard({ ...at, card: { id: two.id, question: 'Why Acme?', answer: 'Edited second.' } });
+      assert.equal(saved.cards.find(item => item.id === two.id).answer, 'Edited second.');
+      // Changing a question into another card's question is rejected.
+      const other = (await addInterviewQaCard({ ...at, card: { question: 'Other?', answer: 'Other answer.' } })).cards[2];
+      await assert.rejects(saveInterviewQaCard({ ...at, card: { id: other.id, question: 'why acme?', answer: 'Other answer.' } }), /already in this section/);
+      // Rewrite: a user card gets no same-question siblings, but keeps the others.
+      let seen;
+      await rewriteInterviewQaAnswer({ ...at, cardId: two.id, generate: async args => { seen = args; return 'Fresh.'; } });
+      assert.deepEqual(seen.siblings, ['Other answer.'], 'same-question card excluded, other kept');
+      // Delete: tombstone only for the last card of a question.
+      await deleteInterviewQaCard({ ...at, cardId: two.id });
+      const sets = () => {
+        files.length = 0; walk(dir);
+        const found = files.find(item => Array.isArray(JSON.parse(fs.readFileSync(item, 'utf8')).cards));
+        return JSON.parse(fs.readFileSync(found, 'utf8')).tombstones;
+      };
+      assert.deepEqual(sets(), [], 'no tombstone while a same-question card remains');
+      await deleteInterviewQaCard({ ...at, cardId: one.id });
+      assert.equal(sets().length, 1, 'the last card of the question leaves a tombstone');
     });
   } },
   { name: 'interview Q&A: passedOn drops empty and duplicate answers and ignores a malformed stored value', async run() {

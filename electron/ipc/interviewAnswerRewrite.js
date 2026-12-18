@@ -24,8 +24,11 @@ export function interviewAnswerRewritePrompt({ question, answer = '', evidence =
   const job = company || listingText;
   const passed = Array.isArray(passedOn) ? passedOn.filter(item => typeof item === 'string' && item.trim()) : [];
   const others = Array.isArray(siblings) ? siblings.filter(item => typeof item === 'string' && item.trim()) : [];
-  return `Write one new ready-to-say answer to the interview question below, for the candidate to rehearse and then edit.
-The candidate asked for this answer to be written again.${passed.length ? '' : ' Give a genuinely different take from the current one where the career text allows: another piece of work, another angle, a different way in or a tighter telling. Choose whichever serves the question best.'}
+  // With no current answer and nothing passed on, there is nothing to write again or to differ from.
+  const noAnswerYet = !String(answer || '').trim() && !passed.length;
+  const again = noAnswerYet ? '' : `
+The candidate asked for this answer to be written again.${passed.length ? '' : ' Give a genuinely different take from the current one where the career text allows: another piece of work, another angle, a different way in or a tighter telling. Choose whichever serves the question best.'}`;
+  return `Write one new ready-to-say answer to the interview question below, for the candidate to rehearse and then edit.${again}
 ${CAREER_TRUTH_RULES}${passed.length ? PASSED_ON_RULES : ''}${others.length ? SIBLING_RULES : ''}
 Write word-for-word spoken first-person sentences. One or two short paragraphs, or an opening line followed by "- " points or "1. " steps, whichever suits the question. No headings, labels or notes, and no longer than a person would say in about a minute and a half.
 ${job ? 'This answer is for a particular job. A statement about the company or role comes only from the job listing below or from the current answer.' : 'This answer is used in every interview, so name no company or role being applied to.'}

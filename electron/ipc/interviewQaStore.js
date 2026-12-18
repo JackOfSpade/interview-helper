@@ -451,7 +451,8 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     if (index < 0) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
     const previous = store.cards[index];
     const edited = userCardFromPayload(card, { id: previous.id });
-    if (store.cards.some(item => item.id !== previous.id && normalizeQuestion(item.question) === normalizeQuestion(edited.question))) {
+    if (normalizeQuestion(edited.question) !== normalizeQuestion(previous.question)
+      && store.cards.some(item => item.id !== previous.id && normalizeQuestion(item.question) === normalizeQuestion(edited.question))) {
       throw new Error('That question is already in this section.');
     }
     // Key points survive an edit; a legacy card's cues are frozen first, tied to the old answer.
@@ -561,6 +562,8 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
   const siblings = [];
   for (const other of before.cards) {
     if (other === first || siblings.length >= MAX_SIBLINGS) continue;
+    // A hand-added card is written on its own, not from a same-question card's answer.
+    if (first.origin === 'user' && normalizeQuestion(other.question) === normalizeQuestion(first.question)) continue;
     const text = cardAnswerText(other).trim().slice(0, MAX_SIBLING_CHARS);
     if (!text || total + text.length > MAX_SIBLINGS_TOTAL) continue;
     total += text.length; siblings.push(text);
@@ -591,7 +594,6 @@ export async function addInterviewQaCard({ userDataPath, nodeId, scope, card }) 
     const store = await readStore(userDataPath, scope, nodeId);
     if (store.cards.length >= MAX_CARDS) throw new Error('This Q&A section is full. Delete a card first.');
     const added = userCardFromPayload(card, { id: `user-${crypto.randomBytes(6).toString('hex')}` });
-    if (store.cards.some(item => normalizeQuestion(item.question) === normalizeQuestion(added.question))) throw new Error('That question is already in this section.');
     store.cards.push({ ...added, origin: 'user', source: null });
     store.tombstones = store.tombstones.filter(item => item !== normalizeQuestion(added.question));
     await writeStore(userDataPath, scope, nodeId, store);
@@ -607,7 +609,10 @@ export async function deleteInterviewQaCard({ userDataPath, nodeId, scope, cardI
     if (!card) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
     store.cards = store.cards.filter(item => item !== card);
     // A deleted generated question must not come back on the next Prepare.
-    store.tombstones = [...store.tombstones.filter(item => item !== normalizeQuestion(card.question)), normalizeQuestion(card.question)].slice(-MAX_TOMBSTONES);
+    // Another card with the same question keeps it alive, so no tombstone then.
+    if (!store.cards.some(item => normalizeQuestion(item.question) === normalizeQuestion(card.question))) {
+      store.tombstones = [...store.tombstones.filter(item => item !== normalizeQuestion(card.question)), normalizeQuestion(card.question)].slice(-MAX_TOMBSTONES);
+    }
     await writeStore(userDataPath, scope, nodeId, store);
     return section(store, scope);
   });
