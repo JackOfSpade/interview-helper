@@ -478,6 +478,15 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
       calls.sort((left, right) => (right.startedAt || 0) - (left.startedAt || 0));
       return calls;
     },
+    /** Every audio file of the call, the unencoded mix and spoken example answers included. */
+    async deleteAllAudio(callId) {
+      const dir = await dirOf(callId);
+      if (!dir) return;
+      await api.deleteRecording(callId);
+      await deleteRawAudio(callId, RAW_AUDIO_FILES);
+      const examples = path.join(dir, 'examples');
+      if (await assertRealDirectory(fs, examples)) await fs.rm(examples, { recursive: true, force: true });
+    },
     /** Audio only: the transcript, analysis and call record always stay. */
     async deleteRecording(callId) {
       const dir = await dirOf(callId);

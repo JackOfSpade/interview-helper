@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics,
-  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard, rewriteInterviewQaAnswer,
+  interviewQaPostingKey, interviewQaStoreKey, interviewQaTopicId, loadInterviewQa, loadInterviewQaTopics, undoClearInterviewQaCards, undoClearInterviewQaTopics, saveInterviewQaCard, rewriteInterviewQaAnswer, deleteInterviewQa,
 } from '../../electron/ipc/interviewQaStore.js';
 
 async function userData(fn) {
@@ -141,7 +141,7 @@ export default [
       assert.deepEqual(saved.cards.map(item => [item.answer, 'canRestore' in item]), [['Edited answer.', false]]);
     });
   } },
-  { name: 'interview Q&A: regenerating keeps a capped passedOn history, passes siblings, and never returns either to the renderer', async run() {
+  { name: 'interview Q&A: regenerating keeps the whole passedOn history, passes siblings, and never returns either to the renderer', async run() {
     await userData(async dir => {
       const at = { userDataPath: dir, nodeId: 'n', scope: 'company' };
       const files = [];
@@ -165,10 +165,12 @@ export default [
       assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.']);
       // Passing on an answer already listed adds nothing.
       await rewrite('Answer 1.');
+      assert.deepEqual(seen.at(-1).passedOn, ['Answer 0.', 'Answer 1.', 'Answer 2.'], 'a hand-edited card also differs from the answer as generated');
+      assert.equal(seen.at(-1).answer, 'Hand edit.');
       await rewrite('Answer 4.');
-      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.', 'Hand edit.'], 'a repeated answer is not listed twice');
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.', 'Answer 2.', 'Hand edit.'], 'a repeated answer is not listed twice');
       for (const text of ['Answer 5.', 'Answer 6.', 'Answer 7.', 'Answer 8.']) await rewrite(text);
-      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 1.', 'Hand edit.', 'Answer 4.', 'Answer 5.', 'Answer 6.', 'Answer 7.'], 'capped at 6, newest last, oldest dropped');
+      assert.deepEqual(storedCard(first.id).passedOn, ['Answer 0.', 'Answer 1.', 'Answer 2.', 'Hand edit.', 'Answer 4.', 'Answer 5.', 'Answer 6.', 'Answer 7.'], 'no cap: every passed-on answer is kept, newest last');
       result = await loadInterviewQa({ userDataPath: dir, nodeId: 'n' });
       for (const item of result.company.cards) assert.equal('passedOn' in item || 'previous' in item || 'canRestore' in item, false);
       assert.equal('passedOn' in (await rewrite('Answer 9.')).cards[0], false, 'the rewrite reply carries no history');
@@ -230,6 +232,28 @@ export default [
       assert.deepEqual(seen[0].slice().sort(), ['Design a rate limiter.', 'Why Acme?']);
       assert.deepEqual(await companyQuestions(dir, 'n'), ['Why Acme?']);
       assert.deepEqual((await loadInterviewQaTopics({ userDataPath: dir, nodeId: 'n' })).map(topic => topic.text), ['Rate limiting']);
+    });
+  } },
+  { name: 'interview Q&A postings: deleting an interview removes its Q&A, and a posting set only once nothing else shares it', async run() {
+    await userData(async dir => {
+      const files = () => fs.readdirSync(path.join(dir, 'interview-helper-qa', 'company')).filter(name => /^[a-f0-9]{64}\.json$/u.test(name)).length;
+      const add = nodeId => addInterviewQaCard({ userDataPath: dir, nodeId, scope: 'company', card: card(`Question of ${nodeId}`) });
+      await add('solo');
+      await add('a');
+      await bindInterviewQaPosting({ userDataPath: dir, nodeId: 'a', postingKey: KEY_A });
+      await bindInterviewQaPosting({ userDataPath: dir, nodeId: 'b', postingKey: KEY_A });
+      assert.equal(files(), 3, 'solo, the copy under a, and the posting');
+      await assert.rejects(deleteInterviewQa({ userDataPath: dir, nodeId: 'a', remainingNodeIds: ['a'] }), /still in the list/u);
+      assert.deepEqual(await deleteInterviewQa({ userDataPath: dir, nodeId: 'a', remainingNodeIds: ['b', 'solo'] }), { shared: true });
+      assert.equal(files(), 2, 'the copy under a goes, the shared posting stays');
+      assert.deepEqual(await companyQuestions(dir, 'b'), ['Question of a']);
+      assert.deepEqual(await deleteInterviewQa({ userDataPath: dir, nodeId: 'b', remainingNodeIds: ['solo'] }), { shared: false });
+      assert.equal(files(), 1, 'the last interview of the posting takes its set');
+      assert.deepEqual(await companyQuestions(dir, 'solo'), ['Question of solo']);
+      await deleteInterviewQa({ userDataPath: dir, nodeId: 'solo' });
+      assert.equal(files(), 0);
+      const aliases = JSON.parse(fs.readFileSync(path.join(dir, 'interview-helper-qa', 'company', 'aliases.json'), 'utf8')).aliases;
+      assert.deepEqual(aliases, {});
     });
   } },
 ];

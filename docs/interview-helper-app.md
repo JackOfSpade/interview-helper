@@ -304,7 +304,8 @@ listing) under the writer's truth rules; the question and every other card are
 untouched. The button takes no typed prompt: each press asks for a new answer
 that differs from the current one.
 Each card keeps `passedOn`, the answers the candidate replaced by regenerating
-(newest last, at most the newest 6, no empty or repeated answers). It is kept
+(newest last, every one kept, no empty or repeated answers). If the current
+answer was hand-edited, the generated answer it was edited from is added too. It is kept
 across hand edits, is sent to the call with the current answer so the new answer
 differs in substance, and is never returned to the window. The call also gets
 the card's siblings, the other cards' answers in the same set (at most 20, each
@@ -892,6 +893,20 @@ failed setup keeps nothing.
   (at most 4 per interview). So 5 are kept per job and company and 40 in all,
   under a 100 MB budget that only photo-heavy interviews reach. The least
   recently held goes first; the one just saved is never removed.
+
+## Deleting an interview (2026-12-17, owner's request)
+
+Deleting an interview permanently removes, after the shorter list is saved:
+
+- its Q&A file, and its posting's Q&A file unless another interview in the list
+  is bound to the same posting (`deleteInterviewQa`, channel
+  `delete-interview-qa`);
+- every audio file of its practice calls, the spoken example answers included
+  (`deleteInterviewAudio`, channel `practice-call:delete-interview-audio`).
+  Call records, transcripts, reviews and debug logs stay.
+
+It is refused while that interview's call is running. Practice counts, kept
+practice interviews, the answer edit log and General Q&A are not touched.
 
 ## Removed: the live cue card (2026-11-20)
 

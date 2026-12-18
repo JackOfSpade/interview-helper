@@ -221,6 +221,44 @@ export function interviewQaPostingKey({ company = '', jobUrl = '', title = '' } 
   return crypto.createHash('sha256').update(JSON.stringify(['interview-qa-posting', companyKey(company), url, normalizeQuestion(title)])).digest('hex');
 }
 
+// Writes the new map first and only then adopts it in memory, so a failed write
+// cannot leave this process's alias cache ahead of the file.
+async function replaceAliases(root, aliases, next) {
+  const file = path.join(root, 'company', ALIAS_FILE);
+  const tmp = path.join(root, 'company', `.${ALIAS_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`);
+  try {
+    await fs.promises.writeFile(tmp, JSON.stringify({ version: 1, aliases: Object.fromEntries(next) }), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } finally { await fs.promises.rm(tmp, { force: true }).catch(() => {}); }
+  aliases.clear();
+  for (const [key, value] of next) aliases.set(key, value);
+}
+
+/**
+ * Deletes a deleted interview's Q&A: the set under its own id, and its posting's set unless one of
+ * `remainingNodeIds` shares that posting. The General set is never touched.
+ */
+export async function deleteInterviewQa({ userDataPath, nodeId, remainingNodeIds = [] }) {
+  const id = String(nodeId || '');
+  if (!id || remainingNodeIds.includes(id)) throw new Error('This interview is still in the list.');
+  const aliases = await aliasesOf(userDataPath);
+  return serialized(`${userDataPath}\u0000aliases`, async () => {
+    const root = await storeRoot(userDataPath);
+    const postingKey = aliases.get(id);
+    const shared = !!postingKey && remainingNodeIds.some(other => aliases.get(String(other)) === postingKey);
+    // In the file's own queue, so a write already under way cannot bring it back.
+    const remove = (file, key) => serialized(`${userDataPath}\u0000company\u0000${key}`, () => fs.promises.rm(file, { force: true }));
+    await remove(storeFile(root, 'company', id), id);
+    if (postingKey) {
+      if (!shared) await remove(storeFile(root, 'company', id, aliases), `posting:${postingKey}`);
+      const next = new Map(aliases);
+      next.delete(id);
+      await replaceAliases(root, aliases, next);
+    }
+    return { shared };
+  });
+}
+
 /**
  * Points an interview at its posting's Q&A set. The first interview bound to a
  * posting brings the set it already had; later ones share the posting's set.
@@ -240,19 +278,10 @@ export async function bindInterviewQaPosting({ userDataPath, nodeId, postingKey 
     if (!aliases.has(nodeId) && !(await exists(target)) && await exists(own)) {
       try { await fs.promises.copyFile(own, target, fs.constants.COPYFILE_EXCL); adopted = true; } catch { /* the posting's set appeared meanwhile: share it */ }
     }
-    // Write the new map first and only then adopt it in memory, so a failed
-    // write cannot leave this process's alias cache ahead of the file.
     const next = new Map(aliases);
     next.delete(nodeId); next.set(nodeId, postingKey);
     while (next.size > MAX_ALIASES) next.delete(next.keys().next().value);
-    const file = path.join(root, 'company', ALIAS_FILE);
-    const tmp = path.join(root, 'company', `.${ALIAS_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`);
-    try {
-      await fs.promises.writeFile(tmp, JSON.stringify({ version: 1, aliases: Object.fromEntries(next) }), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      await fs.promises.rename(tmp, file);
-    } finally { await fs.promises.rm(tmp, { force: true }).catch(() => {}); }
-    aliases.clear();
-    for (const [key, value] of next) aliases.set(key, value);
+    await replaceAliases(root, aliases, next);
     // `adopted`: the posting's set started as this interview's own set, so its practice counts belong to it too.
     return { adopted, storeKey: storeKeyOf(aliases, nodeId) };
   });
@@ -322,10 +351,9 @@ const answerHash = value => crypto.createHash('sha256').update(String(value)).di
 const keyPointsOf = card => (typeof card?.keyPoints === 'string' && card.keyPoints.trim() && card.keyPoints.length <= MAX_KEY_POINTS && !hasControl(card.keyPoints) ? card.keyPoints.trim() : '');
 const hasStoredCues = card => Array.isArray(card?.cues) && card.cues.length > 0;
 // Answers the candidate passed on (newest last). Never sent to the renderer; dropped when not a list of strings.
-const MAX_PASSED_ON = 6;
 const passedOnOf = card => (Array.isArray(card?.passedOn) && card.passedOn.every(item => typeof item === 'string')
-  ? card.passedOn.filter((item, index, all) => item.trim() && all.indexOf(item) === index).slice(-MAX_PASSED_ON) : []);
-const withPassedOn = (list, answer) => (typeof answer === 'string' && answer.trim() && !list.includes(answer) ? [...list, answer] : list).slice(-MAX_PASSED_ON);
+  ? card.passedOn.filter((item, index, all) => item.trim() && all.indexOf(item) === index) : []);
+const withPassedOn = (list, answer) => (typeof answer === 'string' && answer.trim() && !list.includes(answer) ? [...list, answer] : list);
 const MAX_SIBLING_CHARS = 1500;
 const MAX_SIBLINGS = 20;
 const MAX_SIBLINGS_TOTAL = 20000;
@@ -516,7 +544,8 @@ export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, ca
 /**
  * Writes one card's answer again. `generate({ question, answer, company, passedOn, siblings })` resolves to the new
  * text; like the key points it runs outside the lock and is stored only if the answer did not change meanwhile.
- * The answer it replaces is added to the card's passedOn list (newest last, at most 6), so later rewrites differ from it.
+ * The answer it replaces is added to the card's passedOn list (newest last, all of them kept), so later rewrites differ from it.
+ * If that answer was hand-edited, the generated one it was edited from is added before it.
  */
 export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate }) {
   assertScope(scope);
@@ -525,7 +554,9 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
   const first = before.cards[find(before)];
   if (!first) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
   const answer = cardAnswerText(first);
-  const passedOn = passedOnOf(first);
+  // A hand-edited card also passes on the answer as generated, which the edit replaced.
+  const original = typeof first.generatedAnswer === 'string' && first.generatedAnswer !== answer ? first.generatedAnswer : '';
+  const passedOn = withPassedOn(passedOnOf(first), original);
   let total = 0;
   const siblings = [];
   for (const other of before.cards) {
@@ -545,7 +576,7 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
     let keyPoints = keyPointsOf(card);
     let keyPointsFor = keyPoints ? card.keyPointsFor : undefined;
     if (!keyPoints && hasStoredCues(card)) { keyPoints = cardCueText(card); keyPointsFor = answerHash(answer); }
-    const history = withPassedOn(passedOnOf(card), answer);
+    const history = withPassedOn(withPassedOn(passedOnOf(card), original), answer);
     store.cards[index] = { ...next, author: 'generated', generatedAnswer: next.answer, origin: card.origin || 'catalog', source: card.source || null,
       ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}),
       ...(INTERVIEW_CARD_KIND_NAMES.includes(card.kind) ? { kind: card.kind } : {}), ...(history.length ? { passedOn: history } : {}) };

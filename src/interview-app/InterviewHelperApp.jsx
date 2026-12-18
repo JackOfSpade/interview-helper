@@ -142,17 +142,31 @@ export default function InterviewHelperApp() {
       if (folder) commit(current => ({ ...current, appliedJobsFolder: folder }));
     } catch (error) { setNotice(error?.message || 'The Applied Jobs folder could not be chosen.'); }
   }, [commit]);
+  // Only once the shorter list is on disk: an interview that would come back keeps its files.
+  const deleteInterviewFiles = async (nodeId) => {
+    try {
+      await writeQueue.current;
+      await window.interviewAppAPI.saveState(stateRef.current);
+      await window.electronAPI?.deleteInterviewQa?.({ nodeId, remainingNodeIds: stateRef.current.sessions.map(item => item.id) });
+      await window.electronAPI?.deleteInterviewAudio?.({ nodeId });
+    } catch { setNotice('The interview was removed, but its saved Q&A or recordings could not all be deleted.'); }
+  };
   const deleteInterview = async (session) => {
     if (deleting) return;
-    if (!window.confirm(`Delete "${interviewTitle(session)}" from this list? Its saved Q&A and practice recordings stay on disk.`)) return;
+    if (!window.confirm(`Delete "${interviewTitle(session)}" from this list? Its practice recordings, and any saved Q&A no other interview uses, are permanently deleted.`)) return;
     setDeleting(session.id);
     try {
+      if ((await window.electronAPI?.deleteInterviewAudio?.({ nodeId: session.id, checkOnly: true }))?.busy) {
+        setNotice('End the practice call for this interview before deleting it.');
+        return;
+      }
       // Stop anything still running for it before it leaves the list.
       const runIds = interviewRunIds(session.data);
       await window.electronAPI?.cancelNodeTaskAndWait?.(session.id, 'node-deleted', runIds);
       window.electronAPI?.cancelNodeTask?.(session.id, 'node-deleted', runIds);
       if (runIds.length) await window.electronAPI?.completeNonApiAiRuns?.(runIds);
       commit(current => removeInterview(current, session.id));
+      await deleteInterviewFiles(session.id);
     } catch { setNotice('That interview is still finishing a task. Try deleting it again in a moment.'); }
     finally { setDeleting(null); }
   };

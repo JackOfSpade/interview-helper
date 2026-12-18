@@ -133,6 +133,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ...(typeof steering === 'string' ? { steering } : {}),
     ...(typeof repeatInterviewId === 'string' ? { repeatInterviewId } : {}),
   }),
+  deleteInterviewAudio: ({ nodeId, checkOnly }) => ipcRenderer.invoke('practice-call:delete-interview-audio', { nodeId, checkOnly: checkOnly === true }),
+  deleteInterviewQa: ({ nodeId, remainingNodeIds }) => ipcRenderer.invoke('delete-interview-qa', { nodeId, remainingNodeIds }),
   listSavedPracticeInterviews: ({ nodeId }) => ipcRenderer.invoke('practice-call:list-saved', { nodeId }),
   removeSavedPracticeInterview: ({ nodeId, id }) => ipcRenderer.invoke('practice-call:remove-saved', { nodeId, id }),
   openPracticeReplay: ({ nodeId, callId }) => ipcRenderer.invoke('practice-call:open-replay', { nodeId, callId }),

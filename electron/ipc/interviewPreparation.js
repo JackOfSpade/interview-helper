@@ -35,7 +35,7 @@ import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
-import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer } from './interviewQaStore.js';
+import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQa, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer } from './interviewQaStore.js';
 import { generateInterviewAnswerRewrite } from './interviewAnswerRewrite.js';
 import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
@@ -867,6 +867,10 @@ function validateQaDeleteArgs(args) {
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope) || typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('Interview Q&A requires a valid request.');
 }
 const validateQaKeyPointsArgs = args => validateQaDeleteArgs(args);
+function validateQaDeleteInterviewArgs(args) {
+  strictKeys(args, ['nodeId', 'remainingNodeIds'], 'Interview Q&A requires a valid request.');
+  if (!isInterviewHelperNodeId(args.nodeId) || !Array.isArray(args.remainingNodeIds) || !args.remainingNodeIds.every(isInterviewHelperNodeId)) throw new TypeError('Interview Q&A requires a valid request.');
+}
 function validateQaClearCardsArgs(args) {
   strictKeys(args, ['nodeId', 'scope'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope)) throw new TypeError('Interview Q&A requires a valid request.');
@@ -1820,6 +1824,10 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateQaDeleteArgs(args);
     return deleteInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
   }, { validateArgs: validateQaDeleteArgs });
+  registerHandler('delete-interview-qa', async (_event, args) => {
+    validateQaDeleteInterviewArgs(args);
+    return deleteInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, remainingNodeIds: args.remainingNodeIds });
+  }, { validateArgs: validateQaDeleteInterviewArgs });
   registerHandler('clear-interview-qa-cards', async (_event, args) => {
     validateQaClearCardsArgs(args);
     return clearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });

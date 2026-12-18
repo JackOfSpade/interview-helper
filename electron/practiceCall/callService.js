@@ -3928,6 +3928,24 @@ export function createPracticeCallService(deps = {}) {
       return result;
     },
     list: nodeId => store.list(nodeId),
+    /**
+     * Deletes the audio of every call of one interview (the interview was deleted); transcripts and reviews stay.
+     * `{ busy: true }` while its call is running; `checkOnly` asks that without deleting anything.
+     */
+    deleteInterviewAudio: async (nodeId, { checkOnly = false } = {}) => {
+      if (typeof nodeId !== 'string' || !nodeId) return { busy: false, calls: 0 };
+      if (call && (!call.finished || finishing) && call.args?.nodeId === nodeId) return { busy: true, calls: 0 };
+      if (checkOnly) return { busy: false, calls: 0 };
+      let calls = 0;
+      for (const callId of await store.knownCallIds()) {
+        // A call that never saved its record still names its interview in its debug log.
+        const owner = (await store.readRecord(callId))?.nodeId ?? (await store.readStartEvent(callId))?.args?.nodeId;
+        if (owner !== nodeId) continue;
+        await store.deleteAllAudio(callId);
+        calls += 1;
+      }
+      return { busy: false, calls };
+    },
     /** The interviews kept for this job and company (savedInterviews.js), most recently held first. */
     listSaved: async nodeId => savedInterviews.list(await postingCountsKey(nodeId)),
     /** Forgets one kept interview of this job and company; an id of another job is left alone. */
