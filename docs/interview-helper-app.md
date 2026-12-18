@@ -918,19 +918,20 @@ failed setup keeps nothing.
   under a 100 MB budget that only photo-heavy interviews reach. The least
   recently held goes first; the one just saved is never removed.
 
-## Deleting an interview (2026-12-17, owner's request)
+## Deleting an interview (2026-12-18, owner's request)
 
-Deleting an interview permanently removes, after the shorter list is saved:
+Deleting an interview permanently removes, after the shorter list is saved,
+everything saved for it (`electron/interviewApp/deleteInterviewData.js`):
+its practice call folders (recordings, transcripts, reviews, logs), saved
+practice interviews, practice counts, posting Q&A and its answer-edit log
+entries, briefs, answer sets, job listing and summary, and career data with
+its converted files.
 
-- its Q&A file, and its posting's Q&A file unless another interview in the list
-  is bound to the same posting (`deleteInterviewQa`, channel
-  `delete-interview-qa`);
-- every audio file of its practice calls, the spoken example answers included
-  (`deleteInterviewAudio`, channel `practice-call:delete-interview-audio`).
-  Call records, transcripts, reviews and debug logs stay.
-
-It is refused while that interview's call is running. Practice counts, kept
-practice interviews, the answer edit log and General Q&A are not touched.
+What another listed interview or General Q&A uses is kept: a shared posting's
+Q&A, saved interviews and counts, and any listing or career data a listed
+interview or its calls, or General Q&A, points at. General Q&A, bug reports
+(which expire after 7 days), AI replay samples and original files are not
+touched. Delete is refused while that interview's call is running.
 
 ## Removed: the live cue card (2026-11-20)
 

@@ -132,6 +132,18 @@ export function createQuestionHistory({ filePath, fs = nodeFs } = {}) {
       queue = run.catch(() => {});
       return run;
     },
+    /** Forgets everything kept under one key. */
+    remove(nodeId) {
+      const run = queue.then(async () => {
+        const jobs = await load();
+        if (!Object.hasOwn(jobs, nodeId)) return false;
+        delete jobs[nodeId];
+        await save(jobs);
+        return true;
+      });
+      queue = run.catch(() => {});
+      return run;
+    },
     /**
      * Counts one more call for each id. `notes` (optional) is what the call asked, written in the same read-modify-write:
      * `{ asked: { [id]: text }, own: text }`. A note never adds a count; it is kept even when `questionIds` is empty

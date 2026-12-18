@@ -143,20 +143,19 @@ export default function InterviewHelperApp() {
     } catch (error) { setNotice(error?.message || 'The Applied Jobs folder could not be chosen.'); }
   }, [commit]);
   // Only once the shorter list is on disk: an interview that would come back keeps its files.
-  const deleteInterviewFiles = async (nodeId) => {
+  const deleteInterviewFiles = async (session) => {
     try {
       await writeQueue.current;
       await window.interviewAppAPI.saveState(stateRef.current);
-      await window.electronAPI?.deleteInterviewQa?.({ nodeId, remainingNodeIds: stateRef.current.sessions.map(item => item.id) });
-      await window.electronAPI?.deleteInterviewAudio?.({ nodeId });
-    } catch { setNotice('The interview was removed, but its saved Q&A or recordings could not all be deleted.'); }
+      await window.interviewAppAPI.deleteInterviewData?.({ id: session.id, data: session.data });
+    } catch { setNotice('The interview was removed, but its saved data could not all be deleted.'); }
   };
   const deleteInterview = async (session) => {
     if (deleting) return;
-    if (!window.confirm(`Delete "${interviewTitle(session)}" from this list? Its practice recordings, and any saved Q&A no other interview uses, are permanently deleted.`)) return;
+    if (!window.confirm(`Delete "${interviewTitle(session)}" from this list? Its practice calls and feedback, saved Q&A, research, job listing and career data are permanently deleted. Anything another interview or General Q&A uses is kept.`)) return;
     setDeleting(session.id);
     try {
-      if ((await window.electronAPI?.deleteInterviewAudio?.({ nodeId: session.id, checkOnly: true }))?.busy) {
+      if ((await window.electronAPI?.interviewCallRunning?.({ nodeId: session.id }))?.busy) {
         setNotice('End the practice call for this interview before deleting it.');
         return;
       }
@@ -166,7 +165,7 @@ export default function InterviewHelperApp() {
       window.electronAPI?.cancelNodeTask?.(session.id, 'node-deleted', runIds);
       if (runIds.length) await window.electronAPI?.completeNonApiAiRuns?.(runIds);
       commit(current => removeInterview(current, session.id));
-      await deleteInterviewFiles(session.id);
+      await deleteInterviewFiles(session);
     } catch { setNotice('That interview is still finishing a task. Try deleting it again in a moment.'); }
     finally { setDeleting(null); }
   };

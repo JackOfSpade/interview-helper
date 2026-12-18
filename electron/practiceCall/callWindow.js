@@ -287,9 +287,9 @@ export function createPracticeCallController(deps = {}) {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Saved interviews require a node id.');
       return typeof service.listSaved === 'function' ? service.listSaved(args.nodeId) : [];
     }));
-    ipcMain.handle('practice-call:delete-interview-audio', guardCanvas(async args => {
-      if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Deleting recordings requires a node id.');
-      return service.deleteInterviewAudio(args.nodeId, { checkOnly: args.checkOnly === true });
+    ipcMain.handle('practice-call:interview-running', guardCanvas(async args => {
+      if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Practice calls require a node id.');
+      return service.interviewRunning(args.nodeId);
     }));
     ipcMain.handle('practice-call:remove-saved', guardCanvas(async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId || typeof args.id !== 'string') throw new TypeError('Removing a saved interview requires a node id and its id.');

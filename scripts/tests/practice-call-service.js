@@ -1300,32 +1300,16 @@ test('R9 a live call refuses to delete its recording', async () => {
   await assert.rejects(nodeFs.lstat(path.join(callDir, 'candidate.wav')), error => error.code === 'ENOENT');
 });
 
-test('deleting an interview removes all audio of its calls only, and refuses while its call is live', async () => {
+test('an interview counts as running only while its own call is live', async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-delete-'));
   const { deps } = makeDeps({ tmp, modelReady: true });
   const service = createPracticeCallService(deps);
   await service.start(ARGS);
   await service.answer();
-  const root = path.join(tmp, 'practice-calls');
-  const audio = ['call.m4a', 'candidate.wav', 'interviewer.wav', 'call.wav', path.join('examples', 'example-1.wav')];
-  const fill = async id => {
-    await nodeFs.mkdir(path.join(root, id, 'examples'), { recursive: true });
-    for (const name of audio) await nodeFs.writeFile(path.join(root, id, name), 'audio');
-  };
-  const exists = file => nodeFs.lstat(file).then(() => true, () => false);
-  assert.deepEqual(await service.deleteInterviewAudio(ARGS.nodeId), { busy: true, calls: 0 });
+  assert.deepEqual(service.interviewRunning(ARGS.nodeId), { busy: true });
+  assert.deepEqual(service.interviewRunning('someone-else'), { busy: false });
   await service.hangUp();
-  await fill('call-1');
-  await fill('call-other');
-  await nodeFs.writeFile(path.join(root, 'call-other', 'call.json'), JSON.stringify({ callId: 'call-other', nodeId: 'someone-else' }));
-  assert.deepEqual(await service.deleteInterviewAudio(ARGS.nodeId, { checkOnly: true }), { busy: false, calls: 0 });
-  assert.equal(await exists(path.join(root, 'call-1', 'call.m4a')), true, 'a check deletes nothing');
-  assert.deepEqual(await service.deleteInterviewAudio(ARGS.nodeId), { busy: false, calls: 1 });
-  for (const name of audio) {
-    assert.equal(await exists(path.join(root, 'call-1', name)), false, `${name} is deleted`);
-    assert.equal(await exists(path.join(root, 'call-other', name)), true, `another interview keeps ${name}`);
-  }
-  assert.equal((await deps.store.readRecord('call-1')).nodeId, ARGS.nodeId, 'the record and transcript stay');
+  assert.deepEqual(service.interviewRunning(ARGS.nodeId), { busy: false });
 });
 
 test('R13 records are written to a 0600 sibling temp file and renamed', async () => {

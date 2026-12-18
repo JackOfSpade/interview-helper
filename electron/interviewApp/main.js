@@ -22,6 +22,7 @@ import { registerNetworkHandlers } from '../ipc/network.js';
 import { flushNonApiAiPersistence, registerNonApiAiHandlers } from '../ipc/nonApiAi.js';
 import { claudeTaskWorkerActivity, claudeTaskWorkerStatus, registerClaudePauseHandlers, registerClaudeTaskActivityHandler, registerClaudeTaskStatusHandler, startClaudeTaskWorker, wakeClaudeTaskWorker } from '../ipc/claudeTaskWorker.js';
 import { isRendererSensitivePath, registerRendererPrivateAppRoot } from '../utils/pathSafety.js';
+import { deleteInterviewData } from './deleteInterviewData.js';
 import { createInterviewSessionStore, decodeInterviewStateFile, encodeInterviewStateFile, saveWindowStateNow } from './sessionStore.js';
 import { interviewAppDataRoots } from './dataRoots.js';
 import { migrateInterviewDataFromCanvas } from './migrateFromCanvas.js';
@@ -218,6 +219,10 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(appMenu);
     ipcMain.handle('interview-app:load-state', guarded(() => sessions.load()));
     ipcMain.handle('interview-app:save-state', guarded(state => sessions.save(state)));
+    ipcMain.handle('interview-app:delete-interview-data', guarded(async session => {
+      await sessions.flush();
+      await deleteInterviewData({ userDataPath: roots.data, session, state: await sessions.load() });
+    }));
     // The interview list as a file the person keeps. It holds the list only: career text, Q&A,
     // briefs and recordings stay in this app's data folder and are found again by interview id.
     // Both dialogs open on the file last saved or loaded. Remembering it is a convenience:
