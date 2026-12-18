@@ -105,6 +105,20 @@ export default [
       await assert.rejects(() => call('delete-general-qa-card', { cardId: id }), /no longer exists/u);
     });
   } },
+  { name: 'General Q&A handlers: moving a card reorders the saved set and rejects bad requests', async run() {
+    await withGeneral(async ({ call, validators }) => {
+      for (const bad of [{}, { cardId: 'g-1', targetId: 'g-2' }, { cardId: 'g-1', targetId: 'bad id!', after: true }, { cardId: 'g-1', targetId: 'g-2', after: 'yes' }, { cardId: 'g-1', targetId: 'g-2', after: true, nodeId: 'n' }]) assert.throws(() => validators.get('move-general-qa-card')(bad), TypeError, JSON.stringify(bad));
+      let reply;
+      for (const question of ['One?', 'Two?', 'Three?']) reply = await call('add-general-qa-card', { card: card(question) });
+      const [one, two, three] = reply.cards.map(item => item.id);
+      const order = async () => (await call('load-general-qa', {})).cards.map(item => item.id);
+      assert.deepEqual((await call('move-general-qa-card', { cardId: three, targetId: one, after: false })).cards.map(item => item.id), [three, one, two]);
+      await call('move-general-qa-card', { cardId: three, targetId: two, after: true });
+      assert.deepEqual(await order(), [one, two, three], 'the order is saved');
+      await assert.rejects(() => call('move-general-qa-card', { cardId: one, targetId: 'g-gone', after: true }), /no longer exists/u);
+      assert.deepEqual(await order(), [one, two, three]);
+    });
+  } },
   { name: 'General Q&A handlers: a plain Generate on a set that has cards is kept without any AI call', async run() {
     let built = 0;
     await withGeneral(async ({ call, changes, activities }) => {

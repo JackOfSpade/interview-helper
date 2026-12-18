@@ -35,7 +35,7 @@ import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
-import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQa, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer } from './interviewQaStore.js';
+import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQa, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, moveInterviewQaCard, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer } from './interviewQaStore.js';
 import { generateInterviewAnswerRewrite } from './interviewAnswerRewrite.js';
 import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
@@ -885,6 +885,10 @@ function validateGeneralQaCardArgs(args, requireId) {
 function validateGeneralQaDeleteArgs(args) {
   strictKeys(args, ['cardId'], 'General Q&A requires a valid request.');
   if (typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('General Q&A requires a valid request.');
+}
+function validateGeneralQaMoveArgs(args) {
+  strictKeys(args, ['cardId', 'targetId', 'after'], 'General Q&A requires a valid request.');
+  if (![args.cardId, args.targetId].every(id => typeof id === 'string' && QA_CARD_ID.test(id)) || typeof args.after !== 'boolean') throw new TypeError('General Q&A requires a valid request.');
 }
 // Regenerate one answer. `snapshotId` (the career data) is required.
 function validateQaRewriteArgs(args) {
@@ -1868,6 +1872,10 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateGeneralQaCardArgs(args, false);
     return countedGeneral(await addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));
   }, { validateArgs: args => validateGeneralQaCardArgs(args, false) });
+  registerHandler('move-general-qa-card', async (_event, args) => {
+    validateGeneralQaMoveArgs(args);
+    return countedGeneral(await moveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', cardId: args.cardId, targetId: args.targetId, after: args.after }));
+  }, { validateArgs: validateGeneralQaMoveArgs });
   registerHandler('delete-general-qa-card', async (_event, args) => {
     validateGeneralQaDeleteArgs(args);
     return countedGeneral(await deleteInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', cardId: args.cardId }));

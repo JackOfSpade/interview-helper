@@ -16,6 +16,8 @@ const GENERIC_FAILURE = 'General Q&A could not be written. Your cards were kept;
 const MIN_CARDS_FOR_SEARCH = 8;
 const MORE_BUTTON_ID = 'general-qa-more-actions';
 const REWRITE_NOTICE_ID = 'general-qa-rewrite-notice';
+// Its own drag type, so a dragged row is never taken for dropped career files.
+const CARD_DRAG_TYPE = 'application/x-general-qa-card';
 const FILTERS = [['all', 'All'], ['no-answer', 'No answer yet'], ['gap', 'Honest gap'], ['unpractised', 'Not practised']];
 const NEW_CARD = Object.freeze({ scope: 'foundation', question: '', answer: '', origin: 'user', source: null, author: 'user', status: 'empty' });
 
@@ -78,6 +80,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const [conversion, setConversion] = useState(null);
   const [careerError, setCareerError] = useState('');
   const [dropActive, setDropActive] = useState(false);
+  const [dragId, setDragId] = useState(null);
+  const [dropAt, setDropAt] = useState(null);
   const sequence = useRef(0);
   const mutating = useRef(false);
   const runRef = useRef(null);
@@ -144,9 +148,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     try { return await operation(); } finally { mutating.current = false; setBusy(false); }
   };
   const mutate = (operation, scope, card) => guarded(async () => {
-    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints' }[operation];
+    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints', move: 'moveGeneralQaCard' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('General Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : { card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : operation === 'move' ? card : { card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
@@ -175,6 +179,37 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     const index = visibleCards.findIndex(item => item.id === card.id);
     const next = visibleCards[index + 1] || visibleCards[index - 1] || null;
     setSelectedId(next?.id || null);
+  };
+
+  const canMove = !readOnly && !busy && !!window.electronAPI?.moveGeneralQaCard;
+  const moveCard = async (cardId, targetId, after) => {
+    if (!canMove || cardId === targetId) return;
+    // The card on screen stays on screen, also when it was only shown for being first.
+    if (selected) setSelectedId(selected.id);
+    setResult(null);
+    try { await mutate('move', 'foundation', { cardId, targetId, after }); }
+    catch (failure) { setResult({ kind: 'error', text: failure?.message || 'Could not move this question. Try again.' }); }
+  };
+  const endDrag = () => { setDragId(null); setDropAt(null); };
+  const dragProps = card => !canMove ? {} : {
+    draggable: true,
+    onDragStart: event => { event.dataTransfer.setData(CARD_DRAG_TYPE, card.id); event.dataTransfer.effectAllowed = 'move'; setDragId(card.id); },
+    onDragEnd: endDrag,
+    onDragOver: event => {
+      if (!Array.from(event.dataTransfer?.types || []).includes(CARD_DRAG_TYPE)) return;
+      event.preventDefault(); event.stopPropagation();
+      const box = event.currentTarget.getBoundingClientRect();
+      const after = event.clientY > box.top + box.height / 2;
+      setDropAt(previous => previous?.id === card.id && previous.after === after ? previous : { id: card.id, after });
+    },
+    onDrop: event => {
+      const movedId = event.dataTransfer?.getData(CARD_DRAG_TYPE);
+      if (!movedId) return;
+      event.preventDefault(); event.stopPropagation();
+      const box = event.currentTarget.getBoundingClientRect();
+      endDrag();
+      void moveCard(movedId, card.id, event.clientY > box.top + box.height / 2);
+    },
   };
 
   const generate = async replace => {
@@ -283,6 +318,13 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const onListKeyDown = event => {
     if (!visibleCards.length) return;
     const index = Math.max(0, visibleCards.findIndex(card => card.id === selected?.id));
+    // Alt and an arrow moves the question itself, for reordering without a mouse.
+    if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      const neighbour = visibleCards[index + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (neighbour && selected) void moveCard(selected.id, neighbour.id, event.key === 'ArrowDown');
+      return;
+    }
     const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: visibleCards.length - 1 }[event.key];
     if (target === undefined) return;
     event.preventDefault();
@@ -394,12 +436,12 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
           {[['all', 'All'], ...FILTERS.filter(([key]) => filterKeys.includes(key))].map(([key, label]) => <button key={key} type="button" aria-pressed={activeFilter === key} className={`rounded-full px-2.5 py-1 text-[11px] focus-visible:outline-2 focus-visible:outline-violet-300 ${activeFilter === key ? 'bg-violet-500/25 text-white' : 'border border-white/10 text-white/60 hover:bg-white/5'}`} onClick={() => setFilter(key)}>{`${label} ${key === 'all' ? cards.length : filterCounts[key]}`}</button>)}
         </div>}
         {visibleCards.length > 0
-          ? <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-white/10 max-h-80 lg:max-h-none"><ul role="listbox" tabIndex={0} aria-label="General questions" aria-activedescendant={selected ? `general-qa-option-${selected.id}` : undefined} onKeyDown={onListKeyDown}
+          ? <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-white/10 max-h-80 lg:max-h-none"><ul role="listbox" tabIndex={0} aria-label="General questions" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag a question to move it" aria-activedescendant={selected ? `general-qa-option-${selected.id}` : undefined} onKeyDown={onListKeyDown}
             className="min-h-0 flex-1 space-y-1 overflow-y-auto p-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-300">
             {visibleCards.map(card => {
               const active = selected?.id === card.id;
-              return <li key={card.id} id={`general-qa-option-${card.id}`} role="option" aria-selected={active} onClick={() => { setAdding(false); setSelectedId(card.id); showDetailWhenStacked(); }}
-                className={`cursor-pointer rounded-md px-2.5 py-2 text-left ${active ? 'bg-violet-500/20 text-white' : 'text-white/75 hover:bg-white/5'}`}>
+              return <li key={card.id} id={`general-qa-option-${card.id}`} role="option" aria-selected={active} onClick={() => { setAdding(false); setSelectedId(card.id); showDetailWhenStacked(); }} {...dragProps(card)}
+                className={`cursor-pointer rounded-md px-2.5 py-2 text-left ${active ? 'bg-violet-500/20 text-white' : 'text-white/75 hover:bg-white/5'} ${dragId === card.id ? 'opacity-50' : ''} ${dropAt?.id !== card.id || dragId === card.id ? '' : dropAt.after ? 'shadow-[0_2px_0_0_#c4b5fd]' : 'shadow-[0_-2px_0_0_#c4b5fd]'}`}>
                 <div className="flex items-start gap-2"><p className="line-clamp-2 min-w-0 flex-1 text-[13px] leading-5">{card.question}</p><PractisedCount count={card.practiced} /></div>
                 {(noAnswer(card) || card.gap || card.author === 'user' || card.origin === 'user') && <p className="mt-1 flex flex-wrap gap-x-2 text-[10px]">
                   {noAnswer(card) && <span className="text-amber-500">no answer</span>}{card.gap && <span className="text-sky-200">honest gap</span>}{card.origin === 'user' ? <span className="text-white/45">added by you</span> : card.author === 'user' && <span className="text-white/45">edited by you</span>}</p>}

@@ -756,4 +756,47 @@ export default [
       });
     },
   },
+  {
+    name: 'general qa render: dragging a row or Alt with an arrow moves the question and keeps the shown card',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        let current = CARDS();
+        const moves = [];
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded(current),
+          moveGeneralQaCard: async args => {
+            moves.push(args);
+            const moved = current.find(item => item.id === args.cardId);
+            const rest = current.filter(item => item !== moved);
+            rest.splice(rest.findIndex(item => item.id === args.targetId) + (args.after ? 1 : 0), 0, moved);
+            current = rest;
+            return loaded(current);
+          },
+        };
+        const root = await mountView(bundle, window);
+        const ids = () => options(window).map(item => item.id.replace('general-qa-option-', ''));
+        const data = new Map();
+        const dataTransfer = { get types() { return [...data.keys()]; }, setData: (type, value) => data.set(type, value), getData: type => data.get(type) || '' };
+        const drag = async (element, type, clientY = 0) => {
+          const event = new window.Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperties(event, { dataTransfer: { value: dataTransfer }, clientY: { value: clientY } });
+          await act(bundle, async () => { element.dispatchEvent(event); });
+        };
+        try {
+          await drag(options(window)[0], 'dragstart');
+          // jsdom rows have no size, so any point below the top counts as the lower half.
+          await drag(options(window)[2], 'dragover', 5);
+          await drag(options(window)[2], 'drop', 5);
+          await settle(bundle);
+          assert(JSON.stringify(moves[0]) === JSON.stringify({ cardId: 'g1', targetId: 'g3', after: true }), `the drop asks for the move, got ${JSON.stringify(moves[0])}`);
+          assert(ids().join() === 'g2,g3,g1,g4', `the list shows the new order, got ${ids()}`);
+          assert(detail(window).querySelector('h3').textContent === 'Tell me about yourself.', 'the shown card is unchanged');
+          const list = window.document.querySelector('[role="listbox"]');
+          await act(bundle, async () => { list.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true })); });
+          await settle(bundle);
+          assert(ids().join() === 'g2,g1,g3,g4', `Alt+Up moves the shown card, got ${ids()}`);
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
 ];

@@ -273,7 +273,9 @@ are in `src/components/QaCards.jsx`.
 - **One set for every interview** (`interview-helper-qa/foundation.json`, internal
   scope `foundation`), not part of any interview: deleting an interview never
   touches it. Its own IPC channels need no interview: `load-general-qa`,
-  `save/add/delete-general-qa-card`, `clear-general-qa-cards`,
+  `save/add/delete-general-qa-card`, `move-general-qa-card` (a row dragged
+  in the list, or Alt+Up/Down, is saved just before or after another card),
+  `clear-general-qa-cards`,
   `undo-clear-general-qa-cards`,
   `generate-general-qa`, `cancel-general-qa`.
 - **Generate needs career data only.** The page's "Career data" choice lists the

@@ -200,6 +200,7 @@ const tests = [
       assert.deepEqual(pick(await api.saveGeneralQaCard({ card: { id: 'g-1' }, nodeId: 'n', scope: 'company' })), ['save-general-qa-card', { card: { id: 'g-1' } }]);
       assert.deepEqual(pick(await api.addGeneralQaCard({ card: { question: 'Q?' }, extra: 1 })), ['add-general-qa-card', { card: { question: 'Q?' } }]);
       assert.deepEqual(pick(await api.deleteGeneralQaCard({ cardId: 'g-1', nodeId: 'n' })), ['delete-general-qa-card', { cardId: 'g-1' }]);
+      assert.deepEqual(pick(await api.moveGeneralQaCard({ cardId: 'g-1', targetId: 'g-2', after: 'yes', nodeId: 'n' })), ['move-general-qa-card', { cardId: 'g-1', targetId: 'g-2', after: false }]);
       assert.deepEqual(pick(await api.clearGeneralQaCards({ scope: 'company' })), ['clear-general-qa-cards', {}]);
       const snapshotId = 'a'.repeat(64);
       assert.deepEqual(pick(await api.generateGeneralQa({ snapshotId, runId: 'interview-general-1', replace: true, nodeId: 'n' })), ['generate-general-qa', { snapshotId, runId: 'interview-general-1', replace: true }]);

@@ -104,6 +104,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const { card } = args || {};
     return ipcRenderer.invoke('add-general-qa-card', { card });
   },
+  moveGeneralQaCard: (args) => {
+    const { cardId, targetId, after } = args || {};
+    return ipcRenderer.invoke('move-general-qa-card', { cardId, targetId, after: after === true });
+  },
   deleteGeneralQaCard: (args) => {
     const { cardId } = args || {};
     return ipcRenderer.invoke('delete-general-qa-card', { cardId });

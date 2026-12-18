@@ -601,6 +601,27 @@ export async function addInterviewQaCard({ userDataPath, nodeId, scope, card }) 
   });
 }
 
+/**
+ * Puts one card just before or after another, as dragged in the list. Relative to a neighbour rather than a
+ * whole new order, so a card added meanwhile is never lost and a filtered list can be rearranged too.
+ */
+export async function moveInterviewQaCard({ userDataPath, nodeId, scope, cardId, targetId, after = false }) {
+  assertScope(scope);
+  return locked(userDataPath, scope, nodeId, async () => {
+    const store = await readStore(userDataPath, scope, nodeId);
+    const card = store.cards.find(item => item.id === cardId);
+    const rest = store.cards.filter(item => item !== card);
+    const at = rest.findIndex(item => item.id === targetId);
+    if (!card || (at < 0 && targetId !== cardId)) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
+    if (at >= 0) {
+      rest.splice(at + (after ? 1 : 0), 0, card);
+      store.cards = rest;
+      await writeStore(userDataPath, scope, nodeId, store);
+    }
+    return section(store, scope);
+  });
+}
+
 export async function deleteInterviewQaCard({ userDataPath, nodeId, scope, cardId }) {
   assertScope(scope);
   return locked(userDataPath, scope, nodeId, async () => {
