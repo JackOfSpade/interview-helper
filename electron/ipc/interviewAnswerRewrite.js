@@ -2,7 +2,8 @@
  * A new answer for one saved Q&A card, leaving its question and every other card as they are.
  * One AI call on the `qa-answer-rewrite` stage, under the answer writer's truth rules.
  */
-import { buildInterviewAnswerEvidence, CAREER_TRUTH_RULES } from './interviewAnswerBank.js';
+import { buildInterviewAnswerEvidence, CAREER_TRUTH_RULES, LATEST_JOB_RULE } from './interviewAnswerBank.js';
+import { latestJobSnapshot } from './careerText.js';
 import { wrapUntrustedText } from './promptSafety.js';
 
 export const INTERVIEW_ANSWER_REWRITE_STAGE = 'qa-answer-rewrite';
@@ -29,7 +30,8 @@ export function interviewAnswerRewritePrompt({ question, answer = '', evidence =
   const again = noAnswerYet ? '' : `
 The candidate asked for this answer to be written again.${passed.length ? '' : ' Give a genuinely different take from the current one where the career text allows: another piece of work, another angle, a different way in or a tighter telling. Choose whichever serves the question best.'}`;
   return `Write one new ready-to-say answer to the interview question below, for the candidate to rehearse and then edit.${again}
-${CAREER_TRUTH_RULES}${passed.length ? PASSED_ON_RULES : ''}${others.length ? SIBLING_RULES : ''}
+${CAREER_TRUTH_RULES}
+${LATEST_JOB_RULE}${passed.length ? PASSED_ON_RULES : ''}${others.length ? SIBLING_RULES : ''}
 Write word-for-word spoken first-person sentences. One or two short paragraphs, or an opening line followed by "- " points or "1. " steps, whichever suits the question. No headings, labels or notes, and no longer than a person would say in about a minute and a half.
 ${job ? 'This answer is for a particular job. A statement about the company or role comes only from the job listing below or from the current answer.' : 'This answer is used in every interview, so name no company or role being applied to.'}
 Return JSON {"answer":"..."}.
@@ -72,7 +74,7 @@ export function validateInterviewAnswerRewrite(value, { sources = [] } = {}) {
 /** One AI call; resolves to the new answer text. `snapshot` is the candidate's career data. */
 export async function generateInterviewAnswerRewrite({ question, answer, snapshot, company = '', listingText = '', passedOn = [], siblings = [], callText, signal } = {}) {
   if (typeof callText !== 'function') throw new TypeError('Regenerating an answer needs the AI transport.');
-  const evidence = buildInterviewAnswerEvidence({ snapshot });
+  const evidence = buildInterviewAnswerEvidence({ snapshot: latestJobSnapshot(snapshot) });
   const sources = [...evidence.map(item => item.text), ...evidence.map(item => JSON.stringify(item.roleContext || '')), answer, question, listingText];
   const earlier = [answer, ...passedOn].filter(item => typeof item === 'string' && item.trim());
   const check = value => {

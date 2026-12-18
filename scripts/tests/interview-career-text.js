@@ -4,7 +4,7 @@ import path from 'node:path';
 import { assert } from './testHelpers.js';
 import {
   careerDataFromCareerSnapshot, careerSnapshotStorageRoot, careerTextCandidateName, careerTextEvidence,
-  careerTextSnapshotId, importCareerTextFiles, readPinnedCareerSnapshot, storeCareerText,
+  careerTextSnapshotId, importCareerTextFiles, latestJobSnapshot, readPinnedCareerSnapshot, storeCareerText,
 } from '../../electron/ipc/careerText.js';
 
 const P = 'interview career text: ';
@@ -24,6 +24,18 @@ const SAMPLE = [
 ];
 
 export default [
+  { name: `${P}answer writing leaves out every job before the most recent one`, run() {
+    const items = careerTextEvidence(one([
+      '## Education', '*2014 – 2018*', 'Computer science degree.',
+      '## Work', '### Engineer', '**Old Co**', '*May 2019 – April 2021*', '- Old work.',
+      '### Engineer', '**New Co**', '*May 2021 – June 2026*', '- New work.',
+      '## Skills', '- Python',
+    ].join('\n')));
+    const kept = latestJobSnapshot({ profile: { roles: [], otherEvidence: items } }).profile.otherEvidence.map(item => item.text).join('\n');
+    assert(kept.includes('New work.') && kept.includes('degree') && kept.includes('Python'), kept);
+    assert(!kept.includes('Old'), kept);
+    assert(items.some(item => item.text.includes('Old work.')), 'the full career data keeps every job');
+  } },
   { name: `${P}markdown headings become context and list items split into pieces`, run() {
     const items = careerTextEvidence(SAMPLE);
     const texts = items.map(item => item.text);

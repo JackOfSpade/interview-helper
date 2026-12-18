@@ -71,6 +71,26 @@ const URL_ONLY = /^\s*(?:[\w ]{0,20}:\s*)?(?:https?:\/\/|www\.)\S+\s*$/iu;
 const isContactLine = line => EMAIL.test(line) || URL_ONLY.test(line) || (PHONE.test(line) && line.replace(/[^\p{L}]/gu, '').length < 24);
 const safeText = value => value.replace(/[^\P{Cc}\t\n]/gu, ' ').replace(/\p{Cf}/gu, '');
 
+// -------------------------------------------------------- the latest job --
+
+const MONTH = '(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?\\s+|\\d{1,2}[/.])?';
+const DATE_RANGE = new RegExp(`\\b${MONTH}((?:19|20)\\d{2})\\s*(?:[-–—]|\\bto\\b)\\s*(?:(${MONTH})((?:19|20)\\d{2})|(present|current|now)\\b)`, 'iu');
+// Dated sections that are not jobs.
+const NOT_A_JOB = /\b(?:education|certifications?|volunteer\w*|projects?|timeline)\b/iu;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** A sortable end of the date range a heading or a short line of its own states; 0 when it states none. */
+function rangeEnd(line) {
+  const value = stripMarks(line).replace(/^[*_]+|[*_]+$/gu, '');
+  if (value.length > 100 || LIST_ITEM.test(line)) return 0;
+  const found = DATE_RANGE.exec(value);
+  if (!found) return 0;
+  if (found[4]) return Infinity;
+  const month = (found[2] || '').trim().toLowerCase();
+  const index = /^\d/u.test(month) ? parseInt(month, 10) : MONTHS.indexOf(month.slice(0, 3)) + 1;
+  return Number(found[3]) * 100 + (index || 12);
+}
+
 /**
  * Splits career text into pieces a spoken answer can cite: one per list item or
  * paragraph. Each piece starts with the headings above it (for a job, usually
@@ -78,6 +98,7 @@ const safeText = value => value.replace(/[^\P{Cc}\t\n]/gu, ' ').replace(/\p{Cf}/
  */
 export function careerTextEvidence(sources) {
   const items = [];
+  const jobs = new Set();
   for (const [sourceIndex, source] of cleanSources(sources).entries()) {
     const headings = [];
     let paragraph = [];
@@ -88,7 +109,15 @@ export function careerTextEvidence(sources) {
       const above = context();
       let prefix = above.join('\n');
       if (prefix.length > MAX_CONTEXT_CHARS) prefix = above.at(-1).slice(0, MAX_CONTEXT_CHARS);
-      items.push({ source: sourceIndex, name: source.name, context: prefix, body: text.slice(0, MAX_ITEM_CHARS) });
+      items.push({ source: sourceIndex, name: source.name, context: prefix, body: text.slice(0, MAX_ITEM_CHARS), sections: [...headings] });
+    };
+    // The section a date range sits in is one job.
+    const dated = line => {
+      const end = rangeEnd(line);
+      const section = headings.at(-1);
+      if (!end || !section || headings.some(item => NOT_A_JOB.test(item.text))) return;
+      section.end = Math.max(section.end || 0, end);
+      jobs.add(section);
     };
     const flush = () => { if (paragraph.length) { push(paragraph); paragraph = []; } };
     for (const raw of safeText(source.text).split('\n')) {
@@ -101,9 +130,10 @@ export function careerTextEvidence(sources) {
         const level = heading ? heading[1].length : 7;
         while (headings.length && headings.at(-1).level >= level) headings.pop();
         const text = stripMarks(heading ? heading[2] : bold[1]);
-        if (text && !isContactLine(text)) headings.push({ level, text });
+        if (text && !isContactLine(text)) { headings.push({ level, text }); dated(text); }
         continue;
       }
+      dated(line.trim());
       const listItem = LIST_ITEM.exec(line);
       if (listItem) { flush(); paragraph = [listItem[1]]; continue; }
       // An indented line continues the list item or paragraph above it.
@@ -111,13 +141,15 @@ export function careerTextEvidence(sources) {
     }
     flush();
   }
+  const latest = Math.max(0, ...[...jobs].map(job => job.end));
+  for (const item of items) item.earlierJob = item.sections.some(section => jobs.has(section) && section.end < latest);
   // A very long document: join neighbours under the same headings until it fits.
   let packed = items;
   while (packed.length > MAX_ITEMS) {
     const next = [];
     for (const item of packed) {
       const last = next.at(-1);
-      if (last && !last.joined && last.source === item.source && last.context === item.context && last.body.length + item.body.length + 1 <= MAX_ITEM_CHARS) {
+      if (last && !last.joined && last.source === item.source && last.context === item.context && last.earlierJob === item.earlierJob && last.body.length + item.body.length + 1 <= MAX_ITEM_CHARS) {
         last.body = `${last.body}\n${item.body}`; last.joined = true;
       } else next.push({ ...item, joined: false });
     }
@@ -130,7 +162,19 @@ export function careerTextEvidence(sources) {
     label: (item.context.split('\n').at(-1) || item.name).slice(0, 200),
     text: item.context ? `${item.context}\n${item.body}` : item.body,
     evidenceSegmentIds: [],
+    ...(item.earlierJob ? { earlierJob: true } : {}),
   }));
+}
+
+/**
+ * The snapshot as answer writing sees it: without the pieces of any job before
+ * the most recent one. Everything that is not a job (education, skills,
+ * projects) stays, and piece ids do not change.
+ */
+export function latestJobSnapshot(snapshot) {
+  const pieces = snapshot?.profile?.otherEvidence;
+  if (!Array.isArray(pieces)) return snapshot;
+  return { ...snapshot, profile: { ...snapshot.profile, otherEvidence: pieces.filter(item => !item?.earlierJob) } };
 }
 
 /** The person's name when the text states it plainly near the top; otherwise ''. */

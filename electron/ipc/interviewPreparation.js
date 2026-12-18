@@ -37,6 +37,7 @@ import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
 import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQa, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, moveInterviewQaCard, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer } from './interviewQaStore.js';
 import { generateInterviewAnswerRewrite } from './interviewAnswerRewrite.js';
+import { latestJobSnapshot } from './careerText.js';
 import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
 import { createQuestionHistory } from '../practiceCall/questionHistory.js';
@@ -1169,7 +1170,7 @@ export async function buildInterviewPreparedAnswers({ brief, snapshotId, canonic
   throwIfAborted(signal);
   if (!bundle || !snapshot || snapshot.snapshotId !== snapshotId
     || sha256(stable(bundle.digests)) !== brief.inputs.applicationArtifactDigest) throw new Error('Interview answer inputs are unavailable.');
-  const context = { snapshot, brief, bundle, canonicalJobUrl, bundleArtifactId };
+  const context = { snapshot: latestJobSnapshot(snapshot), brief, bundle, canonicalJobUrl, bundleArtifactId };
   return writeInterviewAnswerCards({ context, sets, savedGeneral, callText, signal, onValidationRound });
 }
 
@@ -1512,7 +1513,7 @@ export async function buildInterviewGeneralAnswers({ snapshotId, userDataPath, s
   const snapshot = await loadSnapshot({ snapshotId, userDataPath });
   throwIfAborted(signal);
   if (!snapshot || snapshot.snapshotId !== snapshotId) throw new Error('General Q&A career data is unavailable.');
-  const { bank } = await writeInterviewAnswerCards({ context: { snapshot }, sets: ['general'], callText, signal, onValidationRound });
+  const { bank } = await writeInterviewAnswerCards({ context: { snapshot: latestJobSnapshot(snapshot) }, sets: ['general'], callText, signal, onValidationRound });
   return { bank: { cards: bank.cards, evidence: bank.evidence } };
 }
 
@@ -1977,6 +1978,12 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   };
   // A preparation saved while both Q&A tabs held cards is research only: it has no answer set,
   // so it is reused only while no tab is empty (an empty tab needs answers to be written).
+  const citesEarlierJob = async (bank, snapshotId, userDataPath) => {
+    const snapshot = await loadCareer({ snapshotId, userDataPath }).catch(() => null);
+    const pieces = snapshot?.profile?.otherEvidence || [];
+    const earlier = new Set(pieces.filter(item => item.earlierJob).map(item => item.id));
+    return (bank?.evidence || []).some(item => earlier.has(item.entityId));
+  };
   const reusePrepared = async (args, { needsAnswers = false, scopes = [] } = {}) => {
     try {
       const saved = JSON.parse(await fs.promises.readFile(await preparedIndexFile(args), 'utf8'));
@@ -1987,6 +1994,8 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
         || brief.inputs.applicationArtifactId !== args.bundleArtifactId) return null;
       const bank = await loadAnswers({ brief, briefRecordId: saved.briefRecordId, userDataPath });
       // An answer set written for one tab holds nothing for the other: a tab that is empty now needs its own.
+      // A set written from an earlier job is not reused to fill a tab: it is written again.
+      if (needsAnswers && await citesEarlierJob(bank, args.snapshotId, userDataPath)) return null;
       if (bank?.cards?.length && scopes.every(scope => bank.cards.some(card => interviewQaSetOf(card) === scope))) {
         return { brief, briefRecordId: saved.briefRecordId, answerBankAvailable: true, answerCardCount: bank.cards.length, reused: true, bank };
       }

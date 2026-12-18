@@ -259,6 +259,21 @@ verified facts).
   fact-check. The host's own checks on a card (citations, numbers, card shape)
   and up to two repair rounds remain.
 
+## Answers draw on the most recent job only (2026-12-18, owner's request)
+
+Prepare, General Q&A Generate, Write answer and Regenerate answer see the career
+data without any job before the most recent one (`latestJobSnapshot` in
+`careerText.js`); education, skills and personal projects stay, and the truth
+rules are unchanged. A job is the heading section that holds a date range
+(`May 2023 – June 2026`, or ending in Present); the one that ends latest is kept,
+and jobs that are both current are both kept. Career text whose jobs have no
+headings or date ranges cannot be split, so there only the writer's prompt rule
+(`LATEST_JOB_RULE`) applies, as it does to earlier jobs named in a résumé or an
+existing answer, and to career data compiled before the split. A saved answer set that cites an earlier job is not reused to
+fill an empty tab. Saved cards change only when written again. Practice
+interviewers, Suggest a reply and replay examples still get the whole text.
+Unit-tested only; no generated answer has been checked.
+
 ## Saved Q&A
 
 **General Q&A has its own page (2026-12-09, owner's request).** General
