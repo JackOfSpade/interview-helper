@@ -2285,6 +2285,22 @@ test('chat is accepted without an answer while the interviewer is leaving, and i
   assert.deepEqual(typed, ['before']);
 });
 
+test('a pasted picture reaches the engine whole and the window small, and is refused when it is not one', async () => {
+  const sent = [];
+  const { service } = await liveCall({ deps: {
+    engineFactory: () => ({ start() {}, hangUp() {}, state: () => ({ transcript: [], elapsedMs: 0 }), typed: (text, options) => { sent.push({ text, images: options.images }); } }),
+  } });
+  await service.start(ARGS);
+  await service.answer();
+  const image = { mediaType: 'image/png', data: 'QUJD', thumb: 'data:image/jpeg;base64,QUJD' };
+  const state = service.sendChat('', { images: [image] });
+  assert.deepEqual(state.chat.map(item => [item.text, item.images]), [['', [image.thumb]]]);
+  assert.deepEqual(sent, [{ text: '', images: [{ mediaType: 'image/png', data: 'QUJD' }] }]);
+  assert.throws(() => service.sendChat('x', { images: [{ ...image, mediaType: 'image/svg+xml' }] }), TypeError);
+  assert.throws(() => service.sendChat('x', { images: Array(5).fill(image) }), TypeError);
+  assert.throws(() => service.sendChat('', { images: [] }), TypeError);
+});
+
 test('showReplay enters the replay phase for a call and is refused while a call is live', async () => {
   const idle = await liveCall();
   const state = idle.service.showReplay('call-9');

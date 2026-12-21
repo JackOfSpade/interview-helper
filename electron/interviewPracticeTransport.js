@@ -88,7 +88,7 @@ export async function createInterviewerSession(config = {}, { spawn = nodeSpawn 
       if (!/^READY\.?$/i.test(reply)) throw error('TRANSPORT_INVALID_RESPONSE');
       return { reply };
     },
-    async turn(message, { signal, onDelta } = {}) {
+    async turn(message, { signal, onDelta, images } = {}) {
       if (closed || signal?.aborted) throw cancelled();
       if (!warm) throw error('TRANSPORT_UNAVAILABLE');
       const parser = createReplyStreamParser();
@@ -111,7 +111,11 @@ export async function createInterviewerSession(config = {}, { spawn = nodeSpawn 
         onDelta?.(delta);
         take(delta);
       };
-      const result = await warm.request(message, signal, onEvent);
+      // Pictures the candidate pasted into the chat go ahead of the words, as content blocks.
+      const content = images?.length
+        ? [...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })), { type: 'text', text: message }]
+        : message;
+      const result = await warm.request(content, signal, onEvent);
       const totalMs = performance.now() - startedAt;
       if (!sawDelta) {
         // No partial events (older CLI): the whole reply arrives at once.

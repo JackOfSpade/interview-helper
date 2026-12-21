@@ -343,6 +343,9 @@ export function createPracticeCallEngine({
   let turnStartMs = -Infinity;
   let volatileClampedTurn = null; // the turn start a 'volatile-clamped' event was last sent for: one per turn
   let speechSplit = null; // where a new answer begins inside a sentence the recogniser is still hearing (splitSpeech)
+  // Pasted pictures the interviewer has not been sent yet: { mediaType, data, owesTurn } (owesTurn: sent with no words,
+  // so no line of the candidate's will bring on the reply that looks at it).
+  let pendingImages = [];
   let pendingTyped = []; // sent messages not yet committed: { text, generated } (generated: written by Suggest a reply)
   let padText = ''; // the candidate's current pad text (capped)
   let padSent = ''; // the pad text the main session last received (set when a reply is delivered)
@@ -629,6 +632,11 @@ export function createPracticeCallEngine({
     padDirtySince = padDirty ? padSentAt : null;
   }
 
+  /** The interviewer has now been sent these pictures. */
+  function markPicturesReceived(reply) {
+    if (reply.pictures.length) pendingImages = pendingImages.filter(image => !reply.pictures.includes(image));
+  }
+
   /**
    * A typed turn is answered: the sent messages still queued are let go. Without a voice they are in the turn already;
    * with one they were never spoken (speakTyped takes what it says), so their chat entries are marked unsaid.
@@ -657,6 +665,7 @@ export function createPracticeCallEngine({
     clearLiveAnswer();
     markNotesDelivered(reply);
     if (reply.padSnapshot !== null) markPadReceived(reply);
+    markPicturesReceived(reply);
     if (reply.wait !== null) noteWait(reply);
   }
 
@@ -669,7 +678,7 @@ export function createPracticeCallEngine({
     // Watched in silence: it left no trace, but it did see the text. A line the main session itself answered with <listen/>
     // showed it the pad too (call-mwvfxv2u: the same pad went out again as a progress look under a second later); the
     // quick reaction's own <listen/> did not, as it never gets the pad.
-    if (reply.padProgress || (kind === 'listen' && reply.mainListen)) markPadReceived(reply);
+    if (reply.padProgress || (kind === 'listen' && reply.mainListen)) { markPadReceived(reply); markPicturesReceived(reply); }
     // The main has been told once that its previous reply was not spoken: a <listen/> is not a lost reply, so the note is
     // not repeated on every later look (found 2026-11-21: 11 looks in a row carried it).
     if (notSpoken && reply.used?.notSpoken) notSpoken = false;
@@ -803,7 +812,7 @@ export function createPracticeCallEngine({
       id: generation, utteranceId: newId(), immediate, greeting, typed, candidates, respeculated, specTokens,
       mainSentences: [], positionAt: null, startTimer: null, finishTimer: null, audioBytes: 0,
       commitDue: immediate, committed: false, done: false, silent: false, gotAudio: false,
-      buffered: [], words: [], parts: [], chats: [], controls: [], deliveredControls: 0, padSnapshot: null, endCall: false,
+      buffered: [], words: [], parts: [], chats: [], controls: [], deliveredControls: 0, padSnapshot: null, pictures: [], endCall: false,
       voiceDone: false, finishCalled: false, endSent: false,
       gateOpen: immediate, gateTimer: null, voiceQueue: [], voiceCharsSent: 0, finishDeferred: false,
       mainDone: false, mainListen: false, mainPass: false, mainForwarded: 0,
@@ -880,6 +889,9 @@ export function createPracticeCallEngine({
         ...(!reply.padProgress && padTypingNow() ? { padTyping: true } : {}),
         ...(!reply.padProgress && !padTypingNow() && padHalted() ? { padHalted: true } : {}),
       };
+      reply.pictures = pendingImages.slice();
+      if (reply.pictures.length) base.pictures = reply.pictures.length;
+      for (const image of reply.pictures) image.owesTurn = false; // one reply is made for it, never a loop of them
       reply.padSnapshot = padText;
       reply.padCarried = padText !== padSent && pausedAck === null;
       reply.turnBase = base;
@@ -888,11 +900,11 @@ export function createPracticeCallEngine({
       // Nor does a cut-in: the interviewer is taking the floor, not reacting to a finished answer.
       // Nor a line said while the candidate is still typing: a reaction is the interviewer taking the floor, and the
       // candidate stops typing to listen. Whether to speak into their work at all is the main reply's call.
-      const withOpener = !reply.checkIn && !reply.padProgress && !handover && !cutInCheck && !base.padTyping;
+      const withOpener = !reply.checkIn && !reply.padProgress && !handover && !cutInCheck && !base.padTyping && !(base.pictures && !text);
       reply.pausedAck = pausedAck;
       reply.messages = {
         // The short opening reaction never needs the pad's code or the unheard rest of a cut-off reply, so only the main message carries them.
-        ...(withOpener ? { opener: formatTurn({ ...base, ...(base.interruption ? { interruption: { heardText: base.interruption.heardText } } : {}), padText: undefined, unknownScreen: undefined, lastSpoken: lastSpoken(), audioHint: hint, recentReactions: recentReactions.slice(), ...(speakers && floor !== leadId && castMember(floor) ? { reactingAs: { name: castMember(floor).name, role: castMember(floor).role } } : {}) }) } : {}),
+        ...(withOpener ? { opener: formatTurn({ ...base, ...(base.interruption ? { interruption: { heardText: base.interruption.heardText } } : {}), padText: undefined, pictures: 0, unknownScreen: undefined, lastSpoken: lastSpoken(), audioHint: hint, recentReactions: recentReactions.slice(), ...(speakers && floor !== leadId && castMember(floor) ? { reactingAs: { name: castMember(floor).name, role: castMember(floor).role } } : {}) }) } : {}),
       };
       if (!withOpener) reply.openerSettled = true;
     }
@@ -1627,7 +1639,7 @@ export function createPracticeCallEngine({
    * One session turn with a deadline: a turn that has produced no output by turnTimeoutMs is aborted and rejected
    * (even by a session that ignores the signal), with `state.timedOut` set so the caller can tell it from a cancel.
    */
-  function guardedTurn(session, message, parentSignal, onDelta) {
+  function guardedTurn(session, message, parentSignal, onDelta, images = []) {
     const control = new AbortController();
     const state = { timedOut: false };
     let timer = null;
@@ -1655,6 +1667,7 @@ export function createPracticeCallEngine({
       run = Promise.resolve(session.turn(message, {
         signal: control.signal,
         onDelta: delta => { armTimer(); onDelta?.(delta); },
+        ...(images.length ? { images: images.map(({ mediaType, data }) => ({ mediaType, data })) } : {}),
       }));
     } catch (error) { run = Promise.reject(error); }
     return { state, promise: Promise.race([run, gone]).finally(() => { over = true; stopTimer(); }) };
@@ -1855,7 +1868,7 @@ export function createPracticeCallEngine({
       };
       try {
         guard = guardedTurn(live.main, reply.messages.main, reply.ctl.main.signal,
-          delta => { if (current === reply) { fed = true; take(parser.push(delta)); } });
+          delta => { if (current === reply) { fed = true; take(parser.push(delta)); } }, reply.pictures);
         const result = await guard.promise;
         if (current !== reply) return;
         if (!fed) take(parser.push(String(result?.text ?? '')));
@@ -2201,6 +2214,7 @@ export function createPracticeCallEngine({
       // pad note, so it leaves the text owed for the next turn.
       markPadReceived(reply);
     }
+    markPicturesReceived(reply);
     if (reply.candidates.length) { candidateSpoke = false; clearLiveAnswer(); }
     if (reply.liveLook && cutEntry) openLiveCut(reply, cutEntry, fromMs);
     if (reply.parts.length) {
@@ -2931,6 +2945,8 @@ export function createPracticeCallEngine({
     if (paused || phase !== 'listening' || typingNow || speaking || current || said || injecting || named.spec || named.commit) return;
     // A typed line held back for an interviewer who was then stopped is said now.
     if (injectQueue.length) { startInject(); return; }
+    // A picture sent with no words is looked at once nobody else has the floor.
+    if (pendingImages.some(image => image.owesTurn)) { beginTurn({ typed: true, channel: 'chat', immediate: true }); return; }
     // A quiet look that something held off when it was due (typing, a reply in flight) is due again now.
     if (listenedText !== null && !quietRelookUsed && named.quietRelook === null) armQuietRelook();
     if (maybeSendPadProgress()) return;
@@ -4147,17 +4163,29 @@ export function createPracticeCallEngine({
 
   // ---- chat and typing ------------------------------------------------------
   /** A sent chat message. `generated`: the text was written by Suggest a reply (spoken, heard, counted and judged like any answer). */
-  function typed(value, { generated = false, chatId = null } = {}) {
+  function typed(value, { generated = false, chatId = null, images = [] } = {}) {
     const text = String(value ?? '').trim();
     // Only the shortcut resumes: a message typed during a pause is refused. A generated line (the wand) is the exception
     // when the voice goes through the microphone: it is made now and held, so it is ready the moment the call resumes.
-    if (!text || (paused && !quiet && !(generated === true && injectMode()))) return false;
+    if ((!text && !images.length) || (paused && !quiet && !(generated === true && injectMode()))) return false;
     // Muted, nothing the candidate says goes out, a line in their AI voice no more than their own voice.
-    if (muted) return false;
+    if (muted && text) return false;
     // A message of their own, or a wand line whose voice cannot say when it is ready, ends the wand's quiet pause; its
     // line through the microphone ends it once its voice is made.
     if (quiet && !(generated === true && injectMode())) endQuiet();
     // chatId: the window's chat entry for this message, so a line cut short can be cut short there too.
+    if (images.length && phase !== 'ended') {
+      pendingImages.push(...images.map(image => ({ mediaType: image.mediaType, data: image.data, owesTurn: !text })));
+      const note = images.length > 1 ? `[Shared ${images.length} pictures in the chat]` : '[Shared a picture in the chat]';
+      timedEntry({ speaker: 'candidate', channel: 'chat', picture: true, text: note }, helperTimelineMs());
+    }
+    if (!text) {
+      disarm('silence');
+      disarm('typing');
+      typingNow = false;
+      armSilence();
+      return true;
+    }
     queueTyped({ text, generated: generated === true, ...(chatId != null ? { chatId: String(chatId) } : {}) });
     return true;
   }

@@ -81,7 +81,7 @@ function startedText(value) {
  */
 export function candidateAnswerKinds(transcript) {
   const turns = Array.isArray(transcript) ? transcript : [];
-  const own = turns.filter(turn => turn?.speaker === 'candidate' && !turn.acknowledgement);
+  const own = turns.filter(turn => turn?.speaker === 'candidate' && !turn.acknowledgement && !turn.picture);
   const typed = own.filter(turn => turn.channel === 'chat' && turn.voiced !== true).length;
   const spoken = own.length - typed;
   const live = own.filter(turn => turn.channel !== 'chat' && turn.voiced !== true).length;

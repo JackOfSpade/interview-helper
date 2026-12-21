@@ -567,8 +567,7 @@ export function formatTurnMessage({
   elapsedMs, candidateText, acknowledgements = [], interruption = null, silenceMs = null,
   notSpoken = false, acknowledgement = '', lastSpoken, typing = false, channel,
   audioHint = null, voiceNote = null, pausedAck = null, spokenText = '', joined = [], presence = null, absentHandover = [], unknownSpeaker = false, unknownScreen = [],
-  padText, padProgress = null, carryOn = false, padTyping = false, padHalted = false, silenceCheck = null, lastCall = false, stillSpeaking = false, mostRecent = '', cutInBy = null, quietMs = null, recentReactions = [], reactingAs = null, ackSpeaker = null,
-} = {}) {
+  padText, padProgress = null, carryOn = false, padTyping = false, padHalted = false, silenceCheck = null, lastCall = false, stillSpeaking = false, mostRecent = '', cutInBy = null, quietMs = null, recentReactions = [], reactingAs = null, ackSpeaker = null, pictures = 0 } = {}) {
   const seconds = Math.max(0, Math.floor((Number(elapsedMs) || 0) / 1000));
   const parts = [`[elapsed ${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}]`];
   if (text(audioHint)) parts.push(text(audioHint));
@@ -615,6 +614,7 @@ export function formatTurnMessage({
   else if (silent) parts.push(`[candidate silent ${Math.round(silenceMs / 1000)}s${check}]`);
   if (silent && !carryOn && lastCall === true) parts.push('[This is the last check-in: the system drops the line right after this reply if the candidate still says nothing. If you are going to close the call, do it now, in whichever way you would leave a line that answers nothing (no words at all, or a short line), and end the reply with <end-call/>.]');
   if (typing) parts.push('[candidate is typing in chat]');
+  if (pictures > 0) parts.push(`[The candidate posted ${pictures > 1 ? `${pictures} pictures` : 'a picture'} in the call chat, attached to this message. Look, and take it however you would as the interviewer on this call.]`);
   if (typeof padText === 'string') parts.push(padNote(padText));
   if (padTyping) parts.push('[coding pad: the candidate is still typing as this line ends]');
   else if (padHalted) parts.push('[coding pad: the candidate stopped typing when an interviewer began speaking over their work and has not typed since, so the pad is as they left it]');
@@ -629,7 +629,7 @@ export function formatTurnMessage({
   // The handover turn answers no candidate, so it has no Candidate line unless something was said or typed.
   const handoverOnly = (absent.length > 0 || unknownSpeaker || unknownScreenRefs.length > 0) && !text(candidateText) && !text(spokenText);
   if (!silent && !progress && !handoverOnly && stillSpeaking) parts.push('[The candidate is still speaking. This is what you have heard so far; more is coming.]');
-  if (!silent && !progress && !handoverOnly) parts.push(`${channel === 'chat' ? 'Candidate (typed in chat)' : 'Candidate'}: '${candidateText ?? ''}'`);
+  if (!silent && !progress && !handoverOnly && !(pictures > 0 && !text(candidateText))) parts.push(`${channel === 'chat' ? 'Candidate (typed in chat)' : 'Candidate'}: '${candidateText ?? ''}'`);
   // Only on a live look: the last sentence heard, and who would cut in now and for what reason.
   if (stillSpeaking && !silent && !progress && !handoverOnly) {
     if (text(mostRecent)) parts.push(`[Most recent: '${text(mostRecent)}']`);

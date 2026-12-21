@@ -67,7 +67,7 @@ function mergedSpanMs(spans, pauseSpans) {
 }
 
 // A line spoken on the call in the candidate's voice is a spoken answer; only an unvoiced chat line is typed.
-const isTypedLine = entry => entry?.channel === 'chat' && entry.voiced !== true;
+const isTypedLine = entry => entry?.channel === 'chat' && entry.voiced !== true && !entry.picture;
 
 /**
  * Measured turns from the ear, keyed by the spoken candidate transcript entry they overlap

@@ -38,8 +38,8 @@ const cancelError = () => Object.assign(new Error('CANCELLED'), { name: 'AbortEr
 function fakeSession(kind) {
   const session = { kind, calls: [], closed: false };
   session.close = () => { session.closed = true; };
-  session.turn = (message, { signal, onDelta } = {}) => new Promise((resolve, reject) => {
-    const call = { message, signal, onDelta, resolve, reject, settled: false };
+  session.turn = (message, { signal, onDelta, images } = {}) => new Promise((resolve, reject) => {
+    const call = { message, images, signal, onDelta, resolve, reject, settled: false };
     session.calls.push(call);
     signal?.addEventListener('abort', () => { if (!call.settled) { call.settled = true; reject(cancelError()); } });
   });
@@ -766,6 +766,46 @@ test('a typed message answered with pass ends silent with the typed entry kept',
   assert.equal(rig.engine.state().phase, 'listening');
   assert.equal(rig.opsOf('play').filter(item => item.id === 'utt2').length, 0);
   assert.deepEqual(rig.engine.state().transcript.filter(entry => entry.speaker === 'candidate').map(entry => [entry.channel, entry.text]), [['chat', 'thanks']]);
+});
+
+const picture = { mediaType: 'image/png', data: 'QUJD', thumb: 'data:image/png;base64,QUJD' };
+
+test('a picture pasted with a message goes to the main session once, with the words', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  rig.engine.typed('here is the diagram', { images: [picture] });
+  await flush();
+  rig.sessions.opener.answer('');
+  await flush();
+  const call = rig.sessions.main.calls.at(-1);
+  assert.deepEqual(call.images, [{ mediaType: 'image/png', data: 'QUJD' }]);
+  assert.match(call.message, /posted a picture in the call chat/u);
+  assert.match(call.message, /here is the diagram/u);
+  assert.equal(rig.sessions.opener.calls.at(-1).images, undefined, 'the quick reaction is sent no picture');
+  rig.sessions.main.answer('<pass/>');
+  await flush();
+  rig.engine.typed('and one more thing');
+  await flush();
+  rig.sessions.opener.answer('');
+  await flush();
+  assert.equal(rig.sessions.main.calls.at(-1).images, undefined, 'it is not sent again');
+});
+
+test('a picture sent with no words brings on one reply and is kept in the transcript', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  const before = rig.sessions.main.calls.length;
+  assert.equal(rig.engine.typed('', { images: [picture, picture] }), true);
+  await flush();
+  assert.equal(rig.sessions.main.calls.length, before + 1);
+  const call = rig.sessions.main.calls.at(-1);
+  assert.equal(call.images.length, 2);
+  assert.match(call.message, /posted 2 pictures/u);
+  assert.doesNotMatch(call.message, /Candidate \(typed in chat\)/u);
+  rig.sessions.main.answer('<pass/>');
+  await flush();
+  assert.equal(rig.sessions.main.calls.length, before + 1, 'no second look');
+  assert.deepEqual(chatEntries(rig), [['chat', '[Shared 2 pictures in the chat]']]);
 });
 
 const chatEntries = rig => rig.engine.state().transcript.filter(entry => entry.speaker === 'candidate').map(entry => [entry.channel, entry.text]);

@@ -8,8 +8,8 @@ const MAX_EVENT_LINE = 600;
 
 function fail(message) { throw new TypeError(`practiceCallAPI: ${message}`); }
 function booleanArg(value, name) { if (typeof value !== 'boolean') fail(`${name} expects a boolean`); return value; }
-function chatText(value) {
-  if (typeof value !== 'string' || !value.trim() || value.length > MAX_CHAT) fail(`sendChat expects 1-${MAX_CHAT} characters`);
+function chatText(value, pictures) {
+  if (typeof value !== 'string' || (!value.trim() && !pictures) || value.length > MAX_CHAT) fail(`sendChat expects 1-${MAX_CHAT} characters`);
   return value;
 }
 function padText(value) {
@@ -40,7 +40,11 @@ const practiceCallAPI = Object.freeze({
   hangUp: options => invoke('hang-up', { feedback: options?.feedback !== false }),
   setMuted: muted => invoke('set-muted', booleanArg(muted, 'setMuted')),
   // generated: the text came from Suggest a reply (it does not count as practising a question).
-  sendChat: (text, options) => invoke('send-chat', chatText(text), { generated: options?.generated === true }),
+  sendChat: (text, options) => {
+    // Pasted pictures: at most four; the main process checks each one.
+    const images = Array.isArray(options?.images) ? options.images.slice(0, 4) : [];
+    return invoke('send-chat', chatText(text, images.length), { generated: options?.generated === true, ...(images.length ? { images } : {}) });
+  },
   setTyping: typing => invoke('set-typing', booleanArg(typing, 'setTyping')),
   setPaused: paused => invoke('set-paused', booleanArg(paused, 'setPaused')),
   updatePad: (text, sheet) => invoke('update-pad', padText(text), Number.isInteger(sheet) ? sheet : undefined),

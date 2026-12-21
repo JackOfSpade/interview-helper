@@ -272,6 +272,18 @@ export const MAIN_REPLY_MODELS = Object.freeze({
 });
 export const DEFAULT_MAIN_REPLY_MODEL = 'opus';
 /** How a technical topic reads in the question pool: an instruction, since there is no fixed question. */
+const CHAT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+/** The pictures pasted into a chat message, checked: at most four, of a kind and size the interviewer can be sent. */
+function chatImagesOf(value) {
+  if (value === undefined) return [];
+  const fine = Array.isArray(value) && value.length <= 4 && value.every(image => CHAT_IMAGE_TYPES.has(image?.mediaType)
+    && typeof image.data === 'string' && image.data.length <= 5_000_000 && BASE64_RE.test(image.data)
+    && typeof image.thumb === 'string' && image.thumb.length <= 500_000 && /^data:image\/(png|jpeg);base64,/.test(image.thumb));
+  if (!fine) throw new TypeError('sendChat expects at most 4 pictures');
+  return value;
+}
+
 export function technicalTopicQuestion(topic) {
   return `[Technical topic, not a fixed question] ${String(topic || '').trim()}. If you pick this, make up your own question or hands-on exercise on this topic, different from one you would have asked on an earlier call.`;
 }
@@ -3756,21 +3768,24 @@ export function createPracticeCallService(deps = {}) {
       if (state.paused && !holdsVoice) return snapshot();
       // Muted, nothing the candidate says goes out, typed lines spoken in their voice included: the call shows
       // "You're muted" and the window keeps the text.
-      if (state.muted) { noteMutedHint(generated ? 'wand' : 'chat'); return snapshot(); }
       const value = typeof text === 'string' ? text.trim() : '';
-      if (!value || value.length > 2000) throw new TypeError('sendChat expects 1-2000 characters');
-      dbg('user', { action: 'chat', text: value, ...(generated ? { generated } : {}) });
-      if (call) (call.sentLines ||= []).push({ text: value, generated });
+      const images = chatImagesOf(options?.images);
+      // A picture on its own says nothing, so muting does not refuse it.
+      if (state.muted && (value || !images.length)) { noteMutedHint(generated ? 'wand' : 'chat'); return snapshot(); }
+      if ((!value && !images.length) || value.length > 2000) throw new TypeError('sendChat expects 1-2000 characters');
+      dbg('user', { action: 'chat', text: value, ...(generated ? { generated } : {}), ...(images.length ? { pictures: images.length } : {}) });
+      if (call && value) (call.sentLines ||= []).push({ text: value, generated });
       const chatId = `m${(state.chat.length + 1).toString(36)}-${clock.now().toString(36)}`;
-      state.chat.push({ id: chatId, from: 'candidate', text: value, atMs: Math.round(clock.now() - (call?.startedAt || clock.now())) });
+      // The window keeps only the small copies; the full pictures go to the engine alone.
+      state.chat.push({ id: chatId, from: 'candidate', text: value, ...(images.length ? { images: images.map(image => image.thumb) } : {}), atMs: Math.round(clock.now() - (call?.startedAt || clock.now())) });
       // While the interviewers are still leaving the line is typed into as in a real call: the message shows
       // in the chat, nobody answers it, and the interviewer sessions are never sent it.
       if (!call?.interviewerEnded) {
         // Marked before the engine hears of it: a voice that fails at once reports the failure while typed() runs.
         const entry = state.chat.at(-1);
-        if (call?.hasCandidateVoice) entry.voice = 'waiting';
+        if (call?.hasCandidateVoice && value) entry.voice = 'waiting';
         let queued;
-        try { queued = call?.engine?.typed?.(value, { generated, chatId }); } catch { queued = false; /* engine already ended */ }
+        try { queued = call?.engine?.typed?.(value, { generated, chatId, ...(images.length ? { images: images.map(({ mediaType, data }) => ({ mediaType, data })) } : {}) }); } catch { queued = false; /* engine already ended */ }
         if (queued === false && entry.voice === 'waiting') settleVoice([chatId], 'failed');
         // A typed message carries the pad text along, so it counts as sent.
         if (call && state.pad.open) snapshotPad(call, undefined);

@@ -86,7 +86,8 @@ export default function InCall({ state, api }) {
   };
   const resetPanel = () => { setPanelWidth(PANEL_DEFAULT_WIDTH); savePanelWidth(PANEL_DEFAULT_WIDTH); };
   const [chatDraft, setChatDraft] = useState('');
-  const sendChat = typeof api?.sendChat === 'function' ? text => api.sendChat(text) : undefined;
+  const [chatImages, setChatImages] = useState([]);
+  const sendChat = typeof api?.sendChat === 'function' ? (text, images) => (images?.length ? api.sendChat(text, { images }) : api.sendChat(text)) : undefined;
   // The wand (testing aid): a reply to the latest question is written and spoken in the candidate's
   // voice at once, without going through the chat box. It is sent marked generated, so it is heard
   // but never counts as practice. While it is written the candidate counts as typing, so the
@@ -593,7 +594,7 @@ export default function InCall({ state, api }) {
           className="group absolute -left-4 top-0 z-10 flex h-full w-4 cursor-col-resize touch-none items-center justify-center outline-none">
           <span aria-hidden="true" className="h-10 w-1 rounded-full bg-white/20 transition-colors group-hover:bg-[#8ab4f8] group-focus-visible:bg-[#8ab4f8] group-active:bg-[#8ab4f8]" />
         </div>
-        {chatOpen && <ChatPanel chat={chat} draft={chatDraft} onDraftChange={setChatDraft} disabled={interviewerLeft} paused={paused} onSend={sendChat} onTyping={api?.setTyping} interviewerName={panelCall ? '' : firstNameOf(participants[0])} onClose={() => setPanel(null)} />}
+        {chatOpen && <ChatPanel chat={chat} draft={chatDraft} onDraftChange={setChatDraft} images={chatImages} onImagesChange={setChatImages} disabled={interviewerLeft} paused={paused} onSend={sendChat} onTyping={api?.setTyping} interviewerName={panelCall ? '' : firstNameOf(participants[0])} onClose={() => setPanel(null)} />}
         {cardsOpen && <section aria-label="Notes" className="flex h-full flex-col rounded-2xl bg-white text-[#202124]">
           <header className="flex items-center justify-between px-5 pb-2 pt-4">
             <h2 className="text-lg font-normal">Notes</h2>

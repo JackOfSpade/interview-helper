@@ -535,7 +535,7 @@ const HELP = ['--print', '--output-format', '--tools', '--system-prompt', '--no-
   '--model', '--effort', '--safe-mode', '--permission-mode dontAsk', '--no-chrome', '--input-format', '--verbose', '--include-partial-messages'].join('\n');
 
 /** A stub claude process that answers the first message with `text`. */
-function stubSpawn(text) {
+function stubSpawn(text, written = []) {
   return (bin, args) => {
     const child = new EventEmitter();
     child.stdout = new PassThrough();
@@ -544,6 +544,7 @@ function stubSpawn(text) {
     child.stdin = new Writable({
       write(chunk, encoding, callback) {
         const message = JSON.parse(String(chunk).trim());
+        written.push(message);
         setImmediate(() => {
           const emit = event => child.stdout.write(`${JSON.stringify(event)}\n`);
           emit({ type: 'assistant', message: { model: 'stub-model-id', content: [{ type: 'text', text }] } });
@@ -1294,6 +1295,22 @@ export default [
         else await assert.rejects(session.start({ instructions: 'Instructions.' }), { code: 'TRANSPORT_INVALID_RESPONSE' }, text.slice(0, 40));
         await session.close?.();
       }
+    },
+  },
+
+  {
+    name: 'interview practice transport: pasted pictures go ahead of the words as image blocks',
+    async run() {
+      const written = [];
+      const spawn = stubSpawn('READY', written);
+      const session = await createInterviewerSession({ model: 'opus', effort: 'low', claudeBin: 'stub-claude' }, { spawn });
+      await session.start({ instructions: 'Instructions.' });
+      await session.turn('Look at this.', { images: [{ mediaType: 'image/png', data: 'QUJD' }] });
+      assert.deepEqual(written.at(-1).message.content, [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+        { type: 'text', text: 'Look at this.' },
+      ]);
+      await session.close();
     },
   },
 
