@@ -523,7 +523,7 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     const previousAnswer = cardAnswerText(previous);
     if (!keyPoints && hasStoredCues(previous)) { keyPoints = cardCueText(previous); keyPointsFor = answerHash(previousAnswer); }
     // Key points the person edited: stored as '- line', tied to the answer just saved (reviewed, so not stale).
-    if (keyPoints && typeof card.keyPoints === 'string') {
+    if (typeof card.keyPoints === 'string') {
       const typed = normalizeKeyPointsText(card.keyPoints);
       if (typed !== normalizeKeyPointsText(keyPoints)) { keyPoints = typed; keyPointsFor = answerHash(edited.answer); }
     }

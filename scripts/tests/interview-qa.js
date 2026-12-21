@@ -798,6 +798,9 @@ export default [
       saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '  \n ' } });
       assert.equal(saved.cards[0].cues, '');
       assert.equal('keyPointsStale' in saved.cards[0], false);
+      const retyped = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '• Typed again' } });
+      assert.equal(retyped.cards[0].cues, '- Typed again', 'key points typed after emptying them are kept');
+      await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '' } });
     });
   } },
   { name: 'interview Q&A: emptying the answer still drops edited key points', async run() {

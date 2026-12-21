@@ -98,19 +98,19 @@ export default [
           assert(options(window)[1].textContent.includes('no answer') && options(window)[2].textContent.includes('honest gap') && options(window)[2].textContent.includes('edited by you'), 'rows carry the small markers');
           const open = detail(window);
           assert(open.querySelector('h3').textContent === 'Tell me about yourself.' && open.textContent.includes('Tell me about yourself. answer') && !open.textContent.includes('Question variants') && !open.textContent.includes('Walk me through your résumé.') && !open.querySelector('details'), 'the detail shows the selected card in full and no question variants');
-          const answerList = open.querySelector('[data-testid="qa-answer"] ul');
-          assert(answerList && answerList.querySelectorAll('li').length === 2 && [...answerList.querySelectorAll('li')].map(item => item.textContent).join('') === 'g1 firstg1 second', 'an answer written as "- a" lines renders as a <ul> with one <li> per item');
+          const answerBox = open.querySelector('textarea');
+          assert(answerBox && answerBox.value.includes('g1 first') && answerBox.value.includes('g1 second') && open.querySelector('[role="toolbar"][aria-label="Answer formatting"]'), 'the answer is always editable with a formatting toolbar');
           assert(open.querySelectorAll('[aria-label^="Hide"]').length === 1 && !button(open, 'Hide all') && !button(open, 'Show all'), 'a written answer starts revealed with a single Hide button');
           await act(bundle, async () => { open.querySelector('[aria-label="Hide answer"]').click(); });
-          assert(!open.textContent.includes('g1 first') && !open.textContent.includes('g1 second') && !open.textContent.includes('Tell me about yourself. answer'), 'Hide conceals the whole answer');
+          assert(!open.querySelector('textarea') && open.textContent.includes('Hidden'), 'Hide conceals the whole answer');
           assert(!body(window).includes('Thin evidence') && !open.textContent.includes('Example') && !open.textContent.includes('Approach reminders'), 'the old thin-evidence, Example and approach parts are gone');
-          assert(button(open, 'Edit') && button(open, 'Delete'), 'the detail offers Edit and Delete');
+          assert(!button(open, 'Edit') && !button(open, 'Save') && button(open, 'Delete'), 'the detail has no Edit or Save buttons and offers Delete');
           await act(bundle, async () => { options(window)[1].click(); });
           assert(detail(window).querySelector('h3').textContent === 'What is your biggest weakness?' && detail(window).textContent.includes('No prepared answer yet. Write your own answer here.'), 'clicking a row selects it');
           await act(bundle, async () => { options(window)[0].click(); });
-          assert(!detail(window).textContent.includes('g1 first'), 'a question stays hidden when the user selects another question and returns');
+          assert(!detail(window).querySelector('textarea') && detail(window).textContent.includes('Hidden'), 'a question stays hidden when the user selects another question and returns');
           await act(bundle, async () => { detail(window).querySelector('[aria-label="Show answer"]').click(); });
-          assert(detail(window).textContent.includes('g1 first') && detail(window).textContent.includes('g1 second'), 'Show reveals the whole answer');
+          assert(detail(window).querySelector('textarea')?.value.includes('g1 first') && detail(window).querySelector('textarea')?.value.includes('g1 second'), 'Show reveals the whole answer');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -177,16 +177,51 @@ export default [
           const headings = [...open.querySelectorAll('h4')].map(item => item.textContent);
           assert(headings.join('|') === 'Key points|Full answer', `two sections, got ${headings}`);
           const [keys, full] = [...open.querySelectorAll('section')];
-          assert(keys.querySelectorAll('ul li').length === 3 && keys.querySelector('ul').textContent.includes('build integrations'), 'Key points is a <ul> of the cues');
-          assert(!full.querySelector('ul') && !full.querySelector('ol') && full.querySelectorAll('p').length === 2, 'Full answer is two paragraphs with no list');
+          const points = () => keys.querySelector('textarea[aria-label="Key points"]');
+          assert(points()?.value === '• build integrations\n• run ETL\n• Acme fixed imports', 'Key points is an editable bulleted box of the cues');
+          assert(full.querySelector('textarea')?.value === 'I build integrations. I also run ETL.\n\nAt Acme I fixed imports.', 'Full answer is editable with the full text');
           assert(open.querySelectorAll('[aria-label^="Hide"]').length === 2, 'one Hide button per section');
           await act(bundle, async () => { keys.querySelector('[aria-label="Hide key points"]').click(); });
-          assert(!keys.textContent.includes('build integrations') && !keys.textContent.includes('run ETL'), 'hiding key points hides all of them');
-          assert(full.textContent.includes('I build integrations. I also run ETL.') && full.textContent.includes('At Acme I fixed imports.'), 'the full answer stays visible');
+          assert(!points() && !keys.textContent.includes('run ETL'), 'hiding key points hides all of them');
+          assert(full.querySelector('textarea')?.value.includes('I build integrations. I also run ETL.') && full.querySelector('textarea')?.value.includes('At Acme I fixed imports.'), 'the full answer stays visible');
           await act(bundle, async () => { full.querySelector('[aria-label="Hide full answer"]').click(); });
-          assert(!full.textContent.includes('I build integrations') && !full.textContent.includes('At Acme'), 'hiding the full answer hides all of it');
+          assert(!full.querySelector('textarea'), 'hiding the full answer hides all of it');
           await act(bundle, async () => { keys.querySelector('[aria-label="Show key points"]').click(); });
-          assert(keys.textContent.includes('run ETL') && !full.textContent.includes('At Acme'), 'each section is shown and hidden on its own');
+          assert(points().value.includes('run ETL') && !full.querySelector('textarea'), 'each section is shown and hidden on its own');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: edited key points save by themselves, typing is not undone by the save, and emptying them keeps the box',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const original = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.', cues: '- build integrations' });
+        const saves = [];
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded([original]),
+          saveGeneralQaCard: async ({ card: sent }) => {
+            saves.push(sent);
+            // The store drops empty lines and bullet marks.
+            const cues = sent.keyPoints.split('\n').map(line => line.replace(/^\s*[-•*]\s*/u, '').trim()).filter(Boolean).map(line => `- ${line}`).join('\n');
+            return { status: 'ready', cards: [{ ...original, cues }] };
+          },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          const points = () => detail(window).querySelector('textarea[aria-label="Key points"]');
+          const type = async value => {
+            await act(bundle, async () => { setValue(window, points(), value); });
+            assert(detail(window).querySelector('[role="status"]')?.textContent === 'Saving…', 'typing shows Saving…');
+            await act(bundle, async () => { points().dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
+            await settle(bundle);
+          };
+          await type('• build integrations\n• run ETL\n• ');
+          assert(saves.length === 1 && saves[0].keyPoints.includes('run ETL'), `the key points are saved, got ${JSON.stringify(saves)}`);
+          assert(points().value === '• build integrations\n• run ETL\n• ', 'the new empty point being typed stays');
+          assert(detail(window).querySelector('[role="status"]')?.textContent.includes('Saved'), 'the save is shown');
+          await type('');
+          assert(saves.length === 2 && points()?.value === '', 'emptied key points keep their box');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -250,26 +285,22 @@ export default [
         const events = []; window.addEventListener('general-qa-changed', () => events.push(1));
         const root = await mountView(bundle, window);
         try {
-          await act(bundle, async () => { button(detail(window), 'Edit').click(); });
-          const form = detail(window).querySelector('form');
-          assert(form.textContent.includes('General edits apply to every interview.'), 'the edit form warns the set is shared');
-          assert(![...form.querySelectorAll('label')].some(item => /^(Headline|Example|Approach)/.test(item.textContent)) && !form.textContent.includes('Recall bullets'), 'the form no longer has the old structured fields');
-          const answer = [...form.querySelectorAll('label')].find(item => item.textContent.startsWith('Answer')).querySelector('textarea');
-          assert(form.querySelector('[role="toolbar"][aria-label="Answer formatting"]') && answer.value.includes('g1 first'), 'the Answer textarea starts with the saved answer and has a formatting toolbar');
-          await act(bundle, async () => { setValue(window, answer, 'New answer'); });
-          await act(bundle, async () => { button(form, 'Save').click(); });
+          assert(!button(detail(window), 'Edit') && !button(detail(window), 'Save'), 'the card has no Edit or Save buttons');
+          const answer = detail(window).querySelector('textarea');
+          assert(detail(window).querySelector('[role="toolbar"][aria-label="Answer formatting"]') && answer.value.includes('g1 first'), 'the Answer textarea starts with the saved answer and has a formatting toolbar');
+          await act(bundle, async () => { setValue(window, answer, 'New answer'); answer.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
           await settle(bundle);
           assert(calls.length === 1 && calls[0][0] === 'save' && JSON.stringify(Object.keys(calls[0][1])) === '["card"]' && calls[0][1].card.id === 'g1' && calls[0][1].card.answer === 'New answer' && calls[0][1].card.scope === 'foundation', `save carries only the card, got ${JSON.stringify(calls[0])}`);
-          assert(detail(window).querySelector('form [role="alert"]').textContent === 'Disk full. Your text has been kept.' && answer.value === 'New answer', 'a failed save shows the reason and keeps the text');
-          await act(bundle, async () => { button(form, 'Save').click(); });
+          assert(detail(window).querySelector('[role="alert"]').textContent === 'Disk full. Your text has been kept.' && answer.value === 'New answer', 'a failed save shows the reason and keeps the text');
+          await act(bundle, async () => { answer.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
           await settle(bundle);
-          assert(!detail(window).querySelector('form') && detail(window).textContent.includes('New answer') && detail(window).querySelector('[data-practised]').getAttribute('data-practised') === '3', 'a saved edit shows and keeps the practised count');
+          assert(detail(window).querySelector('textarea')?.value === 'New answer' && detail(window).querySelector('[data-practised]').getAttribute('data-practised') === '3' && detail(window).textContent.includes('Saved'), 'a saved edit shows and keeps the practised count');
           assert(events.length === 1, 'a change tells the interview panels through general-qa-changed');
 
 
           await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
           await settle(bundle);
-          assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && typeof calls[2][1].snapshotId === 'string' && detail(window).textContent.includes('Regenerated text'), `Regenerate rewrites the selected card only, got ${JSON.stringify(calls[2])}`);
+          assert(calls[2][0] === 'rewrite' && calls[2][1].cardId === 'g1' && typeof calls[2][1].snapshotId === 'string' && detail(window).querySelector('textarea')?.value === 'Regenerated text', `Regenerate rewrites the selected card only, got ${JSON.stringify(calls[2])}`);
           assert(JSON.stringify(Object.keys(calls[2][1]).sort()) === '["cardId","snapshotId"]', `Regenerate sends only the card and snapshot, got ${JSON.stringify(calls[2][1])}`);
           assert(!detail(window).querySelector('input[placeholder="Prompt"]') && !detail(window).querySelector('input[aria-label^="Steer"]'), 'the card has no prompt input');
           assert(![...detail(window).querySelectorAll('button')].some(item => item.textContent.includes('Restore previous answer')), 'there is no Restore button');

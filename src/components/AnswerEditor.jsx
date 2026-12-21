@@ -6,7 +6,7 @@ const toolClass = 'rounded-md border border-white/15 px-2 py-0.5 text-xs hover:b
 const isMac = () => typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
 
 /** A labelled Answer textarea with a small formatting toolbar. `value`/`onChange(text)` are the answer text. */
-export function AnswerEditor({ value, onChange, inputClass = fieldClass }) {
+export function AnswerEditor({ value, onChange, inputClass = fieldClass, label = 'Answer', disabled = false, onBlur }) {
   const ref = useRef(null);
   const pending = useRef(null);
   useEffect(() => {
@@ -17,7 +17,7 @@ export function AnswerEditor({ value, onChange, inputClass = fieldClass }) {
     ref.current.setSelectionRange(target.selectionStart, target.selectionEnd);
   });
   const apply = result => {
-    if (!result) return;
+    if (!result || disabled) return;
     pending.current = result;
     onChange(result.value);
     // The value may already equal the current one (no re-render): restore the selection right away too.
@@ -30,6 +30,7 @@ export function AnswerEditor({ value, onChange, inputClass = fieldClass }) {
   const wrap = marker => apply(wrapInline(...selection(), marker));
   const list = kind => apply(toggleList(...selection(), kind));
   const onKeyDown = event => {
+    if (disabled) return;
     if (event.nativeEvent?.isComposing || event.isComposing) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === 'b' || event.key === 'i')) {
       event.preventDefault();
@@ -42,16 +43,20 @@ export function AnswerEditor({ value, onChange, inputClass = fieldClass }) {
     const result = continueList(el.value, el.selectionStart);
     if (result) { event.preventDefault(); apply(result); }
   };
+  // The box is as tall as its text, so the whole answer shows and only the page around it scrolls.
+  const boxClass = `${inputClass} field-sizing-content min-h-24 resize-none`;
   const mod = isMac() ? 'Cmd' : 'Ctrl';
   const keep = event => event.preventDefault();
   return <div className="text-xs">
     <div role="toolbar" aria-label="Answer formatting" className="flex gap-1">
-      <button type="button" className={`${toolClass} font-bold`} aria-label="Bold" title={`Bold (${mod}+B)`} onMouseDown={keep} onClick={() => wrap('**')}>B</button>
-      <button type="button" className={`${toolClass} italic`} aria-label="Italic" title={`Italic (${mod}+I)`} onMouseDown={keep} onClick={() => wrap('*')}>I</button>
-      <button type="button" className={toolClass} aria-label="Bulleted list" title="Bulleted list" onMouseDown={keep} onClick={() => list('bullets')}>• List</button>
-      <button type="button" className={toolClass} aria-label="Numbered list" title="Numbered list" onMouseDown={keep} onClick={() => list('numbers')}>1. List</button>
+      <button type="button" disabled={disabled} className={`${toolClass} font-bold`} aria-label="Bold" title={`Bold (${mod}+B)`} onMouseDown={keep} onClick={() => wrap('**')}>B</button>
+      <button type="button" disabled={disabled} className={`${toolClass} italic`} aria-label="Italic" title={`Italic (${mod}+I)`} onMouseDown={keep} onClick={() => wrap('*')}>I</button>
+      <button type="button" disabled={disabled} className={toolClass} aria-label="Bulleted list" title="Bulleted list" onMouseDown={keep} onClick={() => list('bullets')}>• List</button>
+      <button type="button" disabled={disabled} className={toolClass} aria-label="Numbered list" title="Numbered list" onMouseDown={keep} onClick={() => list('numbers')}>1. List</button>
     </div>
-    <label className="block">Answer<textarea ref={ref} className={inputClass} rows={8} value={value} onChange={event => onChange(event.target.value)} onKeyDown={onKeyDown} /></label>
+    {label
+      ? <label className="block">{label}<textarea ref={ref} disabled={disabled} className={boxClass} value={value} onChange={event => onChange(event.target.value)} onKeyDown={onKeyDown} onBlur={onBlur} /></label>
+      : <textarea ref={ref} aria-label="Answer" disabled={disabled} className={boxClass} value={value} onChange={event => onChange(event.target.value)} onKeyDown={onKeyDown} onBlur={onBlur} />}
     <p className="mt-1 text-white/60">Write freely. "• " starts a bullet, "1. " a numbered item.</p>
   </div>;
 }
