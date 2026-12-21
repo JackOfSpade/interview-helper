@@ -1,5 +1,5 @@
 import { assert } from './testHelpers.js';
-import { continueList, parseAnswer, parseInline, toggleList, wrapInline } from '../../src/components/answerFormat.js';
+import { continueList, parseAnswer, parseInline, toggleList } from '../../src/components/answerFormat.js';
 
 const same = (actual, expected, label) => assert(JSON.stringify(actual) === JSON.stringify(expected), `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 const edit = (value, selectionStart, selectionEnd) => ({ value, selectionStart, selectionEnd });
@@ -43,17 +43,6 @@ export default [
       same(toggleList('• a\nb', 0, 5, 'bullets'), edit('• a\n• b', 0, 7), 'a partly bulleted selection sets the missing prefixes');
       same(toggleList('x\n\ny', 0, 4, 'numbers'), edit('1. x\n\n2. y', 3, 10), 'empty lines are skipped and do not use a number');
       same(toggleList('keep\nthis\nthat', 5, 6, 'bullets').value, 'keep\n• this\nthat', 'only the touched line changes');
-    },
-  },
-  {
-    name: 'qa answer format: wrapInline wraps, inserts a pair at the caret and unwraps',
-    run() {
-      same(wrapInline('hello world', 0, 5, '**'), edit('**hello** world', 2, 7), 'the selection is wrapped and stays selected');
-      same(wrapInline('ab', 1, 1, '*'), edit('a**b', 2, 2), 'no selection inserts a pair with the caret between');
-      same(wrapInline('**hi**', 0, 6, '**'), edit('hi', 0, 2), 'a selection that includes its markers is unwrapped');
-      same(wrapInline('**hi**', 2, 4, '**'), edit('hi', 0, 2), 'a selection inside markers is unwrapped');
-      same(wrapInline('*')('hi', 0, 2), edit('*hi*', 1, 3), 'the marker can be given first');
-      same(wrapInline('**hi**', 2, 4, '*'), edit('***hi***', 3, 5), 'italic over bold wraps rather than unwrapping the bold');
     },
   },
   {

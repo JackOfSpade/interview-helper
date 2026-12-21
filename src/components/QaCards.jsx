@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { InterviewQaBadges } from './InterviewQaBadges';
 import { AnswerEditor } from './AnswerEditor';
-import { continueList } from './answerFormat';
 
 const AUTO_SAVE_DELAY_MS = 500;
 
@@ -10,23 +9,7 @@ export const buttonClass = 'rounded-md border border-white/15 px-2 py-1 text-xs 
 // What the store keeps of typed text, so a save coming back never rewrites what is still being typed.
 const savedAnswer = value => value.trim();
 const savedCues = value => value.split(/\r?\n/u).map(line => line.replace(/^\s*(?:[-•*]\s*)+/u, '').trim()).filter(Boolean).join('\n');
-const shownCues = value => value.replace(/^- /gmu, '• ');
-
-/** The key points, editable in place and as tall as their text. Enter starts the next point. */
-function KeyPointsField({ value, onChange, onBlur, disabled }) {
-  const onKeyDown = event => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-    const el = event.currentTarget;
-    if (el.selectionStart !== el.selectionEnd) return;
-    const result = continueList(el.value, el.selectionStart);
-    if (!result) return;
-    event.preventDefault();
-    el.value = result.value;
-    el.setSelectionRange(result.selectionStart, result.selectionEnd);
-    onChange(result.value);
-  };
-  return <textarea aria-label="Key points" className={`${inputClass} field-sizing-content min-h-12 resize-none`} value={value} disabled={disabled} onChange={event => onChange(event.target.value)} onKeyDown={onKeyDown} onBlur={onBlur} />;
-}
+const shownCues = value => value.replace(/^- (?=\d+\. )/gmu, '').replace(/^- /gmu, '• ');
 
 /** How many practice calls asked this question or topic. */
 export function PractisedCount({ count }) {
@@ -102,8 +85,11 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
     {scope === 'foundation' && <p className="text-xs text-amber-500">General edits apply to every interview.</p>}
     <fieldset disabled={busy} className="space-y-3">
       <label className="block text-xs">Question<input autoFocus className={inputClass} value={draft.question} onChange={event => field('question', event.target.value)} /></label>
-      <AnswerEditor value={draft.answer || ''} onChange={text => field('answer', text)} inputClass={inputClass} />
-      {hasKeyPoints && <label className="block text-xs">Key points<textarea className={inputClass} rows={5} value={draft.keyPoints ?? card.cues} onChange={event => field('keyPoints', event.target.value)} /><span className="text-white/50">One point per line. Emptying this removes the key points.</span></label>}
+      <AnswerEditor sections={[
+        ...(hasKeyPoints ? [{ key: 'cues', title: 'Key points', value: draft.keyPoints ?? shownCues(card.cues), onChange: text => field('keyPoints', text) }] : []),
+        { key: 'answer', title: hasKeyPoints ? 'Full answer' : 'Answer', value: draft.answer || '', onChange: text => field('answer', text) },
+      ]} />
+      {hasKeyPoints && <p className="text-xs text-white/50">One key point per line. Emptying them removes the key points.</p>}
       {error && <p role="alert" className="text-xs text-amber-500">{error}</p>}
       <div className="flex gap-2"><button type="submit" className={buttonClass}>Save</button><button type="button" className={buttonClass} onClick={onCancel}>Cancel</button></div>
     </fieldset>
@@ -317,22 +303,10 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   const answerHidden = hasAnswer && hiddenParts.includes('answer');
   const cuesHidden = showCues && hiddenParts.includes('cues');
   const togglePart = part => updateRecall(hiddenParts.includes(part) ? hiddenParts.filter(item => item !== part) : [...hiddenParts, part]);
-  const recallCues = <section className="space-y-1" aria-label="Key points">
-    <div className="flex items-center justify-between gap-2">
-      <h4 className="text-xs font-medium text-white/65">Key points</h4>
-      <button type="button" className="shrink-0 rounded px-1 text-xs text-violet-200 underline underline-offset-2 hover:text-white focus-visible:outline-2 focus-visible:outline-violet-300" aria-label={`${cuesHidden ? 'Show' : 'Hide'} key points`} aria-expanded={!cuesHidden} onClick={() => togglePart('cues')}>{cuesHidden ? 'Show' : 'Hide'}</button>
-    </div>
-    {cuesHidden ? <p className="text-sm text-white/45">Hidden</p> : <KeyPointsField value={keyPointsDraft} onChange={onKeyPointsChange} onBlur={() => { void flushSave(); }} disabled={readOnly || rewriting || making} />}
-  </section>;
-  const editableAnswer = <section className="space-y-1" aria-label={showCues ? 'Full answer' : 'Answer'}>
-    <div className="flex items-center justify-between gap-2">
-      {showCues ? <h4 className="text-xs font-medium text-white/65">Full answer</h4> : <span />}
-      {hasAnswer && <button type="button" className="shrink-0 rounded px-1 text-xs text-violet-200 underline underline-offset-2 hover:text-white focus-visible:outline-2 focus-visible:outline-violet-300" aria-label={`${answerHidden ? 'Show' : 'Hide'} ${showCues ? 'full answer' : 'answer'}`} aria-expanded={!answerHidden} onClick={() => togglePart('answer')}>{answerHidden ? 'Show' : 'Hide'}</button>}
-    </div>
-    {answerHidden
-      ? <p className="text-sm text-white/45">Hidden</p>
-      : <AnswerEditor value={draft} onChange={onAnswerChange} onBlur={() => { void flushSave(); }} disabled={readOnly || rewriting} label={showCues ? '' : 'Answer'} inputClass={inputClass} />}
-  </section>;
+  const sections = [
+    ...(showCues ? [{ key: 'cues', title: 'Key points', value: keyPointsDraft, onChange: onKeyPointsChange, onBlur: () => { void flushSave(); }, disabled: readOnly || rewriting || making, collapsed: cuesHidden, onToggle: () => togglePart('cues') }] : []),
+    { key: 'answer', title: showCues ? 'Full answer' : 'Answer', value: draft, onChange: onAnswerChange, onBlur: () => { void flushSave(); }, disabled: readOnly || rewriting, collapsed: answerHidden, onToggle: hasAnswer ? () => togglePart('answer') : undefined },
+  ];
 
   return <article className="rounded-lg border border-white/15" aria-label={card.question}>
     {alwaysOpen
@@ -345,9 +319,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
       <InterviewQaBadges card={card} details />
       {(card.status === 'needs-prep' || card.status === 'empty') && !hasAnswer && <p className="text-xs text-amber-500">{scope === 'foundation' ? 'No prepared answer yet. Write your own answer here.' : 'No prepared answer yet. Write your own answer, or Prepare to fill empty answers.'}</p>}
       {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done. Its key points add reminders on how to carry on. If you have done it, edit the card with your real answer.</p>}
-      {showCues
-        ? <div className="space-y-3">{recallCues}{editableAnswer}</div>
-        : editableAnswer}
+      <AnswerEditor sections={sections} />
       <div className="sticky bottom-0 z-10 space-y-2 border-t border-white/10 bg-[#111018] py-2">
         {hasAnswer && hasCues && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
         <div className="flex flex-wrap items-center gap-2">

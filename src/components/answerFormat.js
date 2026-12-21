@@ -107,29 +107,6 @@ export function toggleList(...args) {
   return bind(args, applyList, arg => arg === 'bullets' || arg === 'numbers');
 }
 
-function applyWrap(value, start, end, marker) {
-  const m = marker.length;
-  const s = Math.max(0, Math.min(start, value.length));
-  const e = Math.max(s, Math.min(end ?? s, value.length));
-  if (s === e) return { value: value.slice(0, s) + marker + marker + value.slice(s), selectionStart: s + m, selectionEnd: s + m };
-  const selected = value.slice(s, e);
-  const single = marker === '*';
-  const insideWrapped = selected.length >= 2 * m && selected.startsWith(marker) && selected.endsWith(marker) && !(single && (selected.startsWith('**') || selected.endsWith('**')));
-  if (insideWrapped) {
-    return { value: value.slice(0, s) + selected.slice(m, selected.length - m) + value.slice(e), selectionStart: s, selectionEnd: e - 2 * m };
-  }
-  const outsideWrapped = s >= m && value.slice(s - m, s) === marker && value.slice(e, e + m) === marker && !(single && (value[s - 2] === '*' || value[e + 1] === '*'));
-  if (outsideWrapped) {
-    return { value: value.slice(0, s - m) + selected + value.slice(e + m), selectionStart: s - m, selectionEnd: e - m };
-  }
-  return { value: value.slice(0, s) + marker + selected + marker + value.slice(e), selectionStart: s + m, selectionEnd: e + m };
-}
-
-/** Wraps the selection in ** or * (or inserts a pair at the caret); unwraps when already wrapped. */
-export function wrapInline(...args) {
-  return bind(args, applyWrap, arg => arg === '**' || arg === '*');
-}
-
 /** Enter inside a list: continue it, or end it on an empty item. Null when the line is not a list item. */
 export function continueList(value, caret) {
   const text = String(value ?? '');

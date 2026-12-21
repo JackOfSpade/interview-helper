@@ -347,8 +347,11 @@ edits one answer in free text, not a headline, labelled points, example,
 extension points, approach reminders and a thin-evidence warning. The text uses
 a light Markdown subset (`src/components/answerFormat.js`): blank lines between
 paragraphs, `- ` bullets, `1. ` numbered items, `**bold**`, `*italic*`; no HTML
-is interpreted. The editor (`AnswerEditor.jsx`) has Bold, Italic, Bulleted list
-and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
+is interpreted. The editor (`AnswerEditor.jsx`) is one box holding the key
+points and the full answer, each under a fixed divider that folds its section.
+One Bullets and Numbering toolbar (Word's names; no bold or italic buttons)
+acts on the section being typed in, Enter carries a list on, and the arrow keys
+cross the divider. A numbered key point shows without a bullet in front.
 - An edit saves `answer` with the structured fields emptied and
   `approach: []`, so no approach reminder is written into it later.
 - The answer writer still stores the structured shape, so its fact checks
@@ -376,7 +379,7 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   the number/name check, else a deterministic cue), and the first edit freezes
   them into `keyPoints`, stale. An edit that empties the answer drops them.
   **Edit and regenerate key points (2026-12-15, owner's request).** The Edit form
-  shows a "Key points" textarea when the card has key points (one per line, with
+  shows a "Key points" section when the card has key points (one per line, with
   or without a leading `-`, `•` or `*`) and sends it as `card.keyPoints`.
   `saveInterviewQaCard` normalises it to `- line` lines (limit `MAX_KEY_POINTS`,
   control characters rejected). A changed text is stored with `keyPointsFor` = hash of the
@@ -405,8 +408,8 @@ and Numbered list buttons (Cmd/Ctrl+B and +I), and Enter carries a list on.
   thinner (6 of 12, then 3 of 12), so it was not kept.
 - **Recall practice.** Answer cards start fully revealed. A card with key points (made, or stored cues of an older card, whoever
   edited it) has
-  one Hide/Show button for all its key points and one for the whole full answer;
-  any other answer has a single button (owner's request, 2026-12-13: no button
+  one fold arrow on the divider for all its key points and one for the whole full
+  answer; any other answer has a single arrow (owner's request, 2026-12-13: no button
   per line). On General Q&A, each card keeps what is hidden while other
   questions are selected during the open page.
 - **Edit log (2026-12-14).** When an edit changes the answer of a generated
