@@ -35,7 +35,7 @@ import { planInterviewPracticeOrder } from './interviewQaPractice.js';
 import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
-import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, moveInterviewQaCard, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer } from './interviewQaStore.js';
+import { addInterviewQaCard, addInterviewQaTopic, bindInterviewQaPosting, clearInterviewQaCards, clearInterviewQaTopics, deleteInterviewQaTopic, fillInterviewQaTopics, interviewQaPostingKey, interviewQaStoreKey, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaApproaches, fillInterviewQaFromPreparation, fillInterviewQaGaps, fillInterviewQaGeneral, interviewQaSetOf, loadInterviewGeneralQa, loadInterviewQa, saveInterviewPractice, saveInterviewQaCard, makeInterviewQaKeyPoints, moveInterviewQaCard, undoClearInterviewQaCards, undoClearInterviewQaTopics, rewriteInterviewQaAnswer, undoInterviewQa, redoInterviewQa } from './interviewQaStore.js';
 import { generateInterviewAnswerRewrite } from './interviewAnswerRewrite.js';
 import { latestJobSnapshot } from './careerText.js';
 import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
@@ -1837,6 +1837,14 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateQaClearCardsArgs(args);
     return undoClearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
   }, { validateArgs: validateQaClearCardsArgs });
+  registerHandler('undo-interview-qa', async (_event, args) => {
+    validateQaClearCardsArgs(args);
+    return undoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+  }, { validateArgs: validateQaClearCardsArgs });
+  registerHandler('redo-interview-qa', async (_event, args) => {
+    validateQaClearCardsArgs(args);
+    return redoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+  }, { validateArgs: validateQaClearCardsArgs });
   registerHandler('undo-clear-interview-qa-topics', async (_event, args) => {
     validateQaClearTopicsArgs(args);
     return topicsReply(args.nodeId, await undoClearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
@@ -1880,6 +1888,14 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   registerHandler('undo-clear-general-qa-cards', async (_event, args) => {
     validateGeneralQaEmptyArgs(args);
     return countedGeneral(await undoClearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
+  }, { validateArgs: validateGeneralQaEmptyArgs });
+  registerHandler('undo-general-qa', async (_event, args) => {
+    validateGeneralQaEmptyArgs(args);
+    return countedGeneral(await undoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
+  }, { validateArgs: validateGeneralQaEmptyArgs });
+  registerHandler('redo-general-qa', async (_event, args) => {
+    validateGeneralQaEmptyArgs(args);
+    return countedGeneral(await redoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
   }, { validateArgs: validateGeneralQaEmptyArgs });
   registerHandler('rewrite-general-qa-answer', async (_event, args) => {
     validateGeneralQaRewriteArgs(args);

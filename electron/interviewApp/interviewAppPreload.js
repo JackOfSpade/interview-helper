@@ -93,6 +93,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const { nodeId } = args || {};
     return ipcRenderer.invoke('undo-clear-interview-qa-topics', { nodeId });
   },
+  undoInterviewQa: (args) => {
+    const { nodeId, scope } = args || {};
+    return ipcRenderer.invoke('undo-interview-qa', { nodeId, scope });
+  },
+  redoInterviewQa: (args) => {
+    const { nodeId, scope } = args || {};
+    return ipcRenderer.invoke('redo-interview-qa', { nodeId, scope });
+  },
 
   // General Q&A: one set for every interview, written from career data alone
   loadGeneralQa: () => ipcRenderer.invoke('load-general-qa', {}),
@@ -122,6 +130,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   clearGeneralQaCards: () => ipcRenderer.invoke('clear-general-qa-cards', {}),
   undoClearGeneralQaCards: () => ipcRenderer.invoke('undo-clear-general-qa-cards', {}),
+  undoGeneralQa: () => ipcRenderer.invoke('undo-general-qa', {}),
+  redoGeneralQa: () => ipcRenderer.invoke('redo-general-qa', {}),
   generateGeneralQa: (args) => {
     const { snapshotId, runId, replace = false } = args || {};
     return ipcRenderer.invoke('generate-general-qa', { snapshotId, runId, replace: replace === true });

@@ -35,6 +35,8 @@ export default [
     bad([]); bad(Array.from({ length: 8 }, (_, index) => `point ${index}`)); bad(['x'.repeat(61)]);
     assert.throws(() => validateInterviewKeyPoints({ points: ['one two three four five six'] }, { answer: ANSWER }), /over 5 words/u);
     assert.equal(validateInterviewKeyPoints({ points: ['one two three four five'] }, { answer: ANSWER }).length, 1); bad(['two\nlines']); bad(['cut to 9 hours']); bad(['']); bad([7]);
+    assert.throws(() => validateInterviewKeyPoints({ points: ['retries, no delay'] }, { answer: 'retries and no delay' }), /one idea/u);
+    assert.equal(validateInterviewKeyPoints({ points: ['15,000 devices'] }, { answer: 'over 15,000 devices' }).length, 1);
     assert.throws(() => validateInterviewKeyPoints({}, { answer: ANSWER }), Error);
     assert.deepEqual(validateInterviewKeyPoints({ points: ['- Acme: 5 → 2 hours', '• automated exports'] }, { answer: ANSWER }), ['Acme: 5 → 2 hours', 'automated exports']);
   } },

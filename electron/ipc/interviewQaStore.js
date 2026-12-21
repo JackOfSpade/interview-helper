@@ -338,9 +338,64 @@ function serialized(key, task) {
   return next;
 }
 // Two interviews bound to one posting write the same file, so they share one queue.
-async function locked(userDataPath, scope, nodeId, task) {
+const MAX_HISTORY = 50;
+const qaHistory = new Map();
+const historyKeyFor = (userDataPath, scope, key) => `${userDataPath}\u0000${scope}\u0000${key}`;
+const scopeHistoryKey = async (userDataPath, scope, nodeId) => {
   const key = scope === 'company' ? storeKeyOf(await aliasesOf(userDataPath), nodeId) : '';
-  return serialized(`${userDataPath}\u0000${scope}\u0000${key}`, task);
+  return historyKeyFor(userDataPath, scope, key);
+};
+function historyBucket(historyKey) {
+  let bucket = qaHistory.get(historyKey);
+  if (!bucket) { bucket = { undo: [], redo: [] }; qaHistory.set(historyKey, bucket); }
+  return bucket;
+}
+function snapshotOf(store) {
+  const snap = {
+    cards: structuredClone(store.cards),
+    tombstones: Array.isArray(store.tombstones) ? [...store.tombstones] : [],
+  };
+  if (store.cleared) snap.cleared = structuredClone(store.cleared);
+  if (typeof store.generatedAt === 'string') snap.generatedAt = store.generatedAt;
+  if (typeof store.careerSnapshotId === 'string') snap.careerSnapshotId = store.careerSnapshotId;
+  if (Array.isArray(store.topics)) snap.topics = structuredClone(store.topics);
+  if (Array.isArray(store.topicTombstones)) snap.topicTombstones = [...store.topicTombstones];
+  if (store.clearedTopics) snap.clearedTopics = structuredClone(store.clearedTopics);
+  return snap;
+}
+function applySnapshot(store, snap, scope) {
+  store.cards = structuredClone(snap.cards);
+  store.tombstones = Array.isArray(snap.tombstones) ? [...snap.tombstones] : [];
+  if (snap.cleared) store.cleared = structuredClone(snap.cleared); else delete store.cleared;
+  if (typeof snap.generatedAt === 'string') store.generatedAt = snap.generatedAt; else delete store.generatedAt;
+  if (typeof snap.careerSnapshotId === 'string') store.careerSnapshotId = snap.careerSnapshotId; else delete store.careerSnapshotId;
+  if (scope === 'company') {
+    if (Array.isArray(snap.topics)) store.topics = structuredClone(snap.topics); else delete store.topics;
+    if (Array.isArray(snap.topicTombstones)) store.topicTombstones = [...snap.topicTombstones]; else delete store.topicTombstones;
+    if (snap.clearedTopics) store.clearedTopics = structuredClone(snap.clearedTopics); else delete store.clearedTopics;
+  }
+}
+function recordUndo(historyKey, store, label) {
+  if (!historyKey) return;
+  const bucket = historyBucket(historyKey);
+  bucket.undo.push({ label, snapshot: snapshotOf(store) });
+  if (bucket.undo.length > MAX_HISTORY) bucket.undo.shift();
+  bucket.redo = [];
+}
+function historyState(historyKey) {
+  if (!historyKey) return {};
+  const bucket = qaHistory.get(historyKey);
+  if (!bucket || (!bucket.undo.length && !bucket.redo.length)) return {};
+  return {
+    canUndo: bucket.undo.length > 0,
+    canRedo: bucket.redo.length > 0,
+    undoLabel: bucket.undo.length ? bucket.undo[bucket.undo.length - 1].label : '',
+    redoLabel: bucket.redo.length ? bucket.redo[bucket.redo.length - 1].label : '',
+  };
+}
+async function locked(userDataPath, scope, nodeId, task) {
+  const historyKey = await scopeHistoryKey(userDataPath, scope, nodeId);
+  return serialized(historyKey, () => task(historyKey));
 }
 
 // ------------------------------------------------------------- projection --
@@ -377,15 +432,16 @@ function toQaCard(card, scope) {
   };
 }
 
-function section(store, scope) {
+function section(store, scope, historyKey = '') {
   const cards = store.cards.map(card => toQaCard(card, scope));
   const status = !cards.length ? 'missing' : cards.every(card => card.status === 'ready') ? 'ready' : 'partial';
   // How many items Undo clear would bring back; absent when there is nothing to undo.
   const undo = !cards.length && store.cleared?.cards?.length ? { undoCount: store.cleared.cards.length } : {};
-  if (scope !== 'company') return { status, cards, ...undo };
+  const history = historyState(historyKey);
+  if (scope !== 'company') return { status, cards, ...undo, ...history };
   const topics = topicsOf(store);
   const topicsUndo = !topics.length && store.clearedTopics?.topics?.length ? { topicsUndoCount: store.clearedTopics.topics.length } : {};
-  return { status, company: store.company || '', cards, topics, ...undo, ...topicsUndo, foundationLinks: store.foundationLinks.map(link => ({ foundationQuestion: link.foundationQuestion, question: link.question, sourceUrl: link.sourceUrl })) };
+  return { status, company: store.company || '', cards, topics, ...undo, ...topicsUndo, ...history, foundationLinks: store.foundationLinks.map(link => ({ foundationQuestion: link.foundationQuestion, question: link.question, sourceUrl: link.sourceUrl })) };
 }
 
 const SNAPSHOT_ID = /^[a-f0-9]{64}$/u;
@@ -397,13 +453,18 @@ function generalMeta(store) {
 
 /** The General set alone, which needs no interview. */
 export async function loadInterviewGeneralQa({ userDataPath }) {
-  const store = await readStore(userDataPath, 'foundation', null);
-  return { ...section(store, 'foundation'), ...generalMeta(store) };
+  const [store, historyKey] = await Promise.all([readStore(userDataPath, 'foundation', null), scopeHistoryKey(userDataPath, 'foundation', null)]);
+  return { ...section(store, 'foundation', historyKey), ...generalMeta(store) };
 }
 
 export async function loadInterviewQa({ userDataPath, nodeId }) {
-  const [foundation, company] = await Promise.all([readStore(userDataPath, 'foundation', nodeId), readStore(userDataPath, 'company', nodeId)]);
-  return { foundation: section(foundation, 'foundation'), company: section(company, 'company') };
+  const [foundation, company, foundationKey, companyKey] = await Promise.all([
+    readStore(userDataPath, 'foundation', nodeId),
+    readStore(userDataPath, 'company', nodeId),
+    scopeHistoryKey(userDataPath, 'foundation', nodeId),
+    scopeHistoryKey(userDataPath, 'company', nodeId),
+  ]);
+  return { foundation: section(foundation, 'foundation', foundationKey), company: section(company, 'company', companyKey) };
 }
 
 // ------------------------------------------------------------- user edits --
@@ -445,7 +506,7 @@ function assertScope(scope) { if (!SCOPES.has(scope)) throw new Error('This Q&A 
 
 export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card }) {
   assertScope(scope);
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const index = store.cards.findIndex(item => item.id === card?.id);
     if (index < 0) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
@@ -455,6 +516,7 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
       && store.cards.some(item => item.id !== previous.id && normalizeQuestion(item.question) === normalizeQuestion(edited.question))) {
       throw new Error('That question is already in this section.');
     }
+    recordUndo(historyKey, store, 'Edit card');
     // Key points survive an edit; a legacy card's cues are frozen first, tied to the old answer.
     let keyPoints = keyPointsOf(previous);
     let keyPointsFor = keyPoints ? previous.keyPointsFor : undefined;
@@ -472,7 +534,7 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
     store.cards[index] = { ...edited, ...(generatedAnswer ? { generatedAnswer } : {}), ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}), ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), ...(passedOnOf(previous).length ? { passedOn: passedOnOf(previous) } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
     await writeStore(userDataPath, scope, nodeId, store);
     if (generatedAnswer) await recordAnswerEdit(userDataPath, { scope, cardId: previous.id, question: edited.question, generated: generatedAnswer, saved: edited.answer });
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
@@ -531,14 +593,15 @@ export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, ca
   const reminders = approachOf(first).map(item => item.text).filter(line => !seen.has(line));
   const keyPoints = [...lines, ...reminders].map(line => `- ${line}`).join('\n');
   if (!lines.length || keyPoints.length > MAX_KEY_POINTS || hasControl(keyPoints)) throw new Error('Could not make key points. Try again.');
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const card = find(store);
     if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while key points were being made. Try again.');
+    recordUndo(historyKey, store, keyPointsOf(card) || hasStoredCues(card) ? 'Regenerate key points' : 'Make key points');
     card.keyPoints = keyPoints;
     card.keyPointsFor = answerHash(answer);
     await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
@@ -569,11 +632,12 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
     total += text.length; siblings.push(text);
   }
   const written = await generate({ question: first.question, answer, company: before.company || '', passedOn, siblings });
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const index = find(store);
     const card = store.cards[index];
     if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while it was being written. Try again.');
+    recordUndo(historyKey, store, answer ? 'Regenerate answer' : 'Write answer');
     const next = userCardFromPayload({ question: card.question, answer: written }, { id: card.id });
     // Key points stay, marked as out of date; a legacy card's cues are frozen first.
     let keyPoints = keyPointsOf(card);
@@ -584,20 +648,21 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
       ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}),
       ...(INTERVIEW_CARD_KIND_NAMES.includes(card.kind) ? { kind: card.kind } : {}), ...(history.length ? { passedOn: history } : {}) };
     await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
 export async function addInterviewQaCard({ userDataPath, nodeId, scope, card }) {
   assertScope(scope);
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     if (store.cards.length >= MAX_CARDS) throw new Error('This Q&A section is full. Delete a card first.');
     const added = userCardFromPayload(card, { id: `user-${crypto.randomBytes(6).toString('hex')}` });
+    recordUndo(historyKey, store, 'Add card');
     store.cards.push({ ...added, origin: 'user', source: null });
     store.tombstones = store.tombstones.filter(item => item !== normalizeQuestion(added.question));
     await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
@@ -607,27 +672,29 @@ export async function addInterviewQaCard({ userDataPath, nodeId, scope, card }) 
  */
 export async function moveInterviewQaCard({ userDataPath, nodeId, scope, cardId, targetId, after = false }) {
   assertScope(scope);
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const card = store.cards.find(item => item.id === cardId);
     const rest = store.cards.filter(item => item !== card);
     const at = rest.findIndex(item => item.id === targetId);
     if (!card || (at < 0 && targetId !== cardId)) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
     if (at >= 0) {
+      recordUndo(historyKey, store, 'Move card');
       rest.splice(at + (after ? 1 : 0), 0, card);
       store.cards = rest;
       await writeStore(userDataPath, scope, nodeId, store);
     }
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
 export async function deleteInterviewQaCard({ userDataPath, nodeId, scope, cardId }) {
   assertScope(scope);
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const card = store.cards.find(item => item.id === cardId);
     if (!card) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
+    recordUndo(historyKey, store, 'Delete card');
     store.cards = store.cards.filter(item => item !== card);
     // A deleted generated question must not come back on the next Prepare.
     // Another card with the same question keeps it alive, so no tombstone then.
@@ -635,41 +702,77 @@ export async function deleteInterviewQaCard({ userDataPath, nodeId, scope, cardI
       store.tombstones = [...store.tombstones.filter(item => item !== normalizeQuestion(card.question)), normalizeQuestion(card.question)].slice(-MAX_TOMBSTONES);
     }
     await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
 /** Deletes every card of one tab in a single write. Each question is remembered as deleted, as if removed one by one. */
 export async function clearInterviewQaCards({ userDataPath, nodeId, scope }) {
   assertScope(scope);
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const removed = store.cards.map(card => normalizeQuestion(card.question));
     // Clearing an empty tab keeps the earlier copy.
-    if (store.cards.length) store.cleared = { cards: store.cards, tombstones: store.tombstones, generatedAt: store.generatedAt, careerSnapshotId: store.careerSnapshotId };
+    if (store.cards.length) {
+      recordUndo(historyKey, store, 'Clear all');
+      store.cleared = { cards: store.cards, tombstones: store.tombstones, generatedAt: store.generatedAt, careerSnapshotId: store.careerSnapshotId };
+    }
     store.cards = [];
     store.tombstones = [...store.tombstones.filter(item => !removed.includes(item)), ...new Set(removed)].slice(-MAX_TOMBSTONES);
     // An emptied General set was written from no career data any more.
     if (scope === 'foundation') { delete store.generatedAt; delete store.careerSnapshotId; }
     await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope);
+    return section(store, scope, historyKey);
   });
 }
 
 /** Puts back what the last Clear all removed, while the tab is still empty. */
 export async function undoClearInterviewQaCards({ userDataPath, nodeId, scope }) {
   assertScope(scope);
-  return locked(userDataPath, scope, nodeId, async () => {
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, scope, nodeId);
     const { cards, tombstones, generatedAt, careerSnapshotId } = store.cleared || {};
     if (store.cards.length || !cards?.length) throw new Error('There is nothing to undo here any more.');
+    recordUndo(historyKey, store, 'Undo clear');
     store.cards = cards;
     store.tombstones = Array.isArray(tombstones) ? tombstones : [];
     if (generatedAt) store.generatedAt = generatedAt;
     if (careerSnapshotId) store.careerSnapshotId = careerSnapshotId;
     delete store.cleared;
     await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope);
+    return section(store, scope, historyKey);
+  });
+}
+
+/** Undoes the most recent edit or operation on one Q&A section. */
+export async function undoInterviewQa({ userDataPath, nodeId, scope }) {
+  assertScope(scope);
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
+    const bucket = historyBucket(historyKey);
+    if (!bucket.undo.length) throw new Error('Nothing to undo.');
+    const store = await readStore(userDataPath, scope, nodeId);
+    const entry = bucket.undo.pop();
+    bucket.redo.push({ label: entry.label, snapshot: snapshotOf(store) });
+    applySnapshot(store, entry.snapshot, scope);
+    await writeStore(userDataPath, scope, nodeId, store);
+    const meta = scope === 'foundation' ? generalMeta(store) : {};
+    return { ...section(store, scope, historyKey), ...meta };
+  });
+}
+
+/** Redoes the most recently undone edit or operation on one Q&A section. */
+export async function redoInterviewQa({ userDataPath, nodeId, scope }) {
+  assertScope(scope);
+  return locked(userDataPath, scope, nodeId, async (historyKey) => {
+    const bucket = historyBucket(historyKey);
+    if (!bucket.redo.length) throw new Error('Nothing to redo.');
+    const store = await readStore(userDataPath, scope, nodeId);
+    const entry = bucket.redo.pop();
+    bucket.undo.push({ label: entry.label, snapshot: snapshotOf(store) });
+    applySnapshot(store, entry.snapshot, scope);
+    await writeStore(userDataPath, scope, nodeId, store);
+    const meta = scope === 'foundation' ? generalMeta(store) : {};
+    return { ...section(store, scope, historyKey), ...meta };
   });
 }
 
@@ -821,15 +924,16 @@ export async function fillInterviewQaFromPreparation({ userDataPath, nodeId, ban
 export async function fillInterviewQaGeneral({ userDataPath, bank, replace = false, careerSnapshotId }) {
   const incoming = (bank?.cards || []).filter(card => isAnsweredCard(card) && interviewQaSetOf(card) === 'foundation')
     .map(card => generatedCard({ ...card, id: generalCardId(card.question) }));
-  return locked(userDataPath, 'foundation', null, async () => {
+  return locked(userDataPath, 'foundation', null, async (historyKey) => {
     const store = await readStore(userDataPath, 'foundation', null);
-    if (!replace && store.cards.length) return { written: 0, kept: true, ...section(store, 'foundation'), ...generalMeta(store) };
+    if (!replace && store.cards.length) return { written: 0, kept: true, ...section(store, 'foundation', historyKey), ...generalMeta(store) };
+    if (store.cards.length) recordUndo(historyKey, store, 'Write General Q&A again');
     store.cards = []; store.tombstones = [];
     fillCards(store, incoming);
     store.generatedAt = new Date().toISOString();
     if (typeof careerSnapshotId === 'string' && SNAPSHOT_ID.test(careerSnapshotId)) store.careerSnapshotId = careerSnapshotId; else delete store.careerSnapshotId;
     await writeStore(userDataPath, 'foundation', null, store);
-    return { written: store.cards.length, ...section(store, 'foundation'), ...generalMeta(store) };
+    return { written: store.cards.length, ...section(store, 'foundation', historyKey), ...generalMeta(store) };
   });
 }
 
@@ -1031,56 +1135,62 @@ export async function loadInterviewQaTopics({ userDataPath, nodeId }) {
 
 export async function addInterviewQaTopic({ userDataPath, nodeId, text: value }) {
   const topic = cleanTopic(value);
-  return locked(userDataPath, 'company', nodeId, async () => {
+  return locked(userDataPath, 'company', nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, 'company', nodeId);
     const topics = topicsOf(store);
     const id = interviewQaTopicId(topic);
     if (topics.some(item => item.id === id)) throw new Error('That topic is already listed.');
     if (topics.length >= MAX_TOPICS) throw new Error('This list holds at most 40 topics. Delete one first.');
+    recordUndo(historyKey, store, 'Add topic');
     store.topics = [...topics, { id, text: topic, author: 'user' }];
     // Adding a topic back by hand lifts an earlier deletion of it.
     store.topicTombstones = topicTombstonesOf(store).filter(item => item !== id);
     await writeStore(userDataPath, 'company', nodeId, store);
-    return section(store, 'company');
+    return section(store, 'company', historyKey);
   });
 }
 
 export async function deleteInterviewQaTopic({ userDataPath, nodeId, topicId }) {
-  return locked(userDataPath, 'company', nodeId, async () => {
+  return locked(userDataPath, 'company', nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, 'company', nodeId);
     const topics = topicsOf(store);
     if (!topics.some(item => item.id === topicId)) throw new Error('That topic is no longer listed.');
+    recordUndo(historyKey, store, 'Delete topic');
     store.topics = topics.filter(item => item.id !== topicId);
     store.topicTombstones = [...new Set([...topicTombstonesOf(store), topicId])].slice(-MAX_TOMBSTONES);
     await writeStore(userDataPath, 'company', nodeId, store);
-    return section(store, 'company');
+    return section(store, 'company', historyKey);
   });
 }
 
 /** Deletes every topic of the posting in a single write. Like a single deletion, none of them is generated again. */
 export async function clearInterviewQaTopics({ userDataPath, nodeId }) {
-  return locked(userDataPath, 'company', nodeId, async () => {
+  return locked(userDataPath, 'company', nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, 'company', nodeId);
     const removed = topicsOf(store).map(item => item.id);
-    if (removed.length) store.clearedTopics = { topics: store.topics, tombstones: topicTombstonesOf(store) };
+    if (removed.length) {
+      recordUndo(historyKey, store, 'Clear topics');
+      store.clearedTopics = { topics: store.topics, tombstones: topicTombstonesOf(store) };
+    }
     store.topics = [];
     store.topicTombstones = [...new Set([...topicTombstonesOf(store), ...removed])].slice(-MAX_TOMBSTONES);
     await writeStore(userDataPath, 'company', nodeId, store);
-    return section(store, 'company');
+    return section(store, 'company', historyKey);
   });
 }
 
 /** Puts back the topics the last Clear all removed, while the list is still empty. */
 export async function undoClearInterviewQaTopics({ userDataPath, nodeId }) {
-  return locked(userDataPath, 'company', nodeId, async () => {
+  return locked(userDataPath, 'company', nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, 'company', nodeId);
     const { topics, tombstones } = store.clearedTopics || {};
     if (topicsOf(store).length || !topics?.length) throw new Error('There is nothing to undo here any more.');
+    recordUndo(historyKey, store, 'Undo clear topics');
     store.topics = topics;
     store.topicTombstones = Array.isArray(tombstones) ? tombstones : [];
     delete store.clearedTopics;
     await writeStore(userDataPath, 'company', nodeId, store);
-    return section(store, 'company');
+    return section(store, 'company', historyKey);
   });
 }
 

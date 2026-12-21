@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   addInterviewQaCard, cardAnswerText, cardCueText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
   makeInterviewQaKeyPoints, loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
+  rewriteInterviewQaAnswer, undoInterviewQa, redoInterviewQa,
 } from '../../electron/ipc/interviewQaStore.js';
 import { answerOverlap, generateInterviewAnswerRewrite, interviewAnswerRewritePrompt, validateInterviewAnswerRewrite } from '../../electron/ipc/interviewAnswerRewrite.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
@@ -661,7 +662,7 @@ export default [
       await fillInterviewQaGeneral({ userDataPath: dir, replace: true, careerSnapshotId: SNAP, bank: bank(own('q1', 'Tell me about a piece of work you are proud of?', 'A.')) });
       const cleared = await clearInterviewQaCards({ userDataPath: dir, scope: 'foundation' });
       assert.equal(cleared.cards.length, 0);
-      assert.deepEqual(await loadInterviewGeneralQa({ userDataPath: dir }), { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null, undoCount: 1 });
+      assert.deepEqual(await loadInterviewGeneralQa({ userDataPath: dir }), { status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null, undoCount: 1, canUndo: true, canRedo: false, undoLabel: 'Clear all', redoLabel: '' });
       assert(!fs.existsSync(path.join(dir, 'interview-helper-qa', 'company')) || (await fs.promises.readdir(path.join(dir, 'interview-helper-qa', 'company'))).length === 0, 'no posting store was written');
     });
   } },
@@ -859,5 +860,70 @@ export default [
     let validator;
     await generateInterviewAnswerRewrite({ question: 'Q?', answer: current, snapshot, callText: async (_prompt, options) => { validator = options.responseValidator; return { answer: 'Something different entirely about my work on pipelines.' }; } });
     assert.throws(() => validator({ answer: current }), /repeats an earlier one/, 'the response validator applies the same rule');
+  } },
+  { name: 'interview Q&A: unified undo and redo restores edits, key points, regenerated answers, deletes and clears', async run() {
+    await userData(async dir => {
+      const base = { userDataPath: dir, nodeId: null, scope: 'foundation' };
+      const added = await addInterviewQaCard({ ...base, card: { question: 'Undo test?', answer: 'Original answer.' } });
+      const id = added.cards[0].id;
+      assert.equal(added.canUndo, true);
+      assert.equal(added.canRedo, false);
+      assert.equal(added.undoLabel, 'Add card');
+
+      const withPoints = await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['First cue', 'Second cue'] });
+      assert.equal(withPoints.cards[0].cues, '- First cue\n- Second cue');
+      assert.equal(withPoints.undoLabel, 'Make key points');
+
+      const regenPoints = await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['New cue'] });
+      assert.equal(regenPoints.cards[0].cues, '- New cue');
+      assert.equal(regenPoints.undoLabel, 'Regenerate key points');
+
+      const rewritten = await rewriteInterviewQaAnswer({ ...base, cardId: id, generate: async () => 'Regenerated answer.' });
+      assert.equal(rewritten.cards[0].answer, 'Regenerated answer.');
+      assert.equal(rewritten.cards[0].keyPointsStale, true);
+      assert.equal(rewritten.undoLabel, 'Regenerate answer');
+
+      const edited = await saveInterviewQaCard({ ...base, card: { id, question: 'Undo test?', answer: 'Edited answer.' } });
+      assert.equal(edited.cards[0].answer, 'Edited answer.');
+      assert.equal(edited.undoLabel, 'Edit card');
+
+      // Undo edit -> regenerated answer
+      let state = await undoInterviewQa(base);
+      assert.equal(state.cards[0].answer, 'Regenerated answer.');
+      assert.equal(state.canRedo, true);
+      assert.equal(state.redoLabel, 'Edit card');
+
+      // Undo regenerate answer -> original answer (with fresh key points restored!)
+      state = await undoInterviewQa(base);
+      assert.equal(state.cards[0].answer, 'Original answer.');
+      assert.equal(state.cards[0].cues, '- New cue');
+      assert.equal('keyPointsStale' in state.cards[0], false);
+
+      // Undo regenerate key points -> first key points
+      state = await undoInterviewQa(base);
+      assert.equal(state.cards[0].cues, '- First cue\n- Second cue');
+
+      // Redo regenerate key points -> new cue
+      state = await redoInterviewQa(base);
+      assert.equal(state.cards[0].cues, '- New cue');
+
+      // Redo regenerate answer -> regenerated answer
+      state = await redoInterviewQa(base);
+      assert.equal(state.cards[0].answer, 'Regenerated answer.');
+      assert.equal(state.cards[0].keyPointsStale, true);
+
+      // Undo clear all restores the card
+      const cleared = await clearInterviewQaCards(base);
+      assert.equal(cleared.cards.length, 0);
+      assert.equal(cleared.undoLabel, 'Clear all');
+      state = await undoInterviewQa(base);
+      assert.equal(state.cards.length, 1);
+      assert.equal(state.cards[0].answer, 'Regenerated answer.');
+
+      // A new edit clears redo stack
+      const afterEdit = await saveInterviewQaCard({ ...base, card: { id, question: 'Undo test?', answer: 'Branch answer.' } });
+      assert.equal(afterEdit.canRedo, false);
+      await assert.rejects(redoInterviewQa(base), /Nothing to redo/);
+    });
   } },
 ];

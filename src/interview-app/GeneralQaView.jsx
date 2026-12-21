@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, FileText, MoreHorizontal, Plus, Search } from 'lucide-react';
+import { BookOpen, FileText, MoreHorizontal, Plus, Redo2, Search, Undo2 } from 'lucide-react';
 import { CardForm, ClearAll, UndoClear, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
 import { careerChoices } from './sessions';
 import { CareerConversionList } from './CareerConversionList';
@@ -59,7 +59,7 @@ function MoreMenuBody({ close, careerItems, count, disabled, onClear }) {
  * Generate that is running survives switching away.
  */
 export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCareerChange = null, visible = true, titleOf = session => session?.title || 'New interview' }) {
-  const [qa, setQa] = useState({ status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null });
+  const [qa, setQa] = useState({ status: 'missing', cards: [], generatedAt: null, careerSnapshotId: null, canUndo: false, canRedo: false, undoLabel: '', redoLabel: '' });
   const [loading, setLoading] = useState(true);
   const [firstLoad, setFirstLoad] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -98,7 +98,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       const reply = await window.electronAPI.loadGeneralQa();
       if (reply?.success === false) throw new Error(reply.error || 'General Q&A response was invalid.');
       if (!Array.isArray(reply?.cards)) throw new Error('General Q&A response was invalid.');
-      if (request === sequence.current) setQa({ status: reply.status || 'missing', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || null, undoCount: reply.undoCount || 0 });
+      if (request === sequence.current) setQa({ status: reply.status || 'missing', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || null, undoCount: reply.undoCount || 0, canUndo: !!reply.canUndo, canRedo: !!reply.canRedo, undoLabel: reply.undoLabel || '', redoLabel: reply.redoLabel || '' });
     } catch (failure) { if (request === sequence.current) setLoadError(failure?.message || 'Could not load General Q&A. Try again.'); }
     finally { setFirstLoad(false); if (request === sequence.current) setLoading(false); }
   }, []);
@@ -148,9 +148,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     try { return await operation(); } finally { mutating.current = false; setBusy(false); }
   };
   const mutate = (operation, scope, card) => guarded(async () => {
-    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints', move: 'moveGeneralQaCard' }[operation];
+    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints', move: 'moveGeneralQaCard', undo: 'undoGeneralQa', redo: 'redoGeneralQa' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('General Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : operation === 'move' ? card : { card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : operation === 'move' ? card : { card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
@@ -160,7 +160,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     const before = new Set(qa.cards.map(item => item.id));
     setQa(previous => {
       const counts = new Map(previous.cards.map(item => [item.id, item.practiced]));
-      return { ...previous, status: reply.status || previous.status, undoCount: reply.undoCount || 0, cards: reply.cards.map(item => ({ ...item, practiced: item.practiced ?? (counts.get(item.id) || 0) })) };
+      const meta = operation === 'undo' || operation === 'redo' ? { generatedAt: reply.generatedAt ?? null, careerSnapshotId: reply.careerSnapshotId ?? null } : {};
+      return { ...previous, ...meta, status: reply.status || previous.status, undoCount: reply.undoCount || 0, canUndo: reply.canUndo ?? previous.canUndo, canRedo: reply.canRedo ?? previous.canRedo, undoLabel: reply.undoLabel ?? '', redoLabel: reply.redoLabel ?? '', cards: reply.cards.map(item => ({ ...item, practiced: item.practiced ?? (counts.get(item.id) || 0) })) };
     });
     // A new card is shown even when the search or a filter would hide it.
     if (operation === 'save' || operation === 'rewrite') {
@@ -225,7 +226,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       if (reply?.cancelled === true && reply.written > 0) {
         // Cancelled after the new set was saved: only the reminders or honest-gap answers stopped.
         outcome = { kind: 'info', text: `Stopped after ${plural(reply.written, 'new question')} ${reply.written === 1 ? 'was' : 'were'} saved. Some approach reminders or honest-gap answers may be missing.` };
-        if (Array.isArray(reply.cards)) { setQa({ status: reply.status || 'ready', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || snapshotId }); setSelectedId(null); }
+        if (Array.isArray(reply.cards)) { setQa({ status: reply.status || 'ready', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || snapshotId, canUndo: !!reply.canUndo, canRedo: !!reply.canRedo, undoLabel: reply.undoLabel || '', redoLabel: reply.redoLabel || '' }); setSelectedId(null); }
         else reloadAfter = true;
         window.dispatchEvent(new window.CustomEvent('general-qa-changed', { detail: { source: 'general-view' } }));
       } else if (reply?.cancelled === true) { outcome = { kind: 'info', text: 'Cancelled. Your cards were kept.' }; reloadAfter = true; }
@@ -238,7 +239,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
         if (Array.isArray(reply.cards)) setQa(previous => ({ ...previous, status: reply.status || previous.status, cards: reply.cards, generatedAt: reply.generatedAt || previous.generatedAt, careerSnapshotId: reply.careerSnapshotId || previous.careerSnapshotId }));
         else reloadAfter = true;
       } else if (Array.isArray(reply?.cards)) {
-        setQa({ status: reply.status || 'ready', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || snapshotId });
+        setQa({ status: reply.status || 'ready', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || snapshotId, canUndo: !!reply.canUndo, canRedo: !!reply.canRedo, undoLabel: reply.undoLabel || '', redoLabel: reply.redoLabel || '' });
         setSelectedId(null); setQuery(''); setFilter('all');
         const written = Number.isInteger(reply.written) ? reply.written : reply.cards.length;
         outcome = { kind: 'success', text: `Wrote ${plural(written, 'question')}.`, warning: typeof reply.qaWarning === 'string' && reply.qaWarning.trim() ? reply.qaWarning.trim().slice(0, 300) : '' };
@@ -333,6 +334,36 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     window.document.getElementById(`general-qa-option-${next.id}`)?.scrollIntoView?.({ block: 'nearest' });
   };
 
+  const runHistory = async direction => {
+    const allowed = direction === 'undo' ? qa.canUndo : qa.canRedo;
+    if (!allowed || readOnly || mutating.current) return;
+    setResult(null);
+    try { await mutate(direction, 'foundation'); }
+    catch (failure) { setResult({ kind: 'error', text: failure?.message || `Could not ${direction}. Try again.` }); }
+  };
+  const runHistoryRef = useRef(runHistory);
+  useEffect(() => { runHistoryRef.current = runHistory; });
+  useEffect(() => {
+    if (!visible) return undefined;
+    const onKeyDown = event => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const target = event.target;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      const key = event.key?.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        if (!qa.canUndo || readOnly || busy) return;
+        event.preventDefault();
+        void runHistoryRef.current('undo');
+      } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.metaKey)) {
+        if (!qa.canRedo || readOnly || busy) return;
+        event.preventDefault();
+        void runHistoryRef.current('redo');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, qa.canUndo, qa.canRedo, readOnly, busy]);
+
   const canGenerate = !!snapshotId && !readOnly && !!window.electronAPI?.generateGeneralQa;
   const empty = cards.length === 0;
   // Cancelling returns focus to the button that opened the dialog.
@@ -368,11 +399,17 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
     {dropActive && !needsDrop && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-emerald-300/70 bg-[#111018]/85 text-sm text-emerald-100">Drop to use these career files</div>}
     <header className="shrink-0 space-y-3 px-5 pb-3 pt-5 lg:px-6">
-      <div className="min-w-0 space-y-1">
-        <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><BookOpen size={18} className="text-violet-300" aria-hidden="true" />General Q&A</h2>
-        {needsDrop
-          ? <p className="max-w-2xl text-sm text-white/60">Answers to the questions almost every interview asks, written from your career data.</p>
-          : !empty && <p data-testid="general-qa-stats" className="text-xs tabular-nums text-white/60">{statsLine}</p>}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <h2 className="flex items-center gap-2 text-lg font-semibold text-white"><BookOpen size={18} className="text-violet-300" aria-hidden="true" />General Q&A</h2>
+          {needsDrop
+            ? <p className="max-w-2xl text-sm text-white/60">Answers to the questions almost every interview asks, written from your career data.</p>
+            : !empty && <p data-testid="general-qa-stats" className="text-xs tabular-nums text-white/60">{statsLine}</p>}
+        </div>
+        {(!empty || qa.canUndo || qa.canRedo) && <div className="flex shrink-0 items-center gap-1.5" role="group" aria-label="Undo and redo">
+          <button type="button" className={`${buttonClass} flex items-center gap-1`} disabled={readOnly || busy || !qa.canUndo} aria-label={qa.undoLabel ? `Undo ${qa.undoLabel}` : 'Undo'} title={qa.undoLabel ? `Undo: ${qa.undoLabel} (⌘Z)` : 'Nothing to undo'} onClick={() => { void runHistory('undo'); }}><Undo2 size={13} aria-hidden="true" />Undo</button>
+          <button type="button" className={`${buttonClass} flex items-center gap-1`} disabled={readOnly || busy || !qa.canRedo} aria-label={qa.redoLabel ? `Redo ${qa.redoLabel}` : 'Redo'} title={qa.redoLabel ? `Redo: ${qa.redoLabel} (⇧⌘Z)` : 'Nothing to redo'} onClick={() => { void runHistory('redo'); }}><Redo2 size={13} aria-hidden="true" />Redo</button>
+        </div>}
       </div>
 
       {!awaitingFirstLoad && empty && !running && <UndoClear count={qa.undoCount} disabled={readOnly || busy} onUndo={() => mutate('undoClear', 'foundation')} />}

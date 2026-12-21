@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Redo2, Undo2 } from 'lucide-react';
 import { ClearAll, UndoClear, PractisedCount, CardForm, QaCard, buttonClass, inputClass } from './QaCards';
 
 const emptyQa = () => ({ company: { status: 'missing', company: '', cards: [], topics: [], foundationLinks: [] } });
@@ -117,16 +118,17 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     try { await run(); } finally { mutating.current = false; setBusy(false); }
   };
   const mutate = (operation, scope, card) => guarded(async () => {
-    const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', undoClear: 'undoClearInterviewQaCards', rewrite: 'rewriteInterviewQaAnswer', keyPoints: 'makeInterviewQaKeyPoints' }[operation];
+    const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', undoClear: 'undoClearInterviewQaCards', rewrite: 'rewriteInterviewQaAnswer', keyPoints: 'makeInterviewQaKeyPoints', undo: 'undoInterviewQa', redo: 'redoInterviewQa' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
+    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
     const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
     if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
     if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
     // An edit reply carries no counts: keep the ones already shown.
     setQa(previous => {
       const counts = new Map(previous[scope].cards.map(item => [item.id, item.practiced]));
-      return { ...previous, [scope]: { ...previous[scope], undoCount: 0, ...reply, cards: reply.cards.map(item => ({ ...item, practiced: counts.get(item.id) || 0 })), ...(scope === 'company' ? { topics: previous.company.topics } : {}) } };
+      const keepTopics = scope === 'company' && operation !== 'undo' && operation !== 'redo';
+      return { ...previous, [scope]: { ...previous[scope], undoCount: 0, ...reply, cards: reply.cards.map(item => ({ ...item, practiced: counts.get(item.id) || 0 })), ...(keepTopics ? { topics: previous.company.topics } : {}) } };
     });
     // Other interviews reload the shared sets; local edits use the
     // authoritative returned section instead of a second, racing read.
@@ -138,9 +140,14 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId } : operation === 'add' ? { nodeId, text: value } : { nodeId, topicId: value });
     if (reply?.success === false) throw new Error(reply.error || 'The topics could not be changed.');
     if (!Array.isArray(reply?.topics)) throw new Error('The topics could not be changed.');
-    setQa(previous => ({ ...previous, company: { ...previous.company, topics: reply.topics, topicsUndoCount: reply.topicsUndoCount || 0 } }));
+    setQa(previous => ({ ...previous, company: { ...previous.company, topics: reply.topics, topicsUndoCount: reply.topicsUndoCount || 0, canUndo: reply.canUndo ?? previous.company.canUndo, canRedo: reply.canRedo ?? previous.company.canRedo, undoLabel: reply.undoLabel ?? '', redoLabel: reply.redoLabel ?? '' } }));
     window.dispatchEvent(new window.CustomEvent('interview-qa-changed', { detail: { nodeId, scope: 'company' } }));
   });
+  const runHistory = async direction => {
+    setError('');
+    try { await mutate(direction, 'company'); }
+    catch (failure) { setError(failure?.message || `Could not ${direction}. Try again.`); }
+  };
   const topics = qa.company.topics || [];
   const company = qa.company.company;
   const visible = prepared || qa.company.cards.length > 0 || topics.length > 0;
@@ -148,8 +155,14 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
   if (!visible) return null;
   return <aside aria-label="Interview Q&A" data-testid="interview-qa-panel" className="flex min-h-0 flex-col border-t border-white/10 lg:h-full lg:w-[440px] lg:shrink-0 lg:border-l lg:border-t-0">
     {generalCount !== null && <GeneralLine count={generalCount} onOpen={onOpenGeneral} />}
-    <div role="tablist" aria-label="Saved Q&A" className="flex shrink-0 gap-1 border-b border-white/10 p-2">
-      {TABS.map(key => <button key={key} type="button" role="tab" aria-selected={tab === key} className={`min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-[11px] ${tab === key ? 'bg-violet-500/25 text-white' : 'text-white/60 hover:bg-white/5'}`} onClick={() => setTab(key)}>{labels[key]}</button>)}
+    <div className="flex shrink-0 items-center gap-1 border-b border-white/10 p-2">
+      <div role="tablist" aria-label="Saved Q&A" className="flex min-w-0 flex-1 gap-1">
+        {TABS.map(key => <button key={key} type="button" role="tab" aria-selected={tab === key} className={`min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-[11px] ${tab === key ? 'bg-violet-500/25 text-white' : 'text-white/60 hover:bg-white/5'}`} onClick={() => setTab(key)}>{labels[key]}</button>)}
+      </div>
+      {(qa.company.canUndo || qa.company.canRedo) && <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Undo and redo">
+        <button type="button" className={`${buttonClass} flex items-center px-1.5 py-1`} disabled={disabled || busy || !qa.company.canUndo} aria-label={qa.company.undoLabel ? `Undo ${qa.company.undoLabel}` : 'Undo'} title={qa.company.undoLabel ? `Undo: ${qa.company.undoLabel}` : 'Nothing to undo'} onClick={() => { void runHistory('undo'); }}><Undo2 size={12} aria-hidden="true" /></button>
+        <button type="button" className={`${buttonClass} flex items-center px-1.5 py-1`} disabled={disabled || busy || !qa.company.canRedo} aria-label={qa.company.redoLabel ? `Redo ${qa.company.redoLabel}` : 'Redo'} title={qa.company.redoLabel ? `Redo: ${qa.company.redoLabel}` : 'Nothing to redo'} onClick={() => { void runHistory('redo'); }}><Redo2 size={12} aria-hidden="true" /></button>
+      </div>}
     </div>
     <div role="tabpanel" className="min-h-0 flex-1 space-y-3 p-3 lg:overflow-y-auto">
       {disabled && <p className="text-xs text-white/60">Q&A editing is off while this interview is preparing.</p>}
