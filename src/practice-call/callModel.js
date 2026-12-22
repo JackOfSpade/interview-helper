@@ -76,12 +76,6 @@ export function analysisStageIndex(stage) {
   return index < 0 ? 0 : index;
 }
 
-export const levelPercent = level => {
-  const value = Number(level);
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(100, Math.max(0, Math.round(value * 100)));
-};
-
 // How far the candidate's speaking glow reaches for a microphone level (RMS, 0..1). The level
 // arrives every 100 ms; a square root lifts quiet speech so ordinary talking moves it visibly.
 export function selfPulse(level) {
@@ -111,17 +105,16 @@ export function describeDeliveryValue(value) {
   return String(value);
 }
 
-// The service's setup steps, in the order it runs them.
-export const SETUP_STEPS = Object.freeze(['account', 'voices', 'plan', 'voice', 'audio', 'screens', 'sessions']);
-
 // What the candidate sees: three stages, each covering some of the service's steps. The service's
 // own steps (voice account, voice draws, warm-ups, sessions) are how the call is built, not
 // something the candidate needs to follow, so they are not shown one by one.
-export const SETUP_STAGES = Object.freeze([
+const SETUP_STAGES = Object.freeze([
   { key: 'plan', label: 'Preparing your interview', hint: 'usually about a minute', steps: ['account', 'voices', 'plan'] },
   { key: 'audio', label: 'Setting up audio', steps: ['voice', 'audio'] },
   { key: 'final', label: 'Final checks', steps: ['screens', 'sessions'] },
 ]);
+// The service's setup steps, in the order it runs them.
+const SETUP_STEPS = SETUP_STAGES.flatMap(stage => stage.steps);
 
 /** Each setup stage as done, active or pending, from the step the service says is running. */
 export function setupProgress(setup) {
@@ -165,3 +158,6 @@ export function missedCallView(missed, firstName) {
   if (missed === 'declined') return { label: 'Call declined', detail: `${who} tried to reach you.`, canCallBack: true };
   return { label: 'Missed call', detail: `${who} tried to reach you.`, canCallBack: true };
 }
+
+/** How long a passing notice on the call screen stays up. */
+export const TOAST_MS = 4000;

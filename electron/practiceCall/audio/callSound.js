@@ -180,14 +180,6 @@ function createCallSound({ sampleRate = 24000, room } = {}) {
     return out > 32767 ? 32767 : out < -32768 ? -32768 : out;
   }
 
-  function resetState() {
-    for (const f of [...highs, ...lows]) { f.x1 = f.x2 = f.y1 = f.y2 = 0; }
-    line.fill(0);
-    reverb.run = createReverb(rate, r.rt60Ms).run;
-    env = 0; limitGain = 1; write = 0; carry = -1;
-    pending = Buffer.alloc(LAG_BYTES);
-  }
-
   function process(buffer) {
     if (!buffer || !buffer.length) return Buffer.alloc(0);
     const input = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer.buffer ?? buffer, buffer.byteOffset ?? 0, buffer.byteLength ?? buffer.length);
@@ -207,7 +199,7 @@ function createCallSound({ sampleRate = 24000, room } = {}) {
     return queue.subarray(0, input.length);
   }
 
-  return { process, reset: resetState };
+  return { process };
 }
 
 // 32-bit string hash and a small seeded generator: the only source of variation between rooms.
@@ -250,4 +242,3 @@ function roomFor(seed, amount) {
 }
 
 export { createCallSound, roomFor };
-export default createCallSound;

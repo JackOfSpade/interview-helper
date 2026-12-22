@@ -29,6 +29,7 @@ const MAX_PCM_CHUNK_BYTES = 96000; // base64 expands to 128000, far under the 26
 const MAX_STDOUT_LINE_BYTES = 16384;
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 const KILL_DELAY_MS = 750;
+const EXIT_DRAIN_MS = 250; // the longest wait for the helper's last lines after it exited
 const STOP_LINE = `${JSON.stringify({ type: 'stop' })}\n`;
 
 const validId = value => typeof value === 'string' && UTTERANCE_ID.test(value);
@@ -258,7 +259,15 @@ export function createPracticeAudioHelper({
     });
     attachStdout(session);
     child.once?.('error', () => fail(session, 'helper-unavailable'));
-    child.once?.('exit', () => fail(session, 'capture-failed', { signal: false }));
+    // Node can report the exit before it has delivered the helper's last lines, and an error among them names the real
+    // cause: while the pipe is still open the crash is reported once it closes, or shortly after if it never does.
+    child.once?.('exit', () => {
+      const crashed = () => fail(session, 'capture-failed', { signal: false });
+      if (!child.stdout?.readable) { crashed(); return; }
+      const timer = setTimeoutFn(crashed, EXIT_DRAIN_MS);
+      timer?.unref?.();
+      child.once?.('close', () => { clearTimeoutFn(timer); crashed(); });
+    });
     return { ok: true };
   };
 

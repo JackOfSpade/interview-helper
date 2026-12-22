@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { extractWhisperFeatures, N_FRAMES } from '../../electron/practiceCall/models/whisperFeatures.js';
 import { createSmartTurn } from '../../electron/practiceCall/models/smartTurn.js';
 import { createToneModel } from '../../electron/practiceCall/models/toneModel.js';
+import { isMainModule } from '../lib/entrypoint.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.join(here, '..', 'fixtures');
@@ -169,7 +170,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log } =
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().then((code) => {
     process.exitCode = code;
   }).catch((error) => {

@@ -19,10 +19,10 @@ const CARDS_PER_CALL = 40;
 export const APPROACH_MAX_REMINDERS = 3;
 export const APPROACH_MAX_WORDS = 8;
 export const APPROACH_MAX_CHARS = 70;
-export const APPROACH_LIST_MAX_WORDS = 16;
-export const APPROACH_LIST_MAX_CHARS = 120;
+const APPROACH_LIST_MAX_WORDS = 16;
+const APPROACH_LIST_MAX_CHARS = 120;
 
-export const INTERVIEW_APPROACH_SCHEMA = Object.freeze({
+const INTERVIEW_APPROACH_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['cards'],
   properties: { cards: { type: 'array', maxItems: CARDS_PER_CALL, items: {
     type: 'object', additionalProperties: false, required: ['id', 'reminders'],

@@ -17,7 +17,7 @@ import {
 } from '../../electron/ipc/interviewAnswerBank.js';
 import crypto from 'node:crypto';
 import { resumeCoverage } from '../../electron/ipc/interviewResumeCoverage.js';
-import { validateResponseSchema } from '../../electron/ipc/schemaValidation.js';
+import { validateResponseSchema } from './fixtures/responseSchema.js';
 
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const URL = 'https://jobs.example.test/role';

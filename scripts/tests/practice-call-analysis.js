@@ -29,7 +29,7 @@ const brief = { role: { title: 'Product engineer', company: 'Discord' } };
 const words = [{ text: 'I', startMs: 13000, endMs: 13100 }, { text: 'um', startMs: 13200, endMs: 13300 }, { text: 'Because', startMs: 23100, endMs: 23200 }];
 const metrics = {
   answers: [{ turnIndex: 3, pauses: [{ startMs: 17000, endMs: 18000 }] }, { turnIndex: 5, pauses: [] }],
-  interruptions: [{ atMs: 24000, beforeQuestionFinished: false }],
+  candidateInterruptions: [{ atMs: 24000, beforeQuestionFinished: false }],
 };
 const reviewFeedback = {
   overall: { score: 7, summary: 'Calm and specific; the examples carried it.' },
@@ -280,7 +280,7 @@ export default [
         },
         metrics: {
           answers: [{ turnIndex: 1, pauses: [{ startMs: 17000, endMs: 19000 }] }],
-          interruptions: [
+          candidateInterruptions: [
             { atMs: 20000, beforeQuestionFinished: true },
             { atMs: 24000, beforeQuestionFinished: false },
           ],

@@ -28,7 +28,7 @@ export function stepTextSize(current, direction) {
   return TEXT_SIZE_STEPS[next];
 }
 
-export function textSizeState(percent) {
+function textSizeState(percent) {
   const value = normalizeTextSize(percent);
   return { percent: value, steps: [...TEXT_SIZE_STEPS], default: DEFAULT_TEXT_SIZE, canGrow: value < TEXT_SIZE_STEPS.at(-1), canShrink: value > TEXT_SIZE_STEPS[0] };
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { CLAUDE_MAX_OUTPUT_TOKENS } from '../../electron/ipc/claudeApplicationRunner.js';
 import { captureCliOutput, createWarmProcess, managedSpawn, requireCliFlags } from '../../electron/interviewClaudeCli.js';
+import { clearClaudeUsageLimit, claudeUsageLimit, setClaudeAccountLayerForTest } from '../../electron/ipc/claudePause.js';
 
 // Synthetic child processes only; no CLI or model request is made by this suite.
 function fakeSpawn({ onWrite, onEnd } = {}) {
@@ -105,6 +106,28 @@ export default [
       const warm = createWarmProcess(managedSpawn('claude-test', [], undefined, fake.spawn), 100);
       await assert.rejects(warm.request('go'), { code });
       await assert.rejects(warm.request('again'), { code: 'TRANSPORT_UNAVAILABLE' });
+      await warm.close();
+    }
+  } },
+  { name: 'interview Claude CLI: a warm turn refused for usage notes the account, window and reset', async run() {
+    const marks = [];
+    setClaudeAccountLayerForTest({
+      markClaudeAccountLimited: (accountId, limit) => { marks.push({ accountId, ...limit }); return { accountId, limitType: limit.limitType }; },
+      claudeAccountLimitState: () => ({ accountCount: 1, activeId: 'default', accounts: [], limited: [], eligible: [] }),
+      clearClaudeAccountLimits: () => {},
+    });
+    const fake = fakeSpawn({ onWrite: (child, message) => queueMicrotask(() => {
+      child.stdout.emit('data', `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_900_000_000, rateLimitType: 'seven_day' } })}\n`);
+      child.stdout.emit('data', `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit", user_message_uuid: message.uuid })}\n`);
+    }) });
+    const warm = createWarmProcess(managedSpawn('claude-test', [], undefined, fake.spawn), 10_000);
+    try {
+      await assert.rejects(warm.request('one'), { code: 'TRANSPORT_INVALID_RESPONSE' });
+      assert.deepEqual(marks, [{ accountId: 'default', resetsAt: 1_900_000_000_000, limitType: 'seven_day' }]);
+      assert.ok(claudeUsageLimit());
+    } finally {
+      clearClaudeUsageLimit();
+      setClaudeAccountLayerForTest();
       await warm.close();
     }
   } },

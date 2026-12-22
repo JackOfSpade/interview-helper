@@ -61,7 +61,7 @@ export function FeedbackView({ feedback, typedOnly = false, compact = false }) {
 export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest, ready, disabled, steering, onSteeringChange }) {
   const [practiceBusy, setPracticeBusy] = useState(false);
   const [localSteering, setLocalSteering] = useState('');
-  // The node owns the text when it passes a handler; without one the panel keeps it.
+  // The interview owns the text when it passes a handler; without one the panel keeps it.
   const steeringText = typeof steering === 'string' ? steering : localSteering;
   const setSteeringText = text => {
     if (typeof onSteeringChange === 'function') onSteeringChange(text);

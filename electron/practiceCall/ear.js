@@ -102,7 +102,13 @@ export function createPracticeEar({
       // Every dependency here is a loader (an async function), like the defaults above.
       const open = await wavOpen();
       // The reader uses synchronous file calls, so it takes its own default file system.
-      wav = await open(candidatePath);
+      const opened = await open(candidatePath);
+      // A recording that finishes opening after close() would never be closed by anyone else.
+      if (closed) {
+        try { opened?.close?.(); } catch { /* already closed */ }
+        throw new Error('Practice ear is closed.');
+      }
+      wav = opened;
       return wav;
     })().catch(error => { opening = null; throw error; });
     return opening;
@@ -142,12 +148,16 @@ export function createPracticeEar({
 
   async function endOfTurn(atMs) {
     if (closed) return 0.5;
-    const readerNow = await reader();
-    const end = Number.isFinite(atMs) ? atMs : readerNow.writtenMs();
-    const samples = readerNow.readMs(Math.max(0, end - 8000), Math.max(0, end));
-    if (!samples.length) return 0.5;
+    let readerNow;
+    let samples;
     let workerNow;
-    try { workerNow = await workerOf(); } catch (error) {
+    try {
+      readerNow = await reader();
+      const end = Number.isFinite(atMs) ? atMs : readerNow.writtenMs();
+      samples = readerNow.readMs(Math.max(0, end - 8000), Math.max(0, end));
+      if (!samples.length) return 0.5;
+      workerNow = await workerOf();
+    } catch (error) {
       if (closed) return 0.5;
       throw error;
     }
@@ -232,7 +242,7 @@ export function createPracticeEar({
     for (let offset = 0; offset < line.durationMs; offset += TONE_CHUNK_MS) {
       if (closed) return;
       const endOffset = Math.min(line.durationMs, offset + TONE_CHUNK_MS);
-      const chunk = line.samples.subarray(Math.floor((offset * EAR_SAMPLE_RATE) / 1000), Math.floor((endOffset * EAR_SAMPLE_RATE) / 1000));
+      const chunk = line.samples.slice(Math.floor((offset * EAR_SAMPLE_RATE) / 1000), Math.floor((endOffset * EAR_SAMPLE_RATE) / 1000));
       if (endOffset - offset < 1000 || !chunk.length) continue;
       try {
         const tone = await workerNow.tone(chunk);
@@ -242,39 +252,23 @@ export function createPracticeEar({
   }
 
   /**
-   * Background analysis of one AI-voice line (16-bit mono PCM at 24 or 44.1 kHz): converted to 16 kHz
-   * for the prosody and tone models. Never throws and never waits for anything.
+   * One AI-voice line (16-bit mono PCM at 24 or 44.1 kHz): converted to 16 kHz for the prosody and tone
+   * models; the tone scores run in the background. Never throws.
    */
   function prepareVoiced({ id, pcm, sampleRate, wordCount = 0 } = {}) {
     try {
       if (closed || id === undefined || id === null || !pcm || !pcm.length || !(sampleRate > 0)) return;
-      const run = async () => {
-        const samples = pcm16To16k(pcm, sampleRate);
-        if (!samples.length) return;
-        const line = {
-          samples, wordCount: Number.isFinite(wordCount) && wordCount > 0 ? Math.round(wordCount) : 0,
-          durationMs: (samples.length * 1000) / EAR_SAMPLE_RATE, chunks: [], tone: null, recorded: false, turn: null,
-        };
-        voicedLines.set(id, line);
-        // The conversion is quick; the tone scores keep running on their own and settle() still waits for them.
-        line.tone = track(voicedTone(line));
-      };
       if (voicedLines.has(id)) return;
-      // The line is known at once so a note asked for while it converts waits for it rather than missing it.
-      const placeholder = {};
-      voicedLines.set(id, placeholder);
-      const work = track(run().catch(() => {}));
-      // Until the conversion has made the line, the placeholder holds the wait; run() replaces it.
-      if (voicedLines.get(id) === placeholder) placeholder.pending = work;
+      const samples = pcm16To16k(pcm, sampleRate);
+      if (!samples.length) return;
+      const line = {
+        samples, wordCount: Number.isFinite(wordCount) && wordCount > 0 ? Math.round(wordCount) : 0,
+        durationMs: (samples.length * 1000) / EAR_SAMPLE_RATE, chunks: [], tone: null, recorded: false, turn: null,
+      };
+      voicedLines.set(id, line);
+      // The tone scores keep running on their own and settle() still waits for them.
+      line.tone = track(voicedTone(line));
     } catch { /* the ear never breaks the call */ }
-  }
-
-  async function lineOf(id) {
-    const first = voicedLines.get(id);
-    if (!first) return null;
-    if (first.pending) await first.pending;
-    const line = voicedLines.get(id);
-    return line?.samples ? line : null;
   }
 
   /** Tone samples of the heard part go on the call record, once, on the transcript timeline. */
@@ -303,8 +297,8 @@ export function createPracticeEar({
   async function measureVoiced({ id, startMs, endMs, heardMs } = {}) {
     try {
       if (closed || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
-      const line = await lineOf(id);
-      if (!line || closed) return null;
+      const line = voicedLines.get(id);
+      if (!line) return null;
       const heard = Number.isFinite(heardMs) && heardMs > 0 ? Math.min(heardMs, line.durationMs) : line.durationMs;
       // The tone scores are the slow part: wait for them a little, then go out on prosody alone.
       let timer = null;
@@ -380,7 +374,6 @@ export function createPracticeEar({
     baselineSnapshot: () => { try { return base?.snapshot?.() ?? null; } catch { return null; } },
     /** The synthetic voice's own baseline medians, or null before any AI-voice line was measured. */
     voicedBaselineSnapshot: () => { try { return voicedBase?.snapshot?.() ?? null; } catch { return null; } },
-    transcript: async () => (await reader()).writtenMs(),
     close: () => {
       closed = true;
       voicedLines.clear();
@@ -390,5 +383,3 @@ export function createPracticeEar({
   });
 }
 
-export const createEar = createPracticeEar;
-export default createPracticeEar;

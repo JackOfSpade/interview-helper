@@ -3,12 +3,12 @@ import { PAD_TEXT_MAX, padKeyInsert } from './screenMarkup.js';
 import { DELETE_DELAY_MS, keyDelayMs, padEdit } from './padTyping.js';
 
 // Matches the chat box: the engine lets the typing flag lapse after about 6 s.
-export const PAD_TYPING_REFRESH_MS = 3000;
-export const PAD_TYPING_IDLE_MS = 4000;
-export const PAD_SEND_DEBOUNCE_MS = 400;
+const PAD_TYPING_REFRESH_MS = 3000;
+const PAD_TYPING_IDLE_MS = 4000;
+const PAD_SEND_DEBOUNCE_MS = 400;
 // While the wand types, the debounce never fires (keys come faster than it), so the pad is sent at least this often: the
 // interviewers and the record see it a second behind at most. Each send is a pad update the engine treats as activity.
-export const PAD_TYPING_FLUSH_MS = 1000;
+const PAD_TYPING_FLUSH_MS = 1000;
 const NEAR_CAP = 18000;
 // Where a word ends: the wand giving way stops here, never in the middle of a name.
 const WORD_END = /[\s.,;:()[\]{}]/u;

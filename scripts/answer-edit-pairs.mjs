@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isMainModule } from './lib/entrypoint.mjs';
 
 const DEFAULT_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Interview Helper', 'interview-data');
 
@@ -30,6 +31,6 @@ export function formatPairs(entries) {
   ].join('\n')).join('\n\n====\n\n');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+if (isMainModule(import.meta.url)) {
   try { console.log(formatPairs(readPairs(parseArgs(process.argv.slice(2)).dataDir))); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

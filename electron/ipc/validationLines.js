@@ -1,8 +1,7 @@
 import { validationFailure } from './validationFailure.js';
-import { escapeRegExp } from '../../src/utils/regexEscape.js';
 
 // Code-authored teaching sentences. Variable values are formatted below.
-export const VALIDATION_TEMPLATES = Object.freeze({
+const VALIDATION_TEMPLATES = Object.freeze({
   "sections.preface": "text outside the sections was found; put nothing before the first BEGIN marker or after the last END marker, and no code fences",
   "sections.marker-malformed": "{raw} marker lines are malformed, nested or unmatched; each marker is on its own line in the exact form BEGIN {label} <id> and END {label} <id>, with one END for every BEGIN and no trailing spaces",
   "sections.unknown": "sections {ids} use ids that were not requested",
@@ -34,15 +33,14 @@ export const VALIDATION_TEMPLATES = Object.freeze({
 export function templatesFor(...prefixes) {
   return Object.freeze(Object.fromEntries(Object.entries(VALIDATION_TEMPLATES).filter(([id]) => prefixes.some(prefix => id.startsWith(prefix)))));
 }
-export const SECTION_CORRECTION_TEMPLATES = templatesFor('sections.');
-export const TEXT_CORRECTION_TEMPLATES = templatesFor('text.');
+const SECTION_CORRECTION_TEMPLATES = templatesFor('sections.');
 
-export function quoted(value, max = 80) {
+function quoted(value, max = 80) {
   let text = String(value ?? '').replace(/\p{Cc}/gu, ' ').replace(/\s+/gu, ' ').trim().replace(/'/g, String.fromCharCode(8217));
   if (text.length > max) text = `${text.slice(0, Math.max(0, max - 1))}${String.fromCharCode(8230)}`;
   return JSON.stringify(text);
 }
-export function bracket(items, max = 8, maxChars = 120) {
+function bracket(items, max = 8, maxChars = 120) {
   const all = [...new Set((Array.isArray(items) ? items : []).filter(value => typeof value === 'string' || typeof value === 'number')
     .map(value => String(value).replace(/[[\]"'\p{Cc}]/gu, '').replace(/\//g, ':').trim().slice(0, 40)).filter(Boolean))];
   const kept = [];
@@ -59,7 +57,7 @@ export function bracket(items, max = 8, maxChars = 120) {
   }
   return `[${kept.join(', ')}]`;
 }
-export const correctionRuleId = id => id.replace(/[.-]/g, '_').toUpperCase();
+const correctionRuleId = id => id.replace(/[.-]/g, '_').toUpperCase();
 
 export function collector() {
   const entries = [];
@@ -88,53 +86,13 @@ export function collector() {
     fail({ templates, vars, error, message = error?.message, code = error?.code ?? null, validationDiagnostic = error?.validationDiagnostic } = {}) {
       if (!entries.length) return;
       const { problems, first } = api.render(templates, vars);
-      throw validationFailure({ error, message: message ?? first.message, code,
+      const lines = problems.map(problem => problem.line);
+      // A correction round is sent the message alone, so with several problems it lists them all.
+      const all = entries.length > 1 ? [first.message, ...lines].filter(Boolean).join(' | ') : first.message;
+      throw validationFailure({ error, message: message ?? all, code,
         validationDiagnostic: validationDiagnostic ?? first.diagnostic,
-        details: problems.map(problem => problem.line), ruleIds: problems.map(problem => problem.correctionRuleId) });
+        details: lines, ruleIds: problems.map(problem => problem.correctionRuleId) });
     },
   };
   return api;
-}
-
-export function diagnoseMarkedSections(raw, {
-  expectedIds = [], label, idPattern = '[a-f0-9]{24}', trimLines = false,
-  caseInsensitive = true, outsideTextAllowed = false, ordered = false, decoratedLookalikes = false,
-} = {}) {
-  if (!Array.isArray(expectedIds) || !expectedIds.length || new Set(expectedIds).size !== expectedIds.length) return [];
-  const normalize = id => caseInsensitive ? String(id).toLowerCase() : String(id);
-  const expected = expectedIds.map(normalize);
-  const flags = caseInsensitive ? 'i' : '';
-  const exact = new RegExp(`^(BEGIN|END) ${escapeRegExp(label)} (${idPattern})$`, flags);
-  const lookalike = decoratedLookalikes
-    ? new RegExp(`^[ \\t>*#\\x60~_-]*(?:BEGIN|END)\\s+${escapeRegExp(label)}\\b[^\\n]*$`, 'i')
-    : new RegExp(`^(?:BEGIN|END) ${escapeRegExp(label)}\\b`, flags);
-  let input = String(raw || '').replace(/\r\n?/g, '\n');
-  if (outsideTextAllowed) input = input.trim();
-  const problems = collector();
-  const completed = new Set(), order = [];
-  let open = null, body = [], malformed = 0;
-  for (const [index, sourceLine] of input.split('\n').entries()) {
-    const line = trimLines ? sourceLine.trim() : sourceLine;
-    const match = line.match(exact);
-    if (match) {
-      const id = normalize(match[2]);
-      if (match[1].toUpperCase() === 'BEGIN') {
-        if (open) malformed++;
-        if (!expected.includes(id)) problems.add('sections.unknown', id);
-        open = id; body = [];
-      } else if (!open || open !== id) malformed++;
-      else {
-        if (!body.join('\n').trim()) problems.add('sections.empty', id);
-        if (completed.has(id)) problems.add('sections.duplicate', id);
-        completed.add(id); order.push(id); open = null; body = [];
-      }
-    } else if (lookalike.test(line)) malformed++;
-    else if (open) body.push(line);
-    else if (line.trim() && !outsideTextAllowed) problems.add('sections.preface', index);
-  }
-  if (open) malformed++;
-  if (malformed) problems.add('sections.marker-malformed', '', { raw: malformed });
-  for (const id of expected) if (!completed.has(id)) problems.add('sections.missing', id);
-  if (ordered && order.length === expected.length && order.some((id, index) => id !== expected[index])) problems.add('sections.order', '');
-  return problems.render(SECTION_CORRECTION_TEMPLATES, { label }).problems;
 }

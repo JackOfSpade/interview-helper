@@ -10,6 +10,13 @@ import { createCallDebugLog } from './callDebugLog.js';
 import { RECORDINGS_KEPT } from './callStore.js';
 import { loadDraftSources, draftContext, poolForDraft } from './draftAnswer.js';
 import { createExampleAnswers } from './exampleAnswer.js';
+import { clampedEndOfCutSegment, entriesCutAt, generatedRunFor, pauseSpansOf, shiftTimes, stampInjectedLines } from './transcriptRecord.js';
+import { askedNotesOf, draftTimingOf, interviewerPoolOf, plannedMinutesOf, poolOf, preparedAnswerText, promptBrief, targetMinutesOf, targetOption, technicalTopicQuestion } from './planFacts.js';
+import { createPlaybackMirror } from './playbackMirror.js';
+import { createRoomTools } from './callRoomTools.js';
+import { createVoiceDraws, describeVoice } from './voiceDraws.js';
+import { createRecordingFiles } from './recordingFiles.js';
+import { GENERAL_COUNTS_KEY } from './questionHistory.js';
 import { createSavedInterviewStore, isSavedInterviewId } from './savedInterviews.js';
 import { DEFAULT_CALL_THRESHOLDS } from '../interviewPracticeCallEngine.js';
 import { padLanguageNames, padLanguageKey } from '../../src/practice-call/padLanguages.js';
@@ -17,7 +24,6 @@ import { padLanguageNames, padLanguageKey } from '../../src/practice-call/padLan
 const execFile = promisify(execFileCb);
 // The candidate voice's genders (candidateVoice.js CANDIDATE_VOICE_GENDERS; that module is loaded lazily, so they are named here).
 const CANDIDATE_GENDERS = Object.freeze(['female', 'male']);
-const CALL_CHANNELS = Object.freeze({ start: 'practice-call:start', openReplay: 'practice-call:open-replay', list: 'practice-call:list', listSaved: 'practice-call:list-saved', removeSaved: 'practice-call:remove-saved' });
 const PHASES = Object.freeze(['consent', 'downloading', 'precheck', 'ringing', 'missed', 'calling', 'connecting', 'in-call', 'ended', 'analyzing', 'replay', 'error']);
 const CLASSIFIER_INSTRUCTIONS = 'You classify one candidate utterance. Reply with exactly one word: acknowledgement if it only acknowledges, agrees, fills a pause or briefly answers what the interviewer just said without asking for the floor, or interruption if it starts a new thought, question or correction. No punctuation, no explanation. Every later message is one utterance to classify. Reply only READY now.';
 // Shown on the setup card. It names no vendor or tool: the call window reads as a real call.
@@ -26,7 +32,6 @@ const MODELS = Object.freeze(['smartTurn', 'tone']);
 // A panel call: up to four colleagues beside the lead. Whether each joins late, like a person a few
 // minutes behind a meeting, and when, is the plan's own choice (the planner writes it per colleague).
 const SAME_REPLY_MS = 1500; // a pad opened this recently came from the same reply as the share that follows
-const MAX_COLLEAGUES = 4;
 // Nobody arrives later than this share of the planned minutes, and a late arrival is at least this long into the call
 // (or half the latest allowed, on a very short plan).
 const LATE_JOIN_LATEST_SHARE = 0.25;
@@ -49,27 +54,12 @@ const CALLBACK_PICKUP_MAX_MS = 5000;
 const PLANNING_NOTICE = Object.freeze({ code: 'planning', message: 'Planning the interview' });
 const PRECHECK_FAILED_MESSAGE = 'Something went wrong while getting your interview ready. Try starting the call again.';
 const PLAN_FAILED_MESSAGE = 'The interview could not be planned. Try starting the call again.';
-const VOICE_DESCRIPTION_MAX = 300;
 // An interviewer who stays on after the call is over leaves 1.0 to 3.0 s later, in steps of 0.1 s, each on their own draw.
 const LEAVE_MIN_MS = 1000;
 const LEAVE_STEP_MS = 100;
 const LEAVE_STEPS = 21;
 // A recording of a call everyone has left ends this long after the last interviewer went, like a meeting that closes.
 const LEFT_TAIL_MS = 1500;
-
-/**
- * The entries of a list that sit on the recording's clock, cut at `cutMs`: one that starts at or after the cut
- * is dropped, and one that runs past it ends at it. An entry with no start time is kept as it is.
- */
-function entriesCutAt(entries, cutMs) {
-  if (!Array.isArray(entries) || !Number.isFinite(cutMs)) return entries;
-  const kept = [];
-  for (const entry of entries) {
-    if (Number.isFinite(entry?.startMs) && entry.startMs >= cutMs) continue;
-    kept.push(Number.isFinite(entry?.endMs) && entry.endMs > cutMs ? { ...entry, endMs: cutMs } : entry);
-  }
-  return kept;
-}
 
 function practiceAudioMessage(code) {
   return PRACTICE_AUDIO_MESSAGES[code] || PRACTICE_AUDIO_MESSAGES['capture-failed'];
@@ -224,31 +214,6 @@ function teamFor(brief) {
   return named;
 }
 /**
- * The range [low, high] of minutes the interviewer prompts are given for a call, from the length the planner chose:
- * the high end is the planned length and the low end a sixth shorter (the range the app measured with, 25 to 30). A
- * plan without a length (a stand-in, or one kept from before) is as long as its questions' budgets add up to.
- * Null when there is nothing to go on, and the call then passes the prompts no range (see targetOption).
- */
-function targetMinutesOf(plan) {
-  const high = Math.round(plannedMinutesOf(plan));
-  return high > 0 ? [Math.max(1, Math.round(high * 5 / 6)), high] : null;
-}
-/**
- * How long the plan says the call is, in minutes: the length the planner chose when it is a positive number, else what
- * its questions' budgets add up to (a stand-in or an older plan has no length). The interviewer, the watcher and the
- * wrap-up read the chosen length, and the budgets may add up to anything from far less to 1.25 times it, so everything
- * that needs "how long is this call" asks here and none of them adds the budgets up itself. 0 when there is nothing to go on.
- */
-function plannedMinutesOf(plan) {
-  const chosen = Number(plan?.callMinutes);
-  if (chosen > 0) return chosen;
-  return (Array.isArray(plan?.questions) ? plan.questions : []).reduce((sum, question) => sum + (Number(question?.minutes) > 0 ? Number(question.minutes) : 0), 0);
-}
-/** The targetMinutes option for the prompt builders: the range when there is one, and nothing when there is not (a null would print as 0:00). */
-function targetOption(targetMinutes) {
-  return Array.isArray(targetMinutes) && targetMinutes.every(value => Number(value) > 0) ? { targetMinutes } : {};
-}
-/**
  * The lead's temperament when the request or the brief gives one, as written (the live interviewer's prompt prints it
  * as given); otherwise null, and the planner writes the lead's temperament itself.
  */
@@ -256,8 +221,6 @@ function temperamentFor({ request, brief } = {}) {
   const asked = String(request?.temperament ?? brief?.practice?.temperament ?? brief?.temperament ?? '').trim();
   return asked || null;
 }
-/** Counts of the General questions, which every job shares. */
-export const GENERAL_COUNTS_KEY = 'general';
 
 // The reply's model. Measured live 2026-11-19 (scripts/practice-probes/main-latency-breakdown.mjs, the real
 // instructions of call-mwnvhypn-666sq7, 12 turns in order, low effort): Opus waits p50 2.4 to 2.6 s for its
@@ -284,250 +247,13 @@ function chatImagesOf(value) {
   return value;
 }
 
-export function technicalTopicQuestion(topic) {
-  return `[Technical topic, not a fixed question] ${String(topic || '').trim()}. If you pick this, make up your own question or hands-on exercise on this topic, different from one you would have asked on an earlier call.`;
-}
-/**
- * The question pool as the planner and the interviewers see it: questions only, numbered from 1.
- * The prepared answers stay on the saved plan for the review after the call and go no further.
- */
-// `notes` are what earlier calls asked under a technical topic (oldest first), so a planner or interviewer making up
-// a question on it can choose a different one; only a topic carries them.
-function poolOf(plan) {
-  return (Array.isArray(plan) ? plan : []).map((card, at) => ({
-    number: at + 1, id: card.id, question: card.question, timesAsked: card.timesAsked,
-    ...(Array.isArray(card.notes) && card.notes.length ? { notes: card.notes } : {}),
-  }));
-}
-/**
- * The pool as the interviewer sessions see it. What earlier calls asked under a topic is only for a question the
- * interviewer still has to make up: a picked topic with no prepared problem. A topic whose exercise the planner already
- * wrote must be asked as written (shown its earlier exercises, the interviewer is told to differ from the very problem
- * it was handed, above all on an interview held again), and an unpicked topic is not asked at all.
- */
-function interviewerPoolOf(self) {
-  const picked = new Set(Array.isArray(self?.picked) ? self.picked : []);
-  const prepared = new Set((self?.settledPlan?.problems || []).map(problem => problem?.question));
-  return poolOf(self?.plan).map(item => {
-    if (!item.notes || (!self?.repeat && picked.has(item.number) && !prepared.has(item.number))) return item;
-    const { notes: _notes, ...rest } = item;
-    return rest;
-  });
-}
-/** The sentences of a spoken reply that ask something (the reaction and small talk around them dropped); the whole reply when none does. */
-function spokenQuestion(said) {
-  const text = String(said ?? '').replace(/\s+/gu, ' ').trim();
-  const asking = text.split(/(?<=[.!?])\s+/u).filter(sentence => sentence.includes('?'));
-  return asking.length ? asking.join(' ') : text;
-}
 // Pad changes this close together are one stretch of typing: a thinking beat between keys (6 to 9 s in call-mwttebvu) does not split it.
 const PAD_TYPING_GAP_MS = 10000;
-// The length the question history keeps of a note (NOTE_CHARS in questionHistory.js).
-const NOTE_LIMIT = 300;
-/** What a prepared problem is, for the notes: its part titles, then the planner's one line on the task, else the start of the first part (a kept interview from before the planner wrote one), which is often only the data. */
-function problemNote(problem, { withContent = true } = {}) {
-  const parts = Array.isArray(problem?.parts) ? problem.parts : [];
-  const titles = parts.map(part => String(part?.title ?? '').trim()).filter(Boolean).join(' / ');
-  const first = String(parts[0]?.content ?? '').replace(/\*\*(?=\S)(.+?\S|\S)\*\*(?=\s|[.,:;!?)]|$)/gu, '$1').replace(/\s+/gu, ' ').trim();
-  if (!withContent) return titles;
-  const task = typeof problem?.task === 'string' ? problem.task.trim() : '';
-  if (titles && task) return `${titles}: ${task}`;
-  if (!(titles && first)) return titles;
-  const note = `${titles}: ${first}`;
-  if (note.length <= NOTE_LIMIT) return note;
-  // The history cuts a long note at its limit; end it at a sentence end instead when one falls past half of it.
-  // A sentence end is a mark followed by a space and a capital, bracket or quote: not "e.g. numbers" or "3.14".
-  const ends = [...note.slice(0, NOTE_LIMIT + 2).matchAll(/[.!?](?=\s+[\p{Lu}("'`])/gu)].filter(match => match.index < NOTE_LIMIT);
-  const end = ends.length ? ends[ends.length - 1].index + 1 : 0;
-  return end > NOTE_LIMIT / 2 ? note.slice(0, end) : note;
-}
 
-/** The prepared brief flattened into the prompt module's brief shape. */
-function promptBrief(brief) {
-  const facts = value => (Array.isArray(value) ? value : []).map(item => (typeof item === 'string' ? item : item?.fact)).filter(text => typeof text === 'string' && text.trim());
-  return {
-    company: String(brief?.role?.company || ''), role: String(brief?.role?.title || ''),
-    location: String(brief?.role?.location || '').trim().toLowerCase() === 'unknown' ? '' : String(brief?.role?.location || ''),
-    roleSummary: String(brief?.role?.summary || ''), roleThemes: facts(brief?.roleThemes),
-    companyFacts: facts(brief?.companyFacts), recentContext: facts(brief?.recentContext),
-  };
-}
-/**
- * A prepared card's answer as plain text. A card the person edited holds a free-text `answer`, used as written.
- * A generated card holds a headline, points and an example, each `{ text }`; a card with neither falls back to nothing.
- */
-function preparedAnswerText(card) {
-  const textOf = part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '').trim();
-  const written = textOf(card?.answer);
-  if (written) return written;
-  const parts = [textOf(card?.headline), ...(Array.isArray(card?.bullets) ? card.bullets.map(textOf) : []), textOf(card?.example)];
-  const seen = new Set();
-  const lines = parts.filter(part => part && !seen.has(part) && seen.add(part));
-  return lines.length ? lines.join('\n') : textOf(card?.answer);
-}
 const PAD_MAX = 20000;
-const TIME_KEYS = new Set(['startMs', 'endMs', 'atMs']);
-/** A copy of `value` with every time field moved `byMs` earlier (never below zero). */
-function shiftTimes(value, byMs) {
-  if (!byMs) return value;
-  if (Array.isArray(value)) return value.map(item => shiftTimes(item, byMs));
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (TIME_KEYS.has(key) && Number.isFinite(item)) out[key] = Math.max(0, Math.round(item - byMs));
-    else out[key] = item && typeof item === 'object' ? shiftTimes(item, byMs) : item;
-  }
-  return out;
-}
-/**
- * Whether the sent messages that make up `line` were all written by Suggest a reply. The engine joins the messages
- * waiting to be spoken into one line with spaces, so the line is matched against a run of consecutive sent messages.
- * Null when no run matches (a line the service did not see sent).
- */
-export function generatedRunFor(sent, line) {
-  const target = String(line ?? '').trim();
-  // Newest first, and a run once matched is used up: the same words sent twice (typed once, suggested once) each get their own flag.
-  for (let first = sent.length - 1; first >= 0; first -= 1) {
-    let joined = '';
-    for (let last = first; last < sent.length && !sent[last].used; last += 1) {
-      joined = joined ? `${joined} ${sent[last].text}` : sent[last].text;
-      if (joined === target) {
-        const run = sent.slice(first, last + 1);
-        for (const item of run) item.used = true;
-        return run.every(item => item.generated);
-      }
-      if (joined.length >= target.length) break;
-    }
-  }
-  return null;
-}
-
-/**
- * Stamp the candidate's recognised speech that is really an AI-voice line. The voice goes out through the microphone
- * path, so the recogniser records it like live speech with no flag; the helper's inject events say when each line
- * played. A candidate entry mostly inside a generated line's span is that line: `voiced` and `generated` are set
- * (never over a value already there), so the metrics and the review know which voice spoke (both are judged alike).
- * A line recognised as a single entry also carries `sentText`, the known words (the whole line, or for a cut line the
- * part that was heard), which are counted and shown to the review instead of the recogniser's text.
- * Seen 2026-11-22: the recogniser joined the seven lines of a worked exercise (with the typing between them) into one
- * 116 s entry that no single line covered half of, so it went unstamped and the review judged the wand's typing gaps
- * as the candidate's silences. An entry counts as generated when the generated lines together cover half of it, and
- * one made of several whole lines (each in no other entry) carries their texts joined, with the heard part of a cut last
- * line at the end (call-mwt3ga4p-jo97ab: three lines, the third cut, went unstamped and the review read the recogniser's words).
- */
-export function stampInjectedLines(transcript, spans) {
-  const entries = Array.isArray(transcript) ? transcript : [];
-  const generatedSpans = (Array.isArray(spans) ? spans : []).filter(span => span?.generated === true && Number.isFinite(span.startMs) && Number.isFinite(span.endMs));
-  if (!generatedSpans.length) return entries;
-  const overlapOf = (entry, span) => Math.min(entry.endMs, span.endMs) - Math.max(entry.startMs, span.startMs);
-  // How much of the entry the spans cover together, overlapping spans counted once.
-  const coveredBy = (entry, list) => {
-    let covered = 0;
-    let reach = -Infinity;
-    for (const span of [...list].sort((a, b) => a.startMs - b.startMs)) {
-      const from = Math.max(entry.startMs, span.startMs, reach);
-      const to = Math.min(entry.endMs, span.endMs);
-      if (to > from) covered += to - from;
-      reach = Math.max(reach, to);
-    }
-    return covered;
-  };
-  const mine = entries.map(entry => {
-    if (!(entry?.speaker === 'candidate' && !entry.acknowledgement && entry.channel !== 'chat' && Number.isFinite(entry.startMs) && Number.isFinite(entry.endMs))) return [];
-    const touching = generatedSpans.filter(span => overlapOf(entry, span) > 0);
-    return touching.length && coveredBy(entry, touching) >= (entry.endMs - entry.startMs) / 2 ? touching : [];
-  });
-  return entries.map((entry, index) => {
-    const spansHere = mine[index];
-    if (!spansHere.length) return entry;
-    const own = spansHere.every(span => mine.filter(list => list.includes(span)).length === 1);
-    const sole = spansHere.length === 1 && own ? spansHere[0] : null;
-    // A whole line is its full text; a cut line is the part the engine reported heard (never the unplayed rest).
-    let sent = sole && sole.whole === true && typeof sole.text === 'string' ? sole.text
-      : sole && sole.whole !== true && typeof sole.heardText === 'string' && sole.heardText.trim() ? sole.heardText.trim() : '';
-    if (!sole && own) {
-      // Whole lines, then at most one cut last line, which counts as the part heard (a cut line before the end, or one
-      // with nothing heard, leaves the entry unstamped: its sent text is not known).
-      const ordered = [...spansHere].sort((a, b) => a.startMs - b.startMs);
-      const parts = ordered.map((span, at) => (span.whole === true && typeof span.text === 'string' ? span.text
-        : at === ordered.length - 1 && span.whole !== true && typeof span.heardText === 'string' ? span.heardText : null));
-      if (parts.every(part => part !== null)) sent = parts.map(part => part.trim()).filter(Boolean).join(' ');
-    }
-    return {
-      ...entry,
-      voiced: entry.voiced ?? true,
-      generated: entry.generated ?? true,
-      // Where each line sat, so a pause inside one line is told apart from the aid's gap between two.
-      lineSpans: spansHere.map(span => ({ startMs: span.startMs, endMs: span.endMs })),
-      ...(sent && entry.sentText === undefined ? { sentText: sent } : {}),
-    };
-  });
-}
 
 // How many library voices of each gender the planner chooses the candidate's voice among.
 const CANDIDATE_VOICE_OFFERS = 3;
-const CUT_CLAMP_MARGIN_MS = 500;
-const NUMBER_WORDS = Object.freeze({ zero: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12' });
-const wordsOfText = text => String(text ?? '').toLowerCase().replace(/'/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/u).filter(Boolean).map(word => NUMBER_WORDS[word] ?? word);
-
-/**
- * A final recogniser segment that ran on past the cut of a line in the candidate's AI voice, clamped to the cut. The
- * recogniser closes a segment only on silence, so it stays open through the interviewer's whole reply and the record
- * showed the candidate talking for seconds after they were cut (call-mwt3ga4p-jo97ab: 7.5 s). It is clamped only when
- * that is provably safe: every word of the segment is a word of the cut line's sent text (in order, the recogniser's
- * digits for number words, the last word possibly a partial one), so nothing in it is the candidate's own speech. A
- * segment with any other word, one that starts after the cut, and a whole line are left as they are.
- * Returns the end to use, or null to leave the segment alone.
- */
-export function clampedEndOfCutSegment(event, spans) {
-  if (!(Number.isFinite(event?.startMs) && Number.isFinite(event?.endMs))) return null;
-  const list = [...(spans ?? [])].filter(span => Number.isFinite(span?.startMs) && Number.isFinite(span?.endMs));
-  const cut = list.filter(span => span.whole === false && typeof span.text === 'string' && event.startMs < span.endMs && event.endMs > span.startMs)
-    .sort((left, right) => right.startMs - left.startMs)[0];
-  const limit = cut ? cut.endMs + CUT_CLAMP_MARGIN_MS : NaN;
-  if (!cut || !(event.endMs > limit)) return null;
-  // The segment began before the line did, or another injected line touches it: it holds more than this line.
-  if (event.startMs < cut.startMs || list.some(span => span !== cut && span.startMs < event.endMs && span.endMs > event.startMs)) return null;
-  const sent = wordsOfText(`${cut.text} ${cut.heardText ?? ''}`);
-  const said = wordsOfText(event.text);
-  if (!said.length || !sent.length) return null;
-  let at = 0;
-  for (let index = 0; index < said.length; index += 1) {
-    let found = -1;
-    for (let next = at; next < sent.length; next += 1) {
-      if (sent[next] === said[index] || (index === said.length - 1 && said[index].length >= 2 && sent[next].startsWith(said[index]))) { found = next; break; }
-    }
-    if (found < 0) return null;
-    at = found + 1;
-  }
-  return Math.max(event.startMs, limit);
-}
-
-/**
- * What the call knows about its clock, for the suggestion prompts: active time so far, the planned length (plannedMinutesOf,
- * as the late-join draw reads it) and the minutes planned for the question in progress. A fact the call does not have is
- * left out. The engine's state lists the plan questions asked (never the planner's own question, number 0) and keeps the
- * text of the planner's own question once it has been said, but not which of them came last. So the question in progress
- * is the own question only when nothing from the plan has been asked yet; once both have been asked the state cannot say
- * which is the latest, and the minutes are left out rather than taken from the wrong question. Seen 2026-11-23: a "last quick one" at 4:56 of five minutes got a 49 s answer
- * because nothing told the reply how little time was left.
- */
-export function draftTimingOf(self, engineState) {
-  const questions = Array.isArray(self?.settledPlan?.questions) ? self.settledPlan.questions : [];
-  const minutes = question => (Number(question?.minutes) > 0 ? Number(question.minutes) : 0);
-  const plannedMs = plannedMinutesOf(self?.settledPlan) * 60000;
-  const asked = Array.isArray(engineState?.askedQuestions) ? engineState.askedQuestions : [];
-  const own = questions.find(question => question.number === 0);
-  const ownAsked = !!own && typeof engineState?.askedTexts?.[0] === 'string' && engineState.askedTexts[0] !== '';
-  let current = null;
-  if (ownAsked) current = asked.length ? null : own;
-  else if (asked.length) current = questions.find(question => question.number === asked[asked.length - 1]) ?? null;
-  return {
-    ...(Number.isFinite(engineState?.elapsedMs) ? { elapsedMs: engineState.elapsedMs } : {}),
-    ...(plannedMs > 0 ? { plannedMs } : {}),
-    ...(current && minutes(current) > 0 ? { questionMinutes: minutes(current) } : {}),
-  };
-}
 
 function freshState() {
   return {
@@ -574,6 +300,9 @@ export function createPracticeCallService(deps = {}) {
   const store = deps.store;
   // Interviews kept for holding again (savedInterviews.js): plain files, so the real store is the default.
   const savedInterviews = deps.savedInterviews ?? createSavedInterviewStore({ rootDir: path.join(userDataPath, 'practice-interviews'), fs });
+  const roomTools = createRoomTools({ resolve, warn });
+  const { openVoicePool, builtInVoicesOf, drawCandidateVoices, drawExtraVoices } = createVoiceDraws({ resolve, userDataPath, warn, note });
+  const { tidyLeftoverAudio, encodeRecording } = createRecordingFiles({ store, fs, audioFs, resolve, logger: deps.logger, currentCall: () => call });
   let state = freshState();
   let call = null;
   let starting = false;
@@ -1044,9 +773,10 @@ export function createPracticeCallService(deps = {}) {
     state.modelDownload = null;
     if (failed) {
       failed.finished = true;
-      clearJoinTimers(failed);
+      failed.pendingPad = null;
+      cancelPendingShare(failed);
       // A call that failed before it was answered has no record: its empty folder goes too.
-      cleanupCall(failed).catch(() => {}).then(() => closeDebug(failed)).then(() => (failed.inCall ? null : store.remove?.(failed.callId))).catch(() => {});
+      releaseCall(failed).catch(() => {}).then(() => closeDebug(failed)).then(() => (failed.inCall ? null : store.remove?.(failed.callId))).catch(() => {});
     }
     state.error = errorState(code, message);
     setPhase('error');
@@ -1184,7 +914,6 @@ export function createPracticeCallService(deps = {}) {
     };
   }
 
-  async function modelStatus(modelStore) { return modelStore.status(); }
   async function downloadModels() {
     const self = call;
     if (!self || self.finished) return snapshot();
@@ -1200,11 +929,11 @@ export function createPracticeCallService(deps = {}) {
     let doneReceived = 0;
     let doneTotal = 0;
     try {
-      const initial = await modelStatus(modelStore);
+      const initial = await modelStore.status();
       const pending = MODELS.filter(name => initial[name] !== 'ready');
       const knownTotal = pending.length && pending.every(name => sizeOf(name) > 0) ? pending.reduce((sum, name) => sum + sizeOf(name), 0) : 0;
       for (const name of MODELS) {
-        if ((await modelStatus(modelStore))[name] === 'ready') continue;
+        if ((await modelStore.status())[name] === 'ready') continue;
         let lastReceived = 0;
         let lastTotal = 0;
         state.modelDownload = { receivedBytes: doneReceived, totalBytes: knownTotal || doneTotal, name, sizes: self.modelSizes ?? null };
@@ -1255,136 +984,23 @@ export function createPracticeCallService(deps = {}) {
     try { await self.ear?.settle?.(2000); } catch { /* bounded wait */ }
   }
 
+  /** Stops the setup and suggestion work still running for a call. */
+  function abortWork(self) {
+    for (const name of ['downloadAbort', 'planAbort', 'visualsAbort', 'draftAbort']) {
+      try { self[name]?.abort?.(); } catch { /* already aborted */ }
+    }
+  }
+
   /** R3: stop every owner a failed or abandoned call may still hold. */
-  async function cleanupCall(self) {
-    self.finished = true;
-    self.pendingPad = null;
-    cancelPendingShare(self);
+  async function releaseCall(self) {
     stopElapsedTimer();
     clearJoinTimers(self);
     clearCallTimers(self);
+    try { self.engine?.hangUp?.(); } catch { /* engine already stopping */ }
     closeEar(self);
-    try { self.downloadAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.planAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.visualsAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.draftAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.audioMirror?.stop?.(); } catch { /* audio mirror already stopped */ }
+    abortWork(self);
     try { await self.helper?.stop?.(); } catch { /* audio owner already stopped */ }
     await closeWarmSessions(self);
-  }
-
-  function createMirror(helper, track, createCodec = null) {
-    const chunks = new Map();
-    // One codec per utterance: its frame buffer and encoder state belong to that line alone.
-    const codecs = new Map();
-    let codecWarned = false;
-    const codecFor = (id, rate) => {
-      if (typeof createCodec !== 'function') return null;
-      if (codecs.has(id)) return codecs.get(id);
-      let made = null;
-      try {
-        made = createCodec({ sampleRate: rate, onError: error => {
-          if (codecWarned) return;
-          codecWarned = true;
-          warn(`[PracticeCall] call codec unavailable, audio left untreated: ${error?.message || error}`);
-        } }) ?? null;
-      } catch (error) {
-        made = null;
-        if (!codecWarned) { codecWarned = true; warn(`[PracticeCall] call codec unavailable, audio left untreated: ${error?.message || error}`); }
-      }
-      codecs.set(id, made);
-      return made;
-    };
-    // What the codec still holds when the line ends or is cut off. Empty when there is no codec.
-    const drainCodec = id => {
-      const codec = codecs.get(id);
-      codecs.delete(id);
-      if (!codec) return null;
-      try { const tail = codec.flush?.(); return tail && tail.length ? Buffer.from(tail) : null; } catch { return null; }
-    };
-    // A track that takes chunks as they come joins and converts them once; any other gets the whole line each time.
-    const appends = typeof track?.appendUtterance === 'function';
-    const record = (id, buffer, rate) => {
-      if (appends) {
-        rates.set(id, rate);
-        safe(() => track.appendUtterance(id, buffer, rate));
-        return;
-      }
-      const list = chunks.get(id) || [];
-      list.push(Buffer.from(buffer));
-      chunks.set(id, list);
-      rates.set(id, rate);
-      // R1: keep the writer's duration current so pause/ended positions are valid.
-      register(id, Buffer.concat(list), rate);
-    };
-    const rates = new Map();
-    const safe = (fn, ...args) => { try { return fn?.(...args); } catch { return undefined; } };
-    // R1: the track writer throws 'unknown utterance' unless the id is registered first.
-    const register = (id, pcm, sampleRate) => safe(() => track?.addUtterance?.(id, pcm, sampleRate));
-    const free = id => { chunks.delete(id); rates.delete(id); codecs.delete(id); };
-    return {
-      start: options => helper.start?.(options),
-      play(id, sampleRate) {
-        const result = helper.play?.(id, sampleRate);
-        const rate = sampleRate || rates.get(id) || 24000;
-        rates.set(id, rate);
-        chunks.set(id, chunks.get(id) || []);
-        if (appends) safe(() => track.appendUtterance(id, Buffer.alloc(0), rate));
-        else register(id, Buffer.alloc(0), rate);
-        return result;
-      },
-      pushAudio(id, pcm, sampleRate) {
-        const raw = Buffer.isBuffer(pcm) ? pcm : Buffer.from(pcm?.buffer ?? pcm, pcm?.byteOffset ?? 0, pcm?.byteLength ?? 0);
-        // The audio is already treated per interviewer (see roomTools), so what the candidate hears
-        // and what the interviewer track records is this same buffer.
-        const rate = sampleRate || rates.get(id) || 24000;
-        // Then the call codec, which every interviewer chunk passes through exactly once; the
-        // candidate hears and the track records the same bytes. A codec that fails passes through.
-        let buffer = raw;
-        const codec = codecFor(id, rate);
-        if (codec) {
-          try { const coded = codec.process(raw); if (coded && coded.length === raw.length) buffer = Buffer.from(coded); } catch (error) { codecs.set(id, null); if (!codecWarned) { codecWarned = true; warn(`[PracticeCall] call codec unavailable, audio left untreated: ${error?.message || error}`); } }
-        }
-        record(id, buffer, rate);
-        return helper.pushAudio?.(id, buffer, sampleRate);
-      },
-      endUtterance(id) {
-        const tail = drainCodec(id);
-        if (tail) { record(id, tail, rates.get(id) || 24000); helper.pushAudio?.(id, tail, rates.get(id) || 24000); }
-        if (!appends) register(id, Buffer.concat(chunks.get(id) || []), rates.get(id) || 24000);
-        free(id);
-        return helper.endUtterance?.(id);
-      },
-      cancel(id) {
-        const tail = drainCodec(id);
-        if (tail) { const rate = rates.get(id) || 24000; record(id, tail, rate); try { helper.pushAudio?.(id, tail, rate); } catch { /* the line is being cut off anyway */ } }
-        free(id);
-        return helper.cancel?.(id);
-      },
-      pause(id) { return helper.pause?.(id); },
-      resume(id) { return helper.resume?.(id); },
-      mute(muted) { return helper.mute?.(muted); },
-      // The candidate's voice mixed into the microphone signal: it goes on the candidate's own track (candidate.wav),
-      // so nothing here is recorded on the interviewer track and no codec touches it. An older helper cannot inject.
-      canInject() { return helper.canInject?.() === true; },
-      inject(id, sampleRate) { return helper.inject?.(id, sampleRate); },
-      injectAudio(id, pcm) { return helper.injectAudio?.(id, pcm); },
-      injectEnd(id) { return helper.injectEnd?.(id); },
-      injectCancel(id, fadeMs) { return helper.injectCancel?.(id, fadeMs); },
-      stop() { return helper.stop?.(); },
-      // R2: the helper forwards `utteranceId`; track timing follows the helper clock, not ours.
-      helperEvent(event) {
-        if (event?.type !== 'playback') return;
-        const id = event.utteranceId;
-        if (!id) return;
-        const atMs = Number.isFinite(event.atMs) ? event.atMs : 0;
-        const positionMs = Number.isFinite(event.positionMs) ? event.positionMs : 0;
-        if (event.state === 'started') safe(() => track?.started?.(id, atMs));
-        else if (event.state === 'paused') safe(() => track?.paused?.(id, positionMs, atMs));
-        else if (event.state === 'resumed') safe(() => track?.resumed?.(id, atMs));
-        else if (event.state === 'finished' || event.state === 'cancelled') safe(() => track?.ended?.(id, positionMs, atMs));
-      },
-    };
   }
 
   let mutedHintSeq = 0;
@@ -1481,199 +1097,6 @@ export function createPracticeCallService(deps = {}) {
       return;
     }
     self.engine?.helperEvent?.(event);
-  }
-
-  /**
-   * The practice voice pool lives beside the call records and holds one thing: when each
-   * voice was last used. A missing, corrupt or unwritable file is never a reason to fail
-   * a call: every error becomes null.
-   */
-  async function openVoicePool() {
-    try {
-      const library = await resolve('voiceLibrary');
-      if (!library || typeof library.createVoicePoolStore !== 'function') return null;
-      // The pool file is the service's own bookkeeping, so it never goes through the
-      // call-recording file system the tests (and the journal) watch.
-      const store = library.createVoicePoolStore({ filePath: path.join(userDataPath, 'practice-voice-pool.json') });
-      let loaded = null;
-      try {
-        loaded = await store.load();
-      } catch { /* an unreadable pool file reads as an empty pool */ }
-      const loadedState = loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? loaded : {};
-      const state = {
-        version: 1,
-        lastUsed: loadedState.lastUsed && typeof loadedState.lastUsed === 'object' ? { ...loadedState.lastUsed } : {},
-      };
-      return { library, store, state };
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Each interviewer sits in their own room: their dialogue stream is treated with a room derived
-   * from their voice id before the panel voice mixes speakers. The warm-up line is never treated.
-   * A processor that cannot be made or that throws leaves the audio untouched, warned once.
-   */
-  let roomWarned = false;
-  const warnRoom = error => {
-    if (roomWarned) return;
-    roomWarned = true;
-    warn(`[PracticeCall] call sound unavailable, audio left untreated: ${error?.message || error}`);
-  };
-  async function roomTools(owner) {
-    let createCallSound = null;
-    let roomFor = null;
-    try { createCallSound = await resolve('callSound'); } catch (error) { warnRoom(error); }
-    try { roomFor = await resolve('callRoom'); } catch (error) { warnRoom(error); }
-    const rooms = new Map();
-    // The amount the plan chose for each voice. It is read when a line's first audio arrives,
-    // never when its stream opens, so any real utterance (all of them come after the plan; only the
-    // warm-up, which is bypassed, can precede it) is treated with the chosen room.
-    const amounts = owner ? (owner.roomAmounts ??= new Map()) : new Map();
-    const roomOf = (voiceId, amount = amounts.get(voiceId)) => {
-      if (typeof roomFor !== 'function' || !voiceId) return null;
-      const given = Number.isFinite(amount) ? amount : null;
-      const key = `${voiceId}|${given ?? ''}`;
-      if (!rooms.has(key)) { let made = null; try { made = roomFor(String(voiceId), given) ?? null; } catch (error) { warnRoom(error); } rooms.set(key, made); }
-      return rooms.get(key);
-    };
-    const setAmount = (voiceId, amount) => { if (voiceId) { if (Number.isFinite(amount)) amounts.set(voiceId, amount); else amounts.delete(voiceId); } };
-    const treat = (stream, voiceId) => {
-      if (typeof createCallSound !== 'function' || !stream || typeof stream.onAudio !== 'function') return stream;
-      if (!roomOf(voiceId)) return stream;
-      // Built when the first audio arrives, not when the stream opens: a stream may open at one
-      // sample rate and fall back to another before it sends anything, and filters tuned for the
-      // wrong rate would shift every frequency and stretch the room.
-      let sound = null;
-      let soundRate = 0;
-      let failed = false;
-      const soundFor = () => {
-        const rate = Number(stream.sampleRate) || 24000;
-        if (failed || (sound && soundRate === rate)) return sound;
-        try { sound = createCallSound({ sampleRate: rate, room: roomOf(voiceId) }) ?? null; soundRate = rate; } catch (error) { warnRoom(error); sound = null; failed = true; }
-        return sound;
-      };
-      // Several listeners may share one chunk; the stateful processor sees each chunk once.
-      const done = new WeakMap();
-      const apply = chunk => {
-        if (!soundFor() || !chunk || typeof chunk !== 'object' || (!chunk.buffer && !Buffer.isBuffer(chunk))) return chunk;
-        if (done.has(chunk)) return done.get(chunk);
-        let out = chunk;
-        try {
-          const raw = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-          const treated = sound.process(raw);
-          if (treated && treated.length === raw.length) out = Buffer.from(treated);
-        } catch (error) { warnRoom(error); sound = null; failed = true; }
-        done.set(chunk, out);
-        return out;
-      };
-      const original = stream.onAudio;
-      try { stream.onAudio = listener => original.call(stream, typeof listener === 'function' ? chunk => listener(apply(chunk)) : listener); } catch (error) { warnRoom(error); }
-      return stream;
-    };
-    const wrap = base => options => {
-      const factory = base(options);
-      if (!factory || typeof factory.open !== 'function') return factory;
-      return new Proxy(factory, {
-        get(target, key) {
-          if (key !== 'open') { const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value; }
-          return (openOptions, ...rest) => {
-            const stream = target.open(openOptions, ...rest);
-            return openOptions?.utteranceId === 'warm-up' ? stream : treat(stream, options?.voiceId);
-          };
-        },
-      });
-    };
-    return { wrap, roomOf, setAmount };
-  }
-
-  /**
-   * ElevenLabs' built-in default voices (and the names their library copies keep), so no draw lands on one. If the
-   * list cannot be read the draw still goes ahead (they are about one row in a thousand).
-   */
-  async function builtInVoicesOf({ pool, fetchImpl, key }) {
-    try {
-      if (typeof pool?.library?.listBuiltInVoices === 'function') {
-        const listed = await pool.library.listBuiltInVoices({ fetch: fetchImpl, key });
-        return { voiceIds: Array.isArray(listed?.voiceIds) ? listed.voiceIds : [], names: Array.isArray(listed?.names) ? listed.names : [] };
-      }
-    } catch (error) {
-      warn(`[PracticeCall] built-in voice list unavailable: ${error?.message || error}`);
-    }
-    return { voiceIds: [], names: [] };
-  }
-
-  /**
-   * The candidate's voices for this call: one female and one male library voice, each drawn at random from the
-   * same pool as the interviewers', avoiding every voice already drawn. A failed draw leaves that one out; with
-   * neither, sent messages reach the interviewer as typed text, as before the voice.
-   */
-  async function drawCandidateVoices({ pool, fetchImpl, key, random, builtIn = { voiceIds: [], names: [] }, pageCache = new Map(), options = null, taken, genders = ['female', 'male'], perGender = 1 }) {
-    const found = {};
-    const avoid = new Set(taken.filter(Boolean));
-    for (const gender of genders) {
-      for (let at = 0; at < perGender; at += 1) try {
-        const drawn = await pool.library.drawVoice({ fetch: fetchImpl, key, random, gender, excludeVoiceIds: [...avoid, ...builtIn.voiceIds], excludeNames: builtIn.names, pageCache });
-        const voiceId = drawn?.voice?.voiceId;
-        if (!voiceId) continue;
-        avoid.add(voiceId);
-        const voice = { voiceId, name: String(drawn.voice.voiceName ?? ''), accent: String(drawn.voice.accent ?? ''), age: String(drawn.voice.age ?? '') };
-        found[gender] ??= voice;
-        options?.push({ key: `${gender === 'female' ? 'F' : 'M'}${at + 1}`, gender, voice, description: [voice.name, String(drawn.voice.description ?? '')].filter(Boolean).join('. ') });
-      } catch (error) { warn(`[PracticeCall] candidate ${gender} voice unavailable: ${error?.message || error}`); }
-    }
-    note(`candidate voices ${JSON.stringify(found)}${options ? ` offered ${JSON.stringify(options.map(item => [item.key, item.voice.name]))}` : ''}`);
-    return Object.keys(found).length ? found : null;
-  }
-
-  /**
-   * Up to four more distinct library voices to offer the planner, each avoiding every voice already
-   * taken. A failed draw, an unusable voice or a repeated voice or name only means one voice
-   * fewer: the lead alone is enough for a call. No voice is made or warmed here: the planner
-   * chooses among them, and only the chosen ones are used.
-   */
-  async function drawExtraVoices({ pool, catalog, fetchImpl, key, random, personaOf, taken, builtIn = { voiceIds: [], names: [] }, pageCache }) {
-    const voices = new Set(taken.filter(Boolean));
-    const found = [];
-    for (let at = 0; at < MAX_COLLEAGUES; at += 1) {
-      try {
-        const drawn = await pool.library.drawVoice({ fetch: fetchImpl, key, random, excludeVoiceIds: [...voices, ...builtIn.voiceIds], excludeNames: builtIn.names, pageCache });
-        if (!drawn?.voice) continue;
-        // A voice carries no name: the planner writes each person's and keeps them distinct.
-        const picked = catalog.pickPersonaVoice({ voices: [drawn.voice], random, temperament: null });
-        if (!picked?.voiceId || voices.has(picked.voiceId)) continue;
-        const persona = personaOf(picked, 'library');
-        if (!persona) continue;
-        voices.add(picked.voiceId);
-        found.push({ persona, chosen: picked, raw: drawn.voice });
-      } catch { /* a failed extra draw only means fewer voices */ }
-    }
-    return found;
-  }
-
-  /**
-   * The voice's own descriptors as one short line for the planner: the character fields, then the library's description.
-   * A part that is only a cut-off copy of a longer one is dropped, and the line is cut at a word under the limit.
-   */
-  function describeVoice(chosen, raw) {
-    const character = chosen?.character;
-    const parts = [
-      ...(typeof character === 'string' ? [character] : character && typeof character === 'object' ? Object.values(character) : []),
-      raw?.description,
-    ].filter(part => typeof part === 'string').map(part => part.replace(/\s+/gu, ' ').trim().replace(/[.\s]+$/u, '')).filter(Boolean);
-    const kept = [];
-    for (const part of parts) {
-      const lower = part.toLowerCase();
-      if (parts.some(other => other !== part && other.length > part.length && other.toLowerCase().includes(lower))) continue;
-      if (kept.some(other => other.toLowerCase() === lower)) continue;
-      kept.push(part);
-    }
-    const joined = kept.length ? `${kept.join('. ')}.` : '';
-    if (joined.length <= VOICE_DESCRIPTION_MAX) return joined;
-    const room = joined.slice(0, VOICE_DESCRIPTION_MAX - 1);
-    const atWord = room.search(/\s\S*$/u);
-    return `${(atWord > 0 ? room.slice(0, atWord) : room).replace(/[\s.,;:!?-]+$/u, '')}…`;
   }
 
   /** Best-effort log line: info when the logger has it, else warn. A logging fault never reaches the call. */
@@ -1888,8 +1311,8 @@ export function createPracticeCallService(deps = {}) {
     }
     if (!parts.length || (typeof deps.visualPickText !== 'function' && typeof deps.diagramText !== 'function')) return new Map();
     try {
-      const makeVisuals = await resolve('visuals');
       self.visualsAbort = new AbortController();
+      const makeVisuals = await resolve('visuals');
       return await makeVisuals({
         parts, fetch: deps.fetch ?? globalThis.fetch, clock, signal: self.visualsAbort.signal,
         // Parallel's image search, passed in by the app (signed in with the owner's key); without it, Commons alone.
@@ -1908,6 +1331,8 @@ export function createPracticeCallService(deps = {}) {
   async function settleVisuals(self) {
     const made = self.visualsTask ? await self.visualsTask : new Map();
     self.visualsTask = null;
+    // A call torn down meanwhile has had its folder cleared: nothing is written back into it.
+    if (self.finished) return;
     self.visuals = made;
     for (const [id, visual] of made) {
       const dot = id.lastIndexOf('.');
@@ -2069,31 +1494,6 @@ export function createPracticeCallService(deps = {}) {
         edgeCases: [...(problem.edgeCases || [])], hints: [...(problem.hints || [])],
       })),
     };
-  }
-
-  /**
-   * What this call asked, for the next call's choice: `{ asked: { [topic id]: text }, own }`, or null when there is nothing.
-   * A topic asked and answered is noted by its prepared problem when it had one, else by the interviewer's own words
-   * (engine `askedTexts`); with neither it gets nothing, never a placeholder. The planner's own question is noted when asked
-   * at all (answered or not), with its problem's part titles. Fixed questions need none: their wording never changes.
-   */
-  function askedNotesOf(self, engineState, answered, unprepared) {
-    const problems = self.settledPlan?.problems || [];
-    const spoken = engineState.askedTexts && typeof engineState.askedTexts === 'object' ? engineState.askedTexts : {};
-    const asked = {};
-    for (const n of answered) {
-      const entry = self.plan?.[n - 1];
-      if (!entry?.topic || typeof entry.id !== 'string' || !entry.id || entry.scope === 'foundation') continue;
-      const problem = problems.find(item => item?.question === n);
-      const text = (problem && problemNote(problem)) || spokenQuestion(spoken[n]);
-      if (text) asked[entry.id] = text;
-    }
-    let own = '';
-    if (unprepared?.text && Object.hasOwn(spoken, 0)) {
-      const titles = problemNote(problems.find(item => item?.question === 0), { withContent: false });
-      own = titles ? `${unprepared.text} (${titles})` : unprepared.text;
-    }
-    return Object.keys(asked).length || own ? { asked, own } : null;
   }
 
   /** The one question that is not from the pool, with whoever asks it now (a colleague who dropped out hands it to the lead). */
@@ -2293,7 +1693,7 @@ export function createPracticeCallService(deps = {}) {
     self.helper = helper;
     let createCodec = null;
     try { createCodec = await resolve('callCodec'); } catch (error) { warn(`[PracticeCall] call codec unavailable, audio left untreated: ${error?.message || error}`); }
-    self.audioMirror = createMirror(helper, self.track, createCodec);
+    self.audioMirror = createPlaybackMirror(helper, self.track, createCodec, warn);
     const candidatePath = path.join(self.dir, 'candidate.wav');
     self.candidatePath = candidatePath;
     self.recordingClosed = null;
@@ -2331,9 +1731,14 @@ export function createPracticeCallService(deps = {}) {
     await settleVisuals(self);
     if (call !== self || self.finished) return snapshot();
     setSetupStep('sessions');
-    await createSessions(self);
+    try {
+      await createSessions(self);
+    } finally {
+      // The teardown may have run before these sessions existed, so they are closed here, whether or not they started.
+      if (call !== self || self.finished) await closeWarmSessions(self);
+    }
     mark(self, 'sessions');
-    if (call !== self || self.finished) { await closeWarmSessions(self); return snapshot(); }
+    if (call !== self || self.finished) return snapshot();
     self.timings.precheckMs = Math.round(clock.now() - self.startedAt);
     if (deps.readyGate === false) { ring(self); return snapshot(); }
     // Setup can take minutes and the candidate may have walked away: nothing rings until they say they are ready.
@@ -2453,6 +1858,8 @@ export function createPracticeCallService(deps = {}) {
     const owned = () => ({ opener, main, classifier, ...(watcher ? { watcher } : {}) });
     // Owned from here on, so a start that fails part-way still closes the ones already running.
     self.sessions = owned();
+    // Torn down while they were being made: nothing is started, and the caller closes them.
+    if (self.finished) return;
     const optionsFor = () => ({
       persona: {
         name: self.persona.name, role: self.persona.role, team: self.persona.team, temperament: self.persona.temperament, interrupting: self.persona.interrupting ?? '', voice: self.persona.voice,
@@ -2818,17 +2225,7 @@ export function createPracticeCallService(deps = {}) {
 
   /** R8: a call that never reached 'in-call' is torn down without a record, mix or analysis. */
   async function abandonCall(self, failure = null, { stay = false } = {}) {
-    stopElapsedTimer();
-    clearJoinTimers(self);
-    clearCallTimers(self);
-    try { self.engine?.hangUp?.(); } catch { /* engine already stopping */ }
-    try { await self.helper?.stop?.(); } catch { /* audio owner already stopped */ }
-    closeEar(self);
-    try { self.downloadAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.planAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.visualsAbort?.abort?.(); } catch { /* already aborted */ }
-    try { self.draftAbort?.abort?.(); } catch { /* already aborted */ }
-    await closeWarmSessions(self);
+    await releaseCall(self);
     state.modelDownload = null;
     setPausedState(self, false);
     state.elapsedMs = onScreenMs(self);
@@ -2945,8 +2342,9 @@ export function createPracticeCallService(deps = {}) {
 
   /** The line opens: the engine starts and the interviewer speaks first. Reached by answering the ring or by a returned call being picked up. */
   async function connectCall() {
-    if (!call || call.engine || !['ringing', 'calling', 'connecting'].includes(state.phase)) return snapshot();
+    if (!call || call.engine || call.connecting || !['ringing', 'calling', 'connecting'].includes(state.phase)) return snapshot();
     const self = call;
+    self.connecting = true; // a second Answer while the voices load must not open a second line
     for (const name of ['ringTimer', 'holdTimer', 'pickupTimer']) stopTimer(self, name);
     setPhase('connecting');
     try {
@@ -2993,14 +2391,24 @@ export function createPracticeCallService(deps = {}) {
       setPhase('in-call');
       // R11: the elapsed clock is published once a second while the call runs.
       startElapsedTimer();
-    } catch (error) { fail('engine-failed', { userMessage: 'Couldn’t join the call. Close this window and try again.' }, error); }
+    } catch (error) {
+      // A call already torn down has nothing to fail, and whatever replaced it must be left alone.
+      if (call === self && !self.finished) fail('engine-failed', { userMessage: 'Couldn’t join the call. Close this window and try again.' }, error);
+    }
     return snapshot();
   }
 
   let finishTask = null;
   // Set while a finished call waits for the candidate to say whether they want feedback.
   let settleFeedback = null;
-  const chooseFeedback = wants => { dbg('feedback-choice', { wants: !!wants, pending: !!settleFeedback }); const settle = settleFeedback; settleFeedback = null; if (settle) settle(!!wants); };
+  const chooseFeedback = wants => {
+    dbg('feedback-choice', { wants: !!wants, pending: !!settleFeedback });
+    const settle = settleFeedback;
+    settleFeedback = null;
+    if (settle) settle(!!wants);
+    // A "no" given while the call is still being saved (the window closed, the app quitting) holds: nobody can be asked later.
+    else if (!wants && finishTask && call) call.declinedFeedback = true;
+  };
   function finishCall(requestedReason = 'candidate', options = {}) {
     if (!call || call.finished) return Promise.resolve(snapshot());
     const task = runFinishCall(requestedReason, options);
@@ -3167,9 +2575,12 @@ export function createPracticeCallService(deps = {}) {
       // A call with no answer from the candidate has nothing to review: nothing to ask, no transcription, no score.
       const nothingSaid = !(engineState.transcript || []).some(entry => entry?.speaker === 'candidate' && !entry.acknowledgement);
       if (asks && !nothingSaid) {
-        state.feedbackChoice = 'pending';
-        publish();
-        wantsAnalysis = await new Promise(resolveChoice => { settleFeedback = resolveChoice; });
+        if (self.declinedFeedback) wantsAnalysis = false;
+        else {
+          state.feedbackChoice = 'pending';
+          publish();
+          wantsAnalysis = await new Promise(resolveChoice => { settleFeedback = resolveChoice; });
+        }
         state.feedbackChoice = null;
         state.feedbackRequested = wantsAnalysis;
         dbg('feedback-decided', { wantsAnalysis });
@@ -3211,14 +2622,11 @@ export function createPracticeCallService(deps = {}) {
         recordingLog.mixedDurationMs = Number.isFinite(Number(mixed?.durationMs)) ? Math.round(Number(mixed.durationMs)) : null;
         // The mix is as long as the timeline the transcript sits on, cut or not, so it is the length to show.
         record.durationMs = Math.max(0, Number(mixed?.durationMs)) || durationMs;
-        const outPath = path.join(self.dir, 'call.m4a');
-        const afconvert = await resolve('afconvert');
-        await afconvert(['-f', 'm4af', '-d', 'aac', '-b', '64000', mixedPath, outPath]);
+        const produced = await encodeRecording(mixedPath, self.dir);
         await fs.unlink(mixedPath).catch(() => {});
-        const produced = await fs.lstat(outPath).catch(() => null);
         recordingLog.encodeMs = Math.round(clock.now() - recordingStartedAt) - recordingLog.mixMs;
         recordingLog.m4aBytes = produced?.size ?? null;
-        audio = !!produced && produced.isFile() && !produced.isSymbolicLink();
+        audio = !!produced;
         if (!audio) warn('[PracticeCall] recording-missing: the encoder finished but call.m4a is not a regular file');
         await store.writeRecord(self.callId, record);
       } catch (error) {
@@ -3295,6 +2703,12 @@ export function createPracticeCallService(deps = {}) {
       // Every caller drops this rejection, so the reason is written here or nowhere.
       dbg('finish-failed', { error: error?.message ?? String(error), code: error?.code ?? null, phase: state.phase, stack: typeof error?.stack === 'string' ? error.stack.split('\n').slice(0, 6).join('\n') : undefined });
       warn(`[PracticeCall] finishing the call failed in phase ${state.phase}: ${error?.message || error}`);
+      if (call === self) {
+        call = null;
+        state.analysisStage = null;
+        state.error = errorState('call-not-saved');
+        setPhase('error');
+      }
       throw error;
     } finally {
       finishing = false;
@@ -3482,75 +2896,6 @@ export function createPracticeCallService(deps = {}) {
     }
   }
 
-  /**
-   * Raw audio (the two tracks recorded during a call and their uncompressed mix, about 60 to 150 MB each for a
-   * 30-minute call) is left behind when a review failed or the app quit during a call or its review. Nothing reads it
-   * again, so it would pile up for ever. For every call but `protect` and the live one: with a finished recording,
-   * or with no call record (nothing in the app can open that call), the raw files are deleted; with a record but no
-   * recording, call.m4a is made from them first, and they are deleted only once it exists. Records, reviews,
-   * recordings and debug logs are never touched here.
-   */
-  async function tidyLeftoverAudio(protect) {
-    let found;
-    let recent;
-    try {
-      found = await store.leftoverAudio?.({ protect });
-      // A call outside the newest RECORDINGS_KEPT will not keep a recording, so there is nothing to rescue for it.
-      recent = new Set(((await store.recordedCallsNewestFirst?.()) ?? []).slice(0, RECORDINGS_KEPT));
-    } catch { return { tidied: [], pruned: [] }; }
-    const tidied = [];
-    for (const item of found || []) {
-      if (call && call.callId === item.callId) continue; // a call that started meanwhile is recording into it
-      const names = item.raw.map(entry => entry.name);
-      const rescue = !item.hasRecording && item.hasRecord && recent.has(item.callId);
-      // The raw tracks of a recent call whose review failed are kept for a retry (retryAnalysis deletes them once it succeeds).
-      if (!rescue && item.hasRecord && recent.has(item.callId) && (await store.readAnalysis?.(item.callId).catch(() => null))?.status === 'failed') continue;
-      try {
-        if (rescue) {
-          const mixedPath = path.join(item.dir, 'call.wav');
-          if (!names.includes('call.wav')) {
-            if (!names.includes('candidate.wav') || !names.includes('interviewer.wav')) continue; // half a call: left alone
-            const mixdown = await resolve('mixdown');
-            await mixdown({ candidatePath: path.join(item.dir, 'candidate.wav'), interviewerPath: path.join(item.dir, 'interviewer.wav'), outPath: mixedPath, fs: audioFs });
-          }
-          const afconvert = await resolve('afconvert');
-          await afconvert(['-f', 'm4af', '-d', 'aac', '-b', '64000', mixedPath, path.join(item.dir, 'call.m4a')]);
-          if (!(await store.hasAudio(item.callId))) continue;
-        }
-        if (call && call.callId === item.callId) continue;
-        // The mix a rescue just made is raw audio too.
-        const { deleted } = await store.deleteRawAudio(item.callId, [...new Set([...names, 'call.wav'])]);
-        if (deleted.length) {
-          tidied.push({ callId: item.callId, deleted, rescued: rescue });
-          logNote(deps.logger, `leftover audio of ${item.callId}: ${rescue ? 'recording made, ' : ''}deleted ${deleted.join(', ')}`);
-        }
-      } catch (error) {
-        logWarn(deps.logger, `[PracticeCall] leftover audio of ${item.callId} kept: ${error?.message || error}`);
-      }
-    }
-    // Then only the newest RECORDINGS_KEPT calls keep their recording (never the one just finished or a live one).
-    let pruned = [];
-    try {
-      if (!(call && !call.finished)) ({ pruned } = (await store.pruneRecordings?.({ keep: RECORDINGS_KEPT, protect })) ?? { pruned: [] });
-      for (const item of pruned) logNote(deps.logger, `recording of ${item.callId} removed: only the newest ${RECORDINGS_KEPT} calls keep theirs`);
-    } catch (error) {
-      logWarn(deps.logger, `[PracticeCall] old recordings not pruned: ${error?.message || error}`);
-    }
-    return { tidied, pruned };
-  }
-
-  /** The pauses as {startMs, endMs} on the call's timeline; one still open ends at the end of the call. */
-  function pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs = null) {
-    // A pause that starts at or after the cut is outside the recording; one running past it ends at it.
-    const spans = cutMs === null ? (self.pauseSpans || []) : (self.pauseSpans || []).filter(span => !(span.startMs >= cutMs));
-    return spans.map(span => {
-      const startMs = Math.max(0, Math.round(span.startMs - trimmedMs));
-      const endsAt = span.endMs ?? endOnTimelineMs;
-      const endMs = Math.max(startMs, Math.round((cutMs === null ? endsAt : Math.min(endsAt, cutMs)) - trimmedMs));
-      return { startMs, endMs };
-    });
-  }
-
   async function getReplay(callId = state.callId) {
     if (typeof callId !== 'string' || !callId) return null;
     const record = call?.callId === callId ? call.record || null : await store.readRecord(callId);
@@ -3614,12 +2959,12 @@ export function createPracticeCallService(deps = {}) {
           throw error;
         }
         const loaded = await loadPlan(request);
-        if (call !== self) return snapshot();
+        if (call !== self || self.finished) return snapshot();
         if (repeatInterviewId) {
           // The same interview again: one kept for this job and company, read before anything is drawn.
           let saved = null;
           try { saved = await savedInterviews.read(repeatInterviewId); } catch (error) { warn(`[PracticeCall] saved interview unreadable: ${error?.code || error?.message || error}`); }
-          if (call !== self) return snapshot();
+          if (call !== self || self.finished) return snapshot();
           if (!usableSaved(saved, loaded.countsKey)) return fail('saved-interview-unavailable', { userMessage: 'That saved interview is no longer available. Start a new one instead.' });
           self.repeat = saved;
           // It is the interview it was: the steering it was planned with stands.
@@ -3633,8 +2978,8 @@ export function createPracticeCallService(deps = {}) {
         self.candidateName = loaded.candidateName || '';
         const modelStore = (deps.modelStore ?? await DEFAULTS.modelStore())({ rootDir: path.join(userDataPath, 'practice-models'), fetch: deps.fetch, fs, unzip: deps.unzip });
         self.modelStore = modelStore;
-        const status = await modelStatus(modelStore);
-        if (call !== self) return snapshot();
+        const status = await modelStore.status();
+        if (call !== self || self.finished) return snapshot();
         const needs = MODELS.some(name => status[name] !== 'ready');
         self.modelSizes = status.sizes ?? await defaultModelSizes();
         if (needs) {
@@ -3644,6 +2989,7 @@ export function createPracticeCallService(deps = {}) {
         }
         return await prepare();
       } catch (error) {
+        if (call !== self || self.finished) return snapshot();
         return fail(error?.code === 'practice-call-args' ? 'invalid-request' : 'start-failed', error);
       }
     } finally {
@@ -3687,7 +3033,6 @@ export function createPracticeCallService(deps = {}) {
   });
 
   return Object.freeze({
-    channels: CALL_CHANNELS,
     start,
     exampleAnswer: (questionTurnIndex, options) => examples.exampleAnswer(questionTurnIndex, { fresh: options?.fresh === true }),
     // Run after every call by itself; exposed so it can be run (and waited for) on its own.
@@ -3922,7 +3267,8 @@ export function createPracticeCallService(deps = {}) {
     },
     getState: () => snapshot(),
     showReplay: callId => {
-      if (starting || finishing || (call && !call.finished)) return snapshot();
+      // A review being run again holds no call, so another call's replay can be looked at meanwhile.
+      if (starting || (finishing && !retrying) || (call && !call.finished)) return snapshot();
       state = freshState();
       state.phase = 'replay';
       state.callId = typeof callId === 'string' && callId ? callId : null;
@@ -3973,5 +3319,5 @@ export function createPracticeCallService(deps = {}) {
   });
 }
 
-export { CALL_CHANNELS, CLASSIFIER_INSTRUCTIONS, DEFAULTS, MODULES, preparedAnswerText };
+export { CLASSIFIER_INSTRUCTIONS, DEFAULTS, MODULES };
 export default createPracticeCallService;

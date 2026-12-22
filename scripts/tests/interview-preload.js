@@ -125,9 +125,9 @@ const tests = [
         ['interview-app:get-ai-model-notices', []],
         ['interview-app:dismiss-ai-model-notice', [{ id: 'voice:adopted:x' }]],
       ], 'dismissing a model notice forwards only its id');
-      // There is no canvas here: the application list never forwards a renderer-supplied path.
-      const listed = await api.listInterviewApplicationFolders({ nodeId: 'interview-node', canvasFilePath: '/Users/someone/elsewhere.json' });
-      assert.deepEqual({ ...listed.args[0] }, { nodeId: 'interview-node', canvasFilePath: null });
+      // The application list never forwards a renderer-supplied path.
+      const listed = await api.listInterviewApplicationFolders({ nodeId: 'interview-node', folder: '/Users/someone/elsewhere' });
+      assert.deepEqual({ ...listed.args[0] }, { nodeId: 'interview-node' });
       for (const method of ['saveWorkspace', 'readFile', 'searchJobs', 'scoreJobs', 'getSettings']) assert.equal(api[method], undefined, `the app bridge must not expose the canvas method ${method}`);
     },
   },

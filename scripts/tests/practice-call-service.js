@@ -7,7 +7,9 @@ import path from 'node:path';
 import { createCallStore } from '../../electron/practiceCall/callStore.js';
 import { createSavedInterviewStore } from '../../electron/practiceCall/savedInterviews.js';
 import { createVoicePoolStore, drawVoice } from '../../electron/practiceCall/eleven/voiceLibrary.js';
-import { createPracticeCallService, clampedEndOfCutSegment, draftTimingOf, generatedRunFor, stampInjectedLines, technicalTopicQuestion, MAIN_REPLY_MODELS, DEFAULT_MAIN_REPLY_MODEL } from '../../electron/practiceCall/callService.js';
+import { createPracticeCallService, MAIN_REPLY_MODELS, DEFAULT_MAIN_REPLY_MODEL } from '../../electron/practiceCall/callService.js';
+import { draftTimingOf, technicalTopicQuestion } from '../../electron/practiceCall/planFacts.js';
+import { clampedEndOfCutSegment, generatedRunFor, stampInjectedLines } from '../../electron/practiceCall/transcriptRecord.js';
 import { DEFAULT_CALL_THRESHOLDS } from '../../electron/interviewPracticeCallEngine.js';
 import { createPanelVoiceFactory } from '../../electron/practiceCall/eleven/panelVoice.js';
 import { createReplayHandler } from '../../electron/practiceCall/replayProtocol.js';
@@ -34,6 +36,7 @@ function fakeFs() {
     async mkdir() {}, async chmod() {},
     async writeFile(file, data) { written.push({ op: 'write', file, data }); },
     async unlink(file) { written.push({ op: 'unlink', file }); },
+    async rename() {},
     async lstat() { return { isFile: () => true, isSymbolicLink: () => false }; },
     async open() { return { stat: async () => ({ isFile: () => true }), readFile: async () => '{}', close: async () => {} }; },
   };
@@ -242,11 +245,13 @@ test('hang-up finalises in order and deletes WAVs only with audio', async () => 
   const callDir = path.join(tmp, 'practice-calls', 'call-1');
   await nodeFs.writeFile(path.join(callDir, 'candidate.wav'), 'candidate');
   await nodeFs.writeFile(path.join(callDir, 'interviewer.wav'), 'interviewer');
+  // The interview is written beside the call, not before it: wait for it so the order below is the hang-up's own.
+  await until(() => finished.includes('write:interview.json'));
   const state = await service.hangUp();
   assert.equal(state.phase, 'replay');
   assert.deepEqual(finished.filter(op => op.startsWith('write:') || op === 'afconvert' || op === 'analyze'),
     // The interview is kept for holding again when the call is answered, before anything of the hang-up.
-    ['write:interview.json', 'write:call.json', 'afconvert', 'write:call.json', 'analyze', 'write:analysis.json']);
+    ['write:interview.json', 'write:call.json', 'afconvert', 'write:call.m4a', 'write:call.json', 'analyze', 'write:analysis.json']);
   const analysisAt = finished.indexOf('write:analysis.json');
   assert.equal(finished.indexOf('unlink:candidate.wav') > analysisAt, true);
   assert.equal(finished.indexOf('unlink:interviewer.wav') > analysisAt, true);
@@ -340,6 +345,8 @@ async function timedCall(overrides = {}) {
   return { ...harness, service, timers, fire, engineOptions, advance: ms => { now += ms; } };
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+/** Waits for a state the service reaches by itself: a fixed pause is too short on a busy machine. */
+const until = async reached => { while (!reached()) await new Promise(resolve => setTimeout(resolve, 2)); };
 
 test('a ring nobody answers becomes a missed call after 10 s, and calling back opens the call with that context', async () => {
   const live = await timedCall();
@@ -447,7 +454,7 @@ test('leaving asks about feedback after the call is saved, and each answer does 
   await yes.service.start(ARGS);
   await yes.service.answer();
   const leaving = yes.service.hangUp({ feedback: 'ask' });
-  await settle();
+  await until(() => yes.service.getState().feedbackChoice === 'pending');
   let state = yes.service.getState();
   assert.equal(state.phase, 'ended');
   assert.equal(state.feedbackChoice, 'pending');
@@ -465,7 +472,7 @@ test('leaving asks about feedback after the call is saved, and each answer does 
   await no.service.start(ARGS);
   await no.service.answer();
   no.service.hangUp({ feedback: 'ask' });
-  await settle();
+  await until(() => no.service.getState().feedbackChoice === 'pending');
   state = await no.service.chooseFeedback(false);
   assert.equal(state.phase, 'replay');
   assert.equal(state.feedbackRequested, false);
@@ -479,7 +486,7 @@ test('leaving asks about feedback after the call is saved, and each answer does 
     await closed.service.start(ARGS);
     await closed.service.answer();
     const task = closed.service.hangUp({ feedback: 'ask' });
-    await settle();
+    await until(() => closed.service.getState().feedbackChoice === 'pending');
     assert.equal(closed.service.getState().feedbackChoice, 'pending');
     await close(closed.service);
     assert.equal((await task).phase, 'replay');
@@ -773,6 +780,159 @@ test('retryAnalysis is refused by a service built without the review AI, and for
   assert.equal(bare.analyses.length, 1, 'only the first run analysed');
   const { service } = await failedReviewCall();
   assert.equal((await service.retryAnalysis('call-nope')).error, 'This call can no longer be reviewed.');
+});
+
+/** A promise a test resolves by hand, to hold the service at one await. */
+function gate() {
+  let open;
+  const wait = new Promise(resolve => { open = resolve; });
+  return { wait, open };
+}
+
+test('closing the call window again while the recording is being saved counts as no feedback, and the service is free afterwards', async () => {
+  const stopping = gate();
+  const analysed = [];
+  const harness = await liveCall({ deps: { analyze: async () => { analysed.push(1); return { status: 'ready', chapters: [] }; } } });
+  const helperFactory = harness.deps.helperFactory;
+  const service = createPracticeCallService({ ...harness.deps, helperFactory: options => ({ ...helperFactory(options), stop: async () => { await stopping.wait; options.onEvent({ type: 'recording', state: 'closed' }); } }) });
+  await service.start(ARGS);
+  await service.answer();
+  const leaving = service.hangUp({ feedback: 'ask' });
+  await settle();
+  assert.equal(service.getState().feedbackChoice, null, 'the question is not on screen yet');
+  await service.abandon();
+  stopping.open();
+  const state = await Promise.race([leaving, new Promise(resolve => setTimeout(() => resolve(null), 5000).unref())]);
+  assert.equal(state?.phase, 'replay', 'the call is wrapped up without waiting for an answer nobody can give');
+  assert.equal(state.feedbackRequested, false);
+  assert.deepEqual(analysed, []);
+  assert.equal((await harness.deps.store.readRecord('call-1')).feedbackSkipped, true);
+});
+
+test('a call that cannot be saved says so instead of staying on the ended screen', async () => {
+  const harness = await liveCall();
+  const store = { ...harness.deps.store, writeRecord: async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); } };
+  const service = createPracticeCallService({ ...harness.deps, store });
+  await service.start(ARGS);
+  await service.answer();
+  await assert.rejects(service.hangUp(), /disk full/);
+  assert.equal(service.getState().phase, 'error');
+});
+
+test('a recording whose encoding fails part-way is never kept as the recording, and the tracks survive the tidy', async () => {
+  const harness = await liveCall({ deps: { fs: nodeFs, afconvert: async args => { await nodeFs.writeFile(args.at(-1), 'half'); throw new Error('no space left'); },
+    mixdown: async ({ outPath }) => { await nodeFs.writeFile(outPath, 'mix'); return { durationMs: 1000 }; } } });
+  const { service, tmp, deps } = harness;
+  await service.start(ARGS);
+  await service.answer();
+  const callDir = path.join(tmp, 'practice-calls', 'call-1');
+  await nodeFs.writeFile(path.join(callDir, 'candidate.wav'), 'candidate');
+  await nodeFs.writeFile(path.join(callDir, 'interviewer.wav'), 'interviewer');
+  await service.hangUp();
+  await service.whenTidied();
+  await service.tidyLeftoverAudio();
+  assert.equal(await deps.store.hasAudio('call-1'), false);
+  assert.equal((await nodeFs.readdir(callDir)).some(name => name.endsWith('.m4a')), false);
+  assert.equal(await exists(path.join(callDir, 'candidate.wav')) && await exists(path.join(callDir, 'interviewer.wav')), true);
+});
+
+test('a half-written mix is made again from the two tracks before it is encoded', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-remix-'));
+  const root = path.join(tmp, 'practice-calls');
+  const store = createCallStore({ rootDir: root });
+  const dir = path.join(root, 'call-a');
+  await nodeFs.mkdir(dir, { recursive: true });
+  for (const [name, body] of [['call.json', '{"nodeId":"n","startedAt":1}'], ['candidate.wav', 'pcm'], ['interviewer.wav', 'pcm'], ['call.wav', 'half']]) await nodeFs.writeFile(path.join(dir, name), body);
+  const service = createPracticeCallService({ store, userDataPath: tmp, logger: { warn() {}, info() {} },
+    mixdown: async ({ outPath }) => { await nodeFs.writeFile(outPath, 'whole mix'); return { durationMs: 1 }; },
+    afconvert: async args => { await nodeFs.writeFile(args.at(-1), await nodeFs.readFile(args.at(-2))); } });
+  await service.tidyLeftoverAudio();
+  assert.equal(await nodeFs.readFile(path.join(dir, 'call.m4a'), 'utf8'), 'whole mix');
+});
+
+test('a call torn down while its screens are being made leaves nothing behind in its folder', async () => {
+  const made = gate();
+  const harness = await liveCall({ deps: {
+    fs: nodeFs, visualPickText: async () => ({}),
+    visuals: async () => { await made.wait; return new Map([['p1.1', { kind: 'picture', mime: 'image/png', data: Buffer.from('png') }]]); },
+    planCall: fakePlanner(voices => soloPlan(voices, { problems: [{ ref: 'p1', question: 1, parts: [{ title: 'One', content: 'Do it.', visual: { kind: 'picture', search: 'x', shows: 'y' } }] }] })),
+  } });
+  const { service, tmp } = harness;
+  const starting = service.start(ARGS);
+  await until(() => service.getState().setup?.step === 'screens');
+  await service.abandon();
+  made.open();
+  await starting;
+  const left = await nodeFs.readdir(path.join(tmp, 'practice-calls', 'call-1')).catch(() => []);
+  assert.equal(left.includes('visuals'), false);
+});
+
+test('a call hung up while the prepared interview is loading is not brought back to the consent screen', async () => {
+  const cards = gate();
+  const removed = gate();
+  const harness = await liveCall({ modelReady: false });
+  const store = { ...harness.deps.store, remove: async callId => { await removed.wait; return harness.deps.store.remove(callId); } };
+  const service = createPracticeCallService({ ...harness.deps, store, loadCards: async () => { await cards.wait; return [CARD]; } });
+  const starting = service.start(ARGS);
+  await settle();
+  const leaving = service.hangUp({ feedback: false });
+  cards.open();
+  await starting;
+  assert.notEqual(service.getState().phase, 'consent');
+  removed.open();
+  assert.equal((await leaving).phase, 'replay');
+});
+
+test('a call torn down while its sessions are being made starts none of them and closes them all', async () => {
+  const making = gate();
+  const sessions = [];
+  const harness = await liveCall({ deps: { sessionsFactory: async () => {
+    await making.wait;
+    const session = { started: 0, closed: 0, start: async () => { session.started += 1; if (sessions.indexOf(session) === 2) throw new Error('no start'); }, close: async () => { session.closed += 1; } };
+    sessions.push(session);
+    return session;
+  } } });
+  const starting = harness.service.start(ARGS);
+  await until(() => harness.service.getState().setup?.step === 'sessions');
+  await harness.service.abandon();
+  making.open();
+  await starting;
+  await settle();
+  assert.equal(sessions.length, 3);
+  assert.deepEqual(sessions.map(session => session.started), [0, 0, 0]);
+  assert.equal(sessions.every(session => session.closed > 0), true);
+});
+
+test('Answer pressed twice opens one line', async () => {
+  const harness = await liveCall();
+  let engines = 0;
+  const make = harness.deps.engineFactory;
+  const service = createPracticeCallService({ ...harness.deps, engineFactory: options => { engines += 1; return make(options); } });
+  await service.start(ARGS);
+  await Promise.all([service.answer(), service.answer()]);
+  assert.equal(engines, 1);
+  assert.equal(service.getState().phase, 'in-call');
+  await service.hangUp({ feedback: false });
+});
+
+test('an engine that fails to start is hung up', async () => {
+  let hungUp = 0;
+  const harness = await liveCall({ deps: { engineFactory: () => ({ start() { throw new Error('no line'); }, hangUp() { hungUp += 1; }, helperEvent() {}, state: () => ({ transcript: [] }) }) } });
+  await harness.service.start(ARGS);
+  assert.equal((await harness.service.answer()).error.code, 'engine-failed');
+  assert.equal(hungUp, 1);
+});
+
+test('a replay opened while another call\'s review runs again is the call the window looks at', async () => {
+  const { service, setNext } = await failedReviewCall();
+  const review = gate();
+  setNext(async () => { await review.wait; return { status: 'ready', chapters: [] }; });
+  const retrying = service.retryAnalysis('call-1');
+  await settle();
+  assert.equal(service.showReplay('call-older').callId, 'call-older');
+  review.open();
+  await retrying;
+  assert.equal(service.getState().callId, 'call-older');
 });
 
 export default cases;
@@ -1246,7 +1406,7 @@ test('R7 finishCall keeps its own call snapshot across the analysis wait', async
   await service.start(ARGS);
   await service.answer();
   const finishing = service.hangUp();
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await until(() => service.getState().phase !== 'in-call' && service.getState().phase !== 'ended');
   assert.equal(service.getState().callId, 'call-1');
   assert.equal(service.getState().phase, 'analyzing');
   const blocked = await service.start(ARGS);

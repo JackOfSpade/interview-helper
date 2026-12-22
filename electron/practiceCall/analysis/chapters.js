@@ -4,20 +4,12 @@
  *
  * Chapter shape matches analysis.json exactly:
  * { title, startMs, endMs, questionTurnIndex, markers: [{ atMs, kind, label }] }.
- *
- * Metrics are read defensively because callMetrics.js owns their exact shape:
- * pauses come from `pauses`, `longPauses` or `answers[].pauses`, and
- * interruptions from `interruptions`, `candidateInterruptions` or per-answer
- * lists. Each entry may be `{ startMs, endMs }` or `{ atMs, durationMs }`.
  */
 
-const number = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-const ms = value => number(value);
+const ms = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const list = value => (Array.isArray(value) ? value : []);
 const label = value => (typeof value === 'string' ? value.trim() : '');
 const isInterviewer = turn => turn?.speaker === 'interviewer';
-const arrays = (metrics, keys) => keys.flatMap(key => list(metrics?.[key]));
-const answerArrays = (metrics, key) => list(metrics?.answers).flatMap(answer => list(answer?.[key]));
 
 /** Cut at a word boundary with an ellipsis; text that fits is returned whole. */
 function clip(text, max) {
@@ -46,9 +38,8 @@ function pauseMarkers(candidateProsodyByTurn) {
 }
 
 function interruptionMarkers(metrics) {
-  const entries = [...arrays(metrics, ['interruptions', 'candidateInterruptions']), ...answerArrays(metrics, 'interruptions')];
-  return entries.map(entry => {
-    const atMs = ms(entry?.atMs) ?? ms(entry?.startMs);
+  return list(metrics?.candidateInterruptions).map(entry => {
+    const atMs = ms(entry?.atMs);
     if (atMs === null) return null;
     const text = entry?.beforeQuestionFinished === false ? 'Talked over the interviewer' : 'Cut in before the question finished';
     return { atMs, kind: 'interruption', label: text };
@@ -160,7 +151,7 @@ export function buildChapters({ transcript = [], reviewChapters = [], moments = 
   const anchors = [];
   const seenQuestions = new Set();
   for (const entry of list(reviewChapters)) {
-    const index = number(entry?.questionTurnIndex);
+    const index = ms(entry?.questionTurnIndex);
     if (index === null || !Number.isInteger(index) || index < 0 || index >= turns.length) continue;
     if (!isInterviewer(turns[index]) || seenQuestions.has(index)) continue;
     seenQuestions.add(index);
@@ -190,9 +181,8 @@ export function buildChapters({ transcript = [], reviewChapters = [], moments = 
   const markers = [
     ...pauseMarkers(candidateProsodyByTurn),
     ...interruptionMarkers(metrics),
-    ...list(metrics?.fillerMoments).map(entry => ({ atMs: ms(entry?.atMs), kind: 'filler', label: label(entry?.label) || 'Filler' })),
     ...list(moments).map(moment => {
-      const turn = turns[number(moment?.turnIndex)] ?? null;
+      const turn = turns[ms(moment?.turnIndex)] ?? null;
       return { atMs: turn ? ms(moment?.atMs) ?? ms(turn.startMs) : null, kind: moment?.kind === 'filler' ? 'filler' : 'moment', label: label(moment?.label) || 'Flagged moment' };
     }),
     // The candidate's own typed lines are the chapter's text already; only the interviewer's chat is a marker.

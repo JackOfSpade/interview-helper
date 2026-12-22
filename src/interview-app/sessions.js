@@ -27,8 +27,6 @@ export function emptyInterviewData() {
     interviewHelperPreparationInputBinding: null,
     interviewHelperPreparationInputDigest: null,
     interviewHelperPreparationRunId: null,
-    interviewHelperManualAiCleanup: null,
-    interviewHelperManualAiRetirementReceipts: null,
   };
 }
 
@@ -67,17 +65,6 @@ export function removeInterview(state, id) {
 }
 
 export const RUN_ID_RE = INTERVIEW_RUN_ID_RE;
-
-/** Worker run ids an interview may still own, so deleting it can retire them. */
-export function interviewRunIds(data) {
-  const ids = [
-    data?.interviewHelperCareerCompilation?.manualAiRunId,
-    data?.interviewHelperPreparationRunId,
-    data?.interviewHelperManualAiCleanup?.runId,
-    ...(Array.isArray(data?.interviewHelperManualAiRetirementReceipts) ? data.interviewHelperManualAiRetirementReceipts.map(receipt => receipt?.runId) : []),
-  ];
-  return [...new Set(ids.filter(id => typeof id === 'string' && RUN_ID_RE.test(id)))];
-}
 
 const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
 

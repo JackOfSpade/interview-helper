@@ -1,12 +1,14 @@
-// Prompt-only Claude Code transport using the provider's public SDK. Readable
-// thinking is requested through its supported summarized display. We copy only
-// that text; signatures, redacted blocks and raw SDK events never enter our log.
+// Prompt-only Claude Code transport using the provider's public SDK. Thinking is
+// requested in its summarized display, which also keeps the activity feed live;
+// thinking text, signatures and raw SDK events are never kept or logged.
 import {
   answeringModel,
   assertNoBuiltInWebTools,
   buildClaudeInputMessage,
   classifyClaudeFailure,
+  claudeRateLimit,
   CLAUDE_HANDOFF_SYSTEM_PROMPT,
+  CLAUDE_MESSAGES,
   CLAUDE_SAFEGUARD_MESSAGE as SAFEGUARD_MESSAGE,
   CLAUDE_STAGE_TIMEOUT_MS,
   CLAUDE_ULTRACODE_SETTINGS,
@@ -18,9 +20,8 @@ import {
   OUTPUT_CAP_BYTES,
   withWorkflowTool,
 } from './claudeApplicationRunner.js';
-import { noteResolvedClaudeModel } from './aiModelCalibration.js';
 import { applyClaudeAccountEnv } from './claudeAccounts.js';
-import { claudeResetTimeMs, clipText, describeClaudeSdkMessage } from './claudeTaskActivity.js';
+import { clipText, describeClaudeSdkMessage } from './claudeTaskActivity.js';
 import { CLAUDE_PROMPT_TOKEN_BUDGET, CLAUDE_PROMPT_TOO_LONG, claudePromptTooLongMessage, estimateClaudePromptTokens } from './claudePromptLimit.js';
 
 function stagePrompt(text, pageImages, sessionId) {
@@ -70,7 +71,6 @@ export async function runClaudeSdkStage({
   // runs as the account that is active now.
   accountEnv = applyClaudeAccountEnv,
   timeoutMs = CLAUDE_STAGE_TIMEOUT_MS,
-  onThinkingSummary = async () => {},
   onActivity = () => {},
   // Optional: told about every tool result ({ toolName, isError, text }) the stage
   // receives. A throwing callback interrupts the stage with that exact error,
@@ -82,7 +82,7 @@ export async function runClaudeSdkStage({
 } = {}) {
   // Refused before the query starts: no app stage may offer WebSearch or WebFetch.
   assertNoBuiltInWebTools(tools, allowBuiltInWebTools);
-  if (signal?.aborted) throw new ClaudeRunnerError('CLAUDE_CANCELLED', 'Claude run was cancelled.');
+  if (signal?.aborted) throw new ClaudeRunnerError('CLAUDE_CANCELLED', CLAUDE_MESSAGES.cancelled);
   const promptTokens = estimateClaudePromptTokens(systemAppend, text);
   if (promptTokens > CLAUDE_PROMPT_TOKEN_BUDGET) {
     throw new ClaudeRunnerError(CLAUDE_PROMPT_TOO_LONG, claudePromptTooLongMessage(promptTokens));
@@ -109,11 +109,8 @@ export async function runClaudeSdkStage({
     ? withWorkflowTool(builtInToolNames)
     : builtInToolNames.filter(name => name !== CLAUDE_WORKFLOW_TOOL);
   const servers = mcpServers && typeof mcpServers === 'object' && !Array.isArray(mcpServers) ? mcpServers : {};
-  let summaryCount = 0;
-  let summaryChars = 0;
-  let usageResetsAt = null;
+  let usageLimit = null;
   let accountId = null;
-  let accountLimitType = null;
   let outputBytes = 0;
   let interrupted = null;
   let timer = null;
@@ -157,15 +154,12 @@ export async function runClaudeSdkStage({
       assistantStopReasons: [...stopReasons],
       assistantErrors: [...assistantErrors],
       errors: terminal?.errors ?? [],
-      summaryCount,
-      summaryChars,
-      thinkingDisplay: 'summarized',
       // A failed stage still spent money; its caller records that spend.
       ...(terminal?.usage ? { usage: terminal.usage } : {}),
       ...(typeof terminal?.costUsd === 'number' ? { costUsd: terminal.costUsd } : {}),
-      ...(usageResetsAt !== null ? { resetsAt: usageResetsAt } : {}),
+      ...(usageLimit?.resetsAt != null ? { resetsAt: usageLimit.resetsAt } : {}),
       ...(accountId ? { accountId } : {}),
-      ...(accountLimitType ? { limitType: accountLimitType } : {}),
+      ...(usageLimit?.limitType ? { limitType: usageLimit.limitType } : {}),
       ...(refuse || {}),
     };
   }
@@ -216,11 +210,8 @@ export async function runClaudeSdkStage({
       if (item.done) break;
       const message = item.value;
       if (!message || typeof message !== 'object') continue;
-      if (message.type === 'rate_limit_event' && message.rate_limit_info?.status === 'rejected') {
-        usageResetsAt = claudeResetTimeMs(message.rate_limit_info.resetsAt);
-        // Which window ran out decides whether another account is worth trying.
-        if (typeof message.rate_limit_info.rateLimitType === 'string') accountLimitType = clipText(message.rate_limit_info.rateLimitType, 40);
-      }
+      // Which window ran out decides whether another account is worth trying.
+      usageLimit = claudeRateLimit(message) ?? usageLimit;
       // Never awaited: activity reporting must not fail or slow a stage.
       try { if (typeof onActivity === 'function') onActivity(describeClaudeSdkMessage(message)); } catch { /* liveness only */ }
       backgroundTasks.observe(message);
@@ -242,20 +233,7 @@ export async function runClaudeSdkStage({
             countText(block.text);
             if (typeof block.text === 'string' && block.text.trim() && !assistantError) answerModels.add(assistantModel);
           }
-          if (block?.type !== 'thinking' || typeof block.thinking !== 'string') continue;
-          countText(block.thinking);
-          if (!block.thinking.trim() || assistantError || !answeringModel(model, [assistantModel])) continue;
-          checkInterrupted();
-          try {
-            await onThinkingSummary({ text: block.thinking, model: assistantModel, index: summaryCount + 1, thinkingDisplay: 'summarized' });
-          } catch (error) {
-            throw new ClaudeRunnerError('CLAUDE_LOG_ERROR', 'Claude diagnostic summary could not be saved.', {
-              ...detail(), cause: clipText(error?.message || error),
-            });
-          }
-          checkInterrupted();
-          summaryCount += 1;
-          summaryChars += block.thinking.length;
+          if (block?.type === 'thinking') countText(block.thinking);
         }
       } else if (message.type === 'user') {
         // A tool result is where a tool reports its own failure (for example a
@@ -342,30 +320,25 @@ export async function runClaudeSdkStage({
     if (!terminal.result.trim()) {
       throw new ClaudeRunnerError('CLAUDE_ERROR', 'Claude Code returned an empty answer.', detail(), terminal.result);
     }
-    // Any answered id outside the calibrated set means our model and effort
-    // choices need re-measuring; the renderer raises its banner from this.
-    noteResolvedClaudeModel(answered, 'claude-sdk-stage');
     return {
       text: terminal.result,
       model: answered,
       durationMs: terminal.durationMs ?? Date.now() - started,
       ...(terminal.usage ? { usage: terminal.usage } : {}),
       ...(terminal.costUsd !== null ? { costUsd: terminal.costUsd } : {}),
-      summaryCount,
-      summaryChars,
-      thinkingDisplay: 'summarized',
     };
   }
 
-  const onAbort = () => interrupt(new ClaudeRunnerError('CLAUDE_CANCELLED', 'Claude run was cancelled.', detail()));
+  const onAbort = () => interrupt(new ClaudeRunnerError('CLAUDE_CANCELLED', CLAUDE_MESSAGES.cancelled, detail()));
   signal?.addEventListener?.('abort', onAbort, { once: true });
   // Close the race between the first aborted check and installing the listener.
   if (signal?.aborted) onAbort();
-  timer = setTimeoutImpl(() => interrupt(backgroundTasks.workflowStarted
-    ? new ClaudeRunnerError(CLAUDE_WORKFLOW_UNFINISHED,
-      `Claude's workflow did not finish within ${Math.round(timeoutMs / 60000)} minutes, so its answer was not used.`, detail())
-    : new ClaudeRunnerError('CLAUDE_TIMEOUT',
-      `Claude did not finish this stage within ${Math.round(timeoutMs / 60000)} minutes.`, detail())), timeoutMs);
+  timer = setTimeoutImpl(() => {
+    const minutes = Math.round(timeoutMs / 60000);
+    interrupt(backgroundTasks.workflowStarted
+      ? new ClaudeRunnerError(CLAUDE_WORKFLOW_UNFINISHED, CLAUDE_MESSAGES.workflowTimeout(minutes), detail())
+      : new ClaudeRunnerError('CLAUDE_TIMEOUT', CLAUDE_MESSAGES.timeout(minutes), detail()));
+  }, timeoutMs);
   timer?.unref?.();
   const work = consume().catch(error => {
     if (interrupted) throw interrupted;
@@ -377,7 +350,7 @@ export async function runClaudeSdkStage({
     failed.detail = { ...failed.detail, ...detail() };
     if (error?.code === 'ENOENT') {
       failed.code = 'CLAUDE_CLI_MISSING';
-      failed.message = 'Claude Code is not installed or not on PATH. Install it and sign in with your Claude subscription, then retry.';
+      failed.message = CLAUDE_MESSAGES.missing;
     }
     throw failed;
   });

@@ -25,7 +25,6 @@ import {
   validateInterviewPreparationLoadArgs,
 } from '../../electron/ipc/interviewPreparation.js';
 import { standaloneClaudeActivity } from '../../electron/ipc/claudeTaskActivity.js';
-import { formatOriginalJobListingMarkdown } from '../../electron/ipc/applicationBundle.js';
 
 // No model is reachable from this suite: later pipeline steps degrade to their warnings.
 const syntheticAiTransport = { callText: async () => { throw new Error('Synthetic transport has no reply queued.'); }, callRaw: async () => { throw new Error('Synthetic transport has no reply queued.'); } };
@@ -187,6 +186,36 @@ export default [
         await fs.promises.rm(path.join(root, 'interview-listing-summaries'), { recursive: true });
         await strict.rejects(summarize(bundle.artifactId), error => /could not be written/u.test(error.message) && !/secret|Users/u.test(error.message), 'a failure is reported without internals');
         strict.throws(() => validateInterviewPreparationLoadArgs({ nodeId: 'node-1', artifactId: 'x' }), TypeError);
+      } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+    },
+  },
+  {
+    name: 'interview preparation: a listing summary asked for again after its first caller left is a run of its own',
+    run: async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-listing-rejoin-'));
+      try {
+        const { bundle } = await publishTypedJobBundle({ result: { kind: 'generated', job: { title: 'Platform Engineer', company: 'Acme', location: 'Toronto' }, organization: 'Acme', listingText: 'Platform Engineer at Acme.', jobUrl: 'https://careers.example.test/', notes: [] }, userDataPath: root });
+        const handlers = new Map(); let calls = 0; let release;
+        let entered; const inside = new Promise(resolve => { entered = resolve; });
+        registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => handlers.set(channel, handler), aiTransport: syntheticAiTransport, logWarning: () => {},
+          summarizeJobListing: async () => {
+            calls += 1;
+            if (calls > 1) return { summary: 'Second run.', keyPoints: ['Go'] };
+            entered();
+            await new Promise(resolve => { release = resolve; });
+            throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+          } });
+        const summarize = signal => handlers.get('summarize-interview-listing')({}, { nodeId: 'node-1', artifactId: bundle.artifactId }, signal);
+        const first = new AbortController();
+        const left = summarize(first.signal).then(() => null, error => error);
+        await inside;
+        first.abort();
+        const second = summarize(new AbortController().signal);
+        // Settled only after the second caller had its chance to join the run that is ending.
+        setImmediate(() => release());
+        strict.equal((await second).summary.summary, 'Second run.');
+        strict.equal(calls, 2);
+        strict.ok(await left);
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
     },
   },
@@ -403,6 +432,11 @@ export default [
       let quoteRejected = false;
       try { validateInterviewBriefAssessment(bad, context); } catch { quoteRejected = true; }
       assert(quoteRejected, 'research quote must be literal raw-research provenance');
+      const twice = structuredClone(bad); twice.applicationPositioning[0].point = 'Invented candidate positioning.';
+      let told = '';
+      try { validateInterviewBriefAssessment(twice, context); } catch (error) { told = error.message; }
+      // The message is all a correction round is sent, so it must name every problem.
+      assert(/companyFacts\[0\]\.evidenceQuote/u.test(told) && /APPLICATION POSITIONING/u.test(told), 'one rejection names every provenance problem, not only the first');
       const unknownUrl = briefValue(); unknownUrl.companyFacts[0].sourceUrl = 'https://not-present.test/news';
       let urlRejected = false;
       try { validateInterviewBriefAssessment(unknownUrl, context); } catch { urlRejected = true; }
@@ -932,7 +966,8 @@ export default [
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-prep-'));
       try {
         const job = { title: 'Staff Engineer - Data (Platform) *Lead* [EMEA] C++ v1.2 #1 a_b `x` {y} <z> ! | + \\ end', company: 'Acme-Corp (US) Inc.', location: 'New York, NY - Hybrid (2 days)' };
-        const listing = formatOriginalJobListingMarkdown({ ...job, description: 'Body text.' });
+        // As the bundle writer emits it: every Markdown punctuation mark in a header value is backslash-escaped.
+        const listing = '# Staff Engineer \\- Data \\(Platform\\) \\*Lead\\* \\[EMEA\\] C\\+\\+ v1\\.2 \\#1 a\\_b \\`x\\` \\{y\\} \\<z\\> \\! \\| \\+ \\\\ end\n\n**Company:** Acme\\-Corp \\(US\\) Inc\\.\n**Location:** New York, NY \\- Hybrid \\(2 days\\)\n\n---\n\n## Original scraped listing\n\n```text\nBody text.\n```\n';
         for (const character of '\\`*_{}<>()#+.!|-[]') assert(listing.includes(`\\${character}`), `fixture must really carry the writer's escape of ${character}`);
         const injected = { title: 'Injected title', company: 'Injected Co', location: 'Nowhere' };
         const cases = {
@@ -969,7 +1004,7 @@ export default [
         assert(emptyCompany.job.company === '' && emptyCompany.job.location === 'Toronto', `an empty **Company:** line must not leak the next line, got ${JSON.stringify(emptyCompany.job)}`);
         const emptyLocation = await captureWithListing(root, 'empty-location', '# Role\n\n**Company:** Acme\n**Location:** \n**Compensation:** $1\n\n---\n\nbody\n');
         assert(emptyLocation.job.company === 'Acme' && emptyLocation.job.location === '', `an empty **Location:** line must not leak the next line, got ${JSON.stringify(emptyLocation.job)}`);
-        const placeholders = await captureWithListing(root, 'placeholders', formatOriginalJobListingMarkdown({ description: 'Body.' }));
+        const placeholders = await captureWithListing(root, 'placeholders', '# Untitled role\n\n**Company:** Unknown company\n\n---\n\n## Original scraped listing\n\n```text\nBody.\n```\n');
         assert(placeholders.job.title === '' && placeholders.job.company === '' && placeholders.job.location === '', `the writer's Untitled role / Unknown company placeholders are not identity, got ${JSON.stringify(placeholders.job)}`);
         const crlf = await captureWithListing(root, 'crlf', '# Role\r\n\r\n**Company:** Acme\r\n**Location:** Toronto\r\n\r\n---\r\n\r\nbody\r\n');
         assert(crlf.job.title === 'Role' && crlf.job.company === 'Acme' && crlf.job.location === 'Toronto', `a CRLF header reads the same, got ${JSON.stringify(crlf.job)}`);
@@ -997,7 +1032,7 @@ export default [
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-prep-'));
       try {
         const job = { title: 'Platform Engineer - Data', company: 'Acme Robotics', location: 'Remote (US)' };
-        const listing = formatOriginalJobListingMarkdown({ ...job, description: 'Own the data platform.' });
+        const listing = '# Platform Engineer \\- Data\n\n**Company:** Acme Robotics\n**Location:** Remote \\(US\\)\n\n---\n\n## Original scraped listing\n\n```text\nOwn the data platform.\n```\n';
         const dir = await writeBundleFiles(path.join(root, 'bundle'), { 'Application.html': SIMPLE_HTML, 'Original Job Listing.md': listing, 'Resume.pdf': RESUME_PDF, 'Generation Audit.json': receipt({ listing, resumePdf: RESUME_PDF, coverPdf: COVER_PDF, job }) });
         const cap = () => captureInterviewPreparationBundle({ directory: dir, userDataPath: root });
         const verified = await cap();

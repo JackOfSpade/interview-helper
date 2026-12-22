@@ -2,8 +2,7 @@ import { createElement, lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../index.css'
 
-// Renderer entry of the standalone Interview Helper app. It never imports the
-// canvas, so a canvas change cannot break or stale this app's build.
+// Renderer entry of the Interview Helper app.
 // One separate lazy() call per view: the bundler then emits each view's own
 // preload list, so each window loads only its own code and stylesheets.
 const view = new URLSearchParams(window.location.search).get('view');

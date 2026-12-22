@@ -19,11 +19,11 @@ import { aiStepsSinceStart, createInterviewClaudeTransport } from '../ipc/interv
 import { claudeUsageLimit, recheckClaudeUsageAfterWake } from '../ipc/claudePause.js';
 import { claudePauseDiagnosticsMarkdown, recordClaudePauseEvent } from '../ipc/claudePauseDiagnostics.js';
 import { registerNetworkHandlers } from '../ipc/network.js';
-import { flushNonApiAiPersistence, registerNonApiAiHandlers } from '../ipc/nonApiAi.js';
 import { claudeTaskWorkerActivity, claudeTaskWorkerStatus, registerClaudePauseHandlers, registerClaudeTaskActivityHandler, registerClaudeTaskStatusHandler, startClaudeTaskWorker, wakeClaudeTaskWorker } from '../ipc/claudeTaskWorker.js';
 import { isRendererSensitivePath, registerRendererPrivateAppRoot } from '../utils/pathSafety.js';
 import { deleteInterviewData } from './deleteInterviewData.js';
-import { createInterviewSessionStore, decodeInterviewStateFile, encodeInterviewStateFile, saveWindowStateNow } from './sessionStore.js';
+import { createQuitGate } from './quitGate.js';
+import { MAX_STATE_BYTES, createInterviewSessionStore, decodeInterviewStateFile, encodeInterviewStateFile, saveWindowStateNow } from './sessionStore.js';
 import { interviewAppDataRoots } from './dataRoots.js';
 import { migrateInterviewDataFromCanvas } from './migrateFromCanvas.js';
 import { createCareerFileConversionService, registerCareerConversionHandlers } from './careerFileConversion.js';
@@ -75,7 +75,6 @@ function isOwnRendererUrl(rawUrl) {
 let mainWindow = null;
 let practiceCallController = null;
 let modelUpgrades = null;
-let quitting = false;
 let sessionStore = null;
 
 // The menu bar's two faces: the app's own menu, and the short one shown while the call window is in front.
@@ -101,6 +100,20 @@ let practiceVoice = null;
 /** The window's newest state, then every queued write, on disk. Never rejects: closing must go on. */
 const saveEverythingNow = win => saveWindowStateNow({ win, ipcMain }).catch(() => false).then(() => sessionStore?.flush()).catch(() => {});
 
+/** Quitting: everything is saved, then the app exits. */
+const quitGate = createQuitGate(() => {
+  modelUpgrades?.stop();
+  Promise.resolve()
+    // The interview list first: the window's newest change, then every queued write.
+    .then(() => saveEverythingNow(mainWindow))
+    .then(() => modelUpgrades?.settled())
+    .catch(() => {})
+    // A practice call in progress is saved (recording and transcript, no review) before the app goes.
+    .then(() => practiceCallController?.shutdown?.())
+    .catch(() => {})
+    .finally(() => { try { practiceCallController?.dispose(); } catch { /* already closed */ } app.exit(0); });
+});
+
 const isMainWindow = owner => !!owner && owner === mainWindow && !owner.isDestroyed();
 function ownerOf(sender) {
   try {
@@ -124,11 +137,13 @@ function createMainWindow() {
   mainWindow = win;
   win.webContents.__isInterviewAppRenderer = true;
   win.once('ready-to-show', () => { try { win.show(); } catch { /* closed before show */ } });
-  // Closing the window saves first. Quitting saves in before-quit, before any window closes.
+  // Closing the window saves first. Quitting saves in before-quit: a window closed during that
+  // save stays open, so it can still answer with its newest state.
   let savedForClose = false;
   win.on('close', (event) => {
-    if (savedForClose || quitting) return;
+    if (savedForClose) return;
     event.preventDefault();
+    if (quitGate.quitting) return;
     saveEverythingNow(win).finally(() => { savedForClose = true; try { if (!win.isDestroyed()) win.close(); } catch { /* already gone */ } });
   });
   win.on('closed', () => {
@@ -268,7 +283,7 @@ if (!app.requestSingleInstanceLock()) {
       });
       if (result.canceled || !result.filePaths[0]) return { cancelled: true };
       const stat = await fs.promises.stat(result.filePaths[0]);
-      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error('That file is too large to be a saved Interview Helper state.');
+      if (!stat.isFile() || stat.size > MAX_STATE_BYTES) throw new Error('That file is too large to be a saved Interview Helper state.');
       const loaded = decodeInterviewStateFile(await fs.promises.readFile(result.filePaths[0], 'utf8'));
       await sessions.flush();
       const current = await sessions.load();
@@ -428,9 +443,8 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     registerNetworkHandlers();
-    registerNonApiAiHandlers();
     // Preparation and the typed job are answered by the local Claude Code CLI through this worker.
-    startClaudeTaskWorker({ userData: roots.profile, nativeImage: electronPkg.nativeImage, getAllWindows: () => BrowserWindow.getAllWindows() });
+    startClaudeTaskWorker({ userData: roots.profile, getAllWindows: () => BrowserWindow.getAllWindows() });
     registerClaudeTaskStatusHandler({ ipcMain });
     registerClaudeTaskActivityHandler({ ipcMain });
     registerClaudePauseHandlers({ ipcMain });
@@ -482,20 +496,5 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('window-all-closed', () => { app.quit(); });
-  app.on('before-quit', event => {
-    if (quitting) return;
-    quitting = true;
-    event.preventDefault();
-    modelUpgrades?.stop();
-    Promise.resolve()
-      // The interview list first: the window's newest change, then every queued write.
-      .then(() => saveEverythingNow(mainWindow))
-      .then(() => flushNonApiAiPersistence())
-      .then(() => modelUpgrades?.settled())
-      .catch(() => {})
-      // A practice call in progress is saved (recording and transcript, no review) before the app goes.
-      .then(() => practiceCallController?.shutdown?.())
-      .catch(() => {})
-      .finally(() => { try { practiceCallController?.dispose(); } catch { /* already closed */ } app.exit(0); });
-  });
+  app.on('before-quit', quitGate.beforeQuit);
 }

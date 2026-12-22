@@ -128,9 +128,3 @@ export function createReplayHandler({ store, createReadStream = nodeCreateReadSt
     return serveWithRanges(request, file, entry, 'audio/mp4');
   };
 }
-
-export function createReplayProtocol(deps) {
-  return Object.freeze({ handler: createReplayHandler(deps) });
-}
-
-export default createReplayProtocol;

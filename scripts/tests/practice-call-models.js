@@ -651,8 +651,28 @@ const sessionCloseFixture = {
   },
 };
 
+const abandonedBodyFixture = {
+  name: 'practice call models: a download that fails mid-stream cancels its response body',
+  async run() {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'practice-models-cancel-'));
+    let cancelled = 0;
+    const body = new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array(16)); },
+      cancel() { cancelled += 1; },
+    });
+    const store = createModelStore({ rootDir, fetch: async () => ({ ok: true, body }) });
+    try {
+      await assert.rejects(store.ensure('smartTurn', {
+        onProgress: progress => { if (progress.receivedBytes > 0) throw new Error('stop here'); },
+      }), /stop here/u);
+      assert.equal(cancelled, 1);
+      assert.deepEqual(fs.readdirSync(rootDir), []);
+    } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  },
+};
+
 tests.push(
-  workerViewFixture, sessionCloseFixture,
+  abandonedBodyFixture, workerViewFixture, sessionCloseFixture,
   workerPriorityFixture, workerHostFixture, workerErrorFixture, workerPathFixture, realWorkerFixture,
 );
 

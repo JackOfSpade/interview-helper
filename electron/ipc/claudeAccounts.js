@@ -10,8 +10,8 @@ import electronPkg from 'electron';
 import { findClaudeBinaryCandidate } from './claudeBinaryCandidates.js';
 import { CLAUDE_LIMIT_PROBE_MS, CLAUDE_LIMIT_RESET_GRACE_MS, CLAUDE_LIMIT_TYPES } from './claudeLimitConstants.js';
 
-export const DEFAULT_CLAUDE_ACCOUNT_ID = 'default';
-export const CLAUDE_ACCOUNTS_DIR = 'claude-accounts';
+const DEFAULT_CLAUDE_ACCOUNT_ID = 'default';
+const CLAUDE_ACCOUNTS_DIR = 'claude-accounts';
 const REGISTRY_FILE = 'accounts.json';
 const REGISTRY_VERSION = 1;
 const ACCOUNT_ID_RE = /^acct-[a-f0-9]{8}$/u;
@@ -348,10 +348,12 @@ export function createClaudeAccounts({
     }
     return new Promise((resolve) => {
       const state = { id, dir, child: null, cancelled: false, settled: false, timer: null };
+      const kill = () => { try { state.child?.kill?.('SIGKILL'); } catch { /* already gone */ } };
       const settle = (value) => {
         if (state.settled) return;
         state.settled = true;
         clearTimer(state.timer);
+        process.removeListener('exit', kill);
         if (login === state) login = null;
         resolve(value);
       };
@@ -361,7 +363,8 @@ export function createClaudeAccounts({
         settle(loginFailure(reason));
       };
       login = state;
-      const kill = () => { try { state.child?.kill?.('SIGKILL'); } catch { /* already gone */ } };
+      // A sign-in still waiting on the browser must not outlive the app.
+      process.once('exit', kill);
       const finishLogin = async (exitCode) => {
         if (state.settled || state.cancelled) return;
         const status = exitCode === 0 ? await runAuthStatus(dir) : null;
@@ -454,13 +457,10 @@ const production = createClaudeAccounts();
 
 export const listClaudeAccounts = options => production.listClaudeAccounts(options);
 export const listClaudeAccountsCached = () => production.listClaudeAccountsCached();
-export const activeClaudeAccountId = () => production.activeClaudeAccountId();
 export const applyClaudeAccountEnv = env => production.applyClaudeAccountEnv(env);
 export const markClaudeAccountLimited = (accountId, limit) => production.markClaudeAccountLimited(accountId, limit);
 export const clearClaudeAccountLimits = () => production.clearClaudeAccountLimits();
 export const claudeAccountLimitState = () => production.claudeAccountLimitState();
 export const addClaudeAccount = () => production.addClaudeAccount();
 export const cancelClaudeAccountLogin = () => production.cancelClaudeAccountLogin();
-export const removeClaudeAccount = accountId => production.removeClaudeAccount(accountId);
 export const subscribeClaudeAccounts = listener => production.subscribeClaudeAccounts(listener);
-export const refreshClaudeAccountStatus = accountId => production.refreshClaudeAccountStatus(accountId);

@@ -19,9 +19,7 @@ import { randomUUID } from 'crypto';
  *
  * This is a mitigation, not a guarantee — LLMs generally respond to this kind
  * of explicit, tagged boundary more reliably than a plain fence, but a
- * sufficiently sophisticated injection can still sometimes succeed, and the
- * app has no control over which chat application a given handoff actually
- * lands in (nonApiAi.js). Treat generated output (a résumé claim, a match
+ * sufficiently sophisticated injection can still sometimes succeed. Treat generated output (a résumé claim, a match
  * score) as needing the same human review the app already expects for AI
  * output in general.
  */

@@ -944,15 +944,14 @@ final class SilentMic: @unchecked Sendable {
     private let player = AVAudioPlayerNode()
     private let writer: ProtocolWriter
     private let clock: TimelineClock
-    private let fail: (String) -> Void
     private var active: Utterance?
     private var generation = 0
     private var connectedRate = 0.0
     private var timer: DispatchSourceTimer?
     private static let maxSecondsPerUtterance = 600.0
 
-    init(engine: AVAudioEngine, writer: ProtocolWriter, clock: TimelineClock, fail: @escaping (String) -> Void) {
-        self.engine = engine; self.writer = writer; self.clock = clock; self.fail = fail
+    init(engine: AVAudioEngine, writer: ProtocolWriter, clock: TimelineClock) {
+        self.engine = engine; self.writer = writer; self.clock = clock
     }
 
     /// Attach and connect before the engine starts (voice processing already on).
@@ -986,7 +985,9 @@ final class SilentMic: @unchecked Sendable {
     func play(id: String, sampleRate: Int) {
         cancelActive()
         let rate = Double(sampleRate)
-        guard engine.isRunning else { fail("playback-failed"); return }
+        // The session restarts a stopped engine before any command, and ends the call itself when it cannot. Still
+        // stopped here means the engine is being replaced (a microphone reconnect): only this line is lost.
+        guard engine.isRunning else { emit(id, "cancelled", 0); return }
         player.stop() // The player's sample clock restarts at 0 on stop/play.
         if connectedRate != rate { connect(rate: rate) }
         generation += 1
@@ -1025,7 +1026,7 @@ final class SilentMic: @unchecked Sendable {
         }
         // While paused, newly scheduled buffers wait silently for `resume`.
         if !player.isPlaying, !utterance.paused {
-            guard engine.isRunning else { fail("playback-failed"); return }
+            guard engine.isRunning else { cancelActive(); return }
             player.play()
         }
     }
@@ -1058,7 +1059,7 @@ final class SilentMic: @unchecked Sendable {
     /// so no dry-run offset correction is needed here.
     func resume(id: String) {
         guard var utterance = active, utterance.id == id, utterance.paused else { return }
-        guard engine.isRunning else { fail("playback-failed"); return }
+        guard engine.isRunning else { cancelActive(); return }
         let position = utterance.pausedPositionMs
         utterance.paused = false
         utterance.lastPositionAt = ProcessInfo.processInfo.systemUptime
@@ -1313,12 +1314,12 @@ final class SilentMic: @unchecked Sendable {
     func handle(_ command: Command) {
         guard !stopped else { return }
         switch command {
-        case .play(let id, let rate): playback?.play(id: id, sampleRate: rate)
-        case .audio(let id, let pcm): playback?.audio(id: id, pcm: pcm)
+        case .play(let id, let rate): restartStoppedEngine(); playback?.play(id: id, sampleRate: rate)
+        case .audio(let id, let pcm): restartStoppedEngine(); playback?.audio(id: id, pcm: pcm)
         case .end(let id): playback?.end(id: id)
         case .cancel(let id): playback?.cancel(id: id)
         case .pause(let id): playback?.pause(id: id)
-        case .resume(let id): playback?.resume(id: id)
+        case .resume(let id): restartStoppedEngine(); playback?.resume(id: id)
         case .mute(let value): muted = value; mic?.setMuted(value)
         case .inject(let id, let rate):
             mic?.injectStart(id: id, sampleRate: rate); injectMonitor?.start(id: id, sampleRate: rate)
@@ -1580,9 +1581,7 @@ final class SilentMic: @unchecked Sendable {
     }
 
     private func makePlayback() -> PlaybackController {
-        let controller = PlaybackController(engine: engine, writer: writer, clock: clock) { [weak self] code in
-            self?.fail(code)
-        }
+        let controller = PlaybackController(engine: engine, writer: writer, clock: clock)
         playback = controller
         injectMonitor = InjectMonitor(engine: engine)
         return controller
@@ -1675,6 +1674,13 @@ final class SilentMic: @unchecked Sendable {
             diagnose("engine restart", error)
             if hasMicrophone { microphoneLost("restart") } else { fail("playback-failed") }
         }
+    }
+
+    /// The engine stops before its notification arrives: a line played in between restarts it rather than
+    /// fail, and the late notification then finds it running and does nothing.
+    private func restartStoppedEngine() {
+        guard playback != nil else { return } // not started yet: there is no graph to restart
+        engineConfigurationChanged()
     }
 
     private func fail(_ code: String) {

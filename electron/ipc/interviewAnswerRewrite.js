@@ -6,11 +6,11 @@ import { buildInterviewAnswerEvidence, CAREER_TRUTH_RULES, LATEST_JOB_RULE } fro
 import { latestJobSnapshot } from './careerText.js';
 import { wrapUntrustedText } from './promptSafety.js';
 
-export const INTERVIEW_ANSWER_REWRITE_STAGE = 'qa-answer-rewrite';
+const INTERVIEW_ANSWER_REWRITE_STAGE = 'qa-answer-rewrite';
 const MAX_ANSWER_CHARS = 4000;
 const MAX_OVERLAP = 0.5;
 
-export const INTERVIEW_ANSWER_REWRITE_SCHEMA = Object.freeze({
+const INTERVIEW_ANSWER_REWRITE_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['answer'],
   properties: { answer: { type: 'string', minLength: 1, maxLength: MAX_ANSWER_CHARS } },
 });

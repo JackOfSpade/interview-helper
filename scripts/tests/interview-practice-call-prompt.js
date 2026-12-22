@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { createInterviewerSession } from '../../electron/interviewPracticeTransport.js';
-import { VOICE_STABILITY_MAX, VOICE_STABILITY_MIN, buildInterviewerInstructions, buildOpenerInstructions, buildWatcherInstructions, createReplyStreamParser, formatTurnMessage, formatWatchMessage, parseWatchDecision } from '../../electron/interviewPracticeCallPrompt.js';
+import { buildInterviewerInstructions, buildOpenerInstructions, buildWatcherInstructions, createReplyStreamParser, formatTurnMessage, formatWatchMessage, parseWatchDecision } from '../../electron/interviewPracticeCallPrompt.js';
 
 // Synthetic data only.
 const brief = {
@@ -1102,6 +1102,10 @@ export default [
       assert.equal(feed(['  <pass/>']).ended.control, 'pass');
       // Seen live from the acknowledgement model: the control in square brackets is never a delivery tag.
       assert.equal(feed(['[listen/]']).ended.control, 'listen');
+      for (const [name, chunks] of [['listen', ['<listen />']], ['listen', ['<listen', ' ', '/>']], ['pass', ['<pass', ' />']], ['listen', ['<listen>']]]) {
+        const { ended } = feed(chunks);
+        assert.deepEqual([ended.control, ended.sentences], [name, []], chunks.join('|'));
+      }
       assert.equal(feed(['[', 'lis', 'ten', '/]']).ended.control, 'listen');
       assert.equal(feed(['[pass]']).ended.control, 'pass');
       assert.notEqual(feed(['[listening] Mm.']).ended.control, 'listen');
@@ -1455,7 +1459,6 @@ export default [
     async run() {
       const module = await import('../../electron/interviewPracticeCallPrompt.js');
       for (const gone of ['castFromReady', 'temperamentFromReady']) assert.equal(gone in module, false, gone);
-      assert.equal(VOICE_STABILITY_MIN < VOICE_STABILITY_MAX, true);
     },
   },
   {

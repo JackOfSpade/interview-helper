@@ -127,10 +127,17 @@ export function createModelStore({
       if (!body) return;
       if (typeof body.getReader === 'function') {
         const reader = body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          await onChunk(value);
+        let finished = false;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            await onChunk(value);
+          }
+          finished = true;
+        } finally {
+          // A failed write or an abort must not leave the connection open behind it.
+          if (!finished) reader.cancel?.().catch(() => {});
         }
         return;
       }

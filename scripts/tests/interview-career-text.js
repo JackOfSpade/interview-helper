@@ -145,4 +145,11 @@ export default [
       await rejects(importCareerTextFiles({ filePaths: [file], userDataPath: dir, allowedPrivateRoots: [path.join(dir, 'elsewhere')], isSensitivePath: () => true }), /cannot be used/u);
     });
   } },
+  { name: P + 'a long unbroken line is read at once and an address is still left out', run: () => {
+    const started = Date.now();
+    careerTextEvidence(one(`## Experience\n\n- ${'QUJD'.repeat(100_000)}\n`));
+    assert(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+    const evidence = JSON.stringify(careerTextEvidence(one('## Experience\n\n- Reach me at sample.person@mail.example.co.uk any time\n- Built the release tooling.\n')));
+    assert(!/sample\.person/u.test(evidence) && /release tooling/u.test(evidence), evidence);
+  } },
 ];

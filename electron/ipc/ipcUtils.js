@@ -2,43 +2,21 @@
  * IPC Utility functions for robust handler lifecycle management.
  */
 import electronPkg from 'electron';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger } from '../logger.js';
 const { ipcMain } = electronPkg;
-
-// AI handoffs can be reached several async layers below an IPC handler. Keep
-// the originating WebContents in async-local state so a sensitive manual-AI
-// prompt is delivered only to the window that initiated the job, never to a
-// focused or broadcast window.
-const ipcRequestContext = new AsyncLocalStorage();
-
-export function getCurrentIpcRequestContext() {
-  return ipcRequestContext.getStore() || null;
-}
-
-// Test seam for exercising main-process helpers that rely on the same request
-// context as handleSafe, without registering a real Electron IPC handler.
-export function __runWithIpcRequestContextForTests(context, callback) {
-  return ipcRequestContext.run(context || null, callback);
-}
 
 // ── Node Task Registry ──────────────────────────────────────────────────────
 // WebContents -> Map<nodeId, Map<AbortController, { registeredAt, channel }>>.
 // Node IDs are unique only inside one canvas. Keep ordinary cancellation local
-// to its sender; retained MCP invocations can also be found by node and logical
-// run after a replacement renderer takes ownership.
+// to its sender.
 const nodeTasks = new Map();
 // File exports/imports can own durable transactions without a canvas node id.
 // Track every invoke by sender as well, so cancellation can wait for them to
 // settle. Diagnostics keep using the node-only map.
 const senderTasks = new Map();
-// Once an invocation admits a handoff, its prompt/answer owner lives in main.
-// A reload can re-present that handoff; MCP also serves it without a renderer.
-// Retain this policy for the whole invocation, including gaps between steps.
-const senderTaskRendererLifecycle = new WeakMap();
 // Startup can dispatch dozens of invokes against one WebContents before any
 // settles. Share its lifecycle subscriptions instead of adding four listeners
-// per invoke; controllers still retain independent handoff/cancellation state.
+// per invoke; controllers still cancel independently.
 const senderLifecycleSubscriptions = new WeakMap();
 const taskRegistrySenders = new WeakSet();
 // Aborted controllers remain registered until their handleSafe `finally` runs.
@@ -46,86 +24,19 @@ const taskRegistrySenders = new WeakSet();
 // instead of falsely reporting success merely because an earlier raw abort
 // removed the registry row first.
 const nodeTaskSettlements = new WeakMap();
-// A renderer can crash after acknowledged cancellation returns its manual-AI
-// run ids but before it copies them into canvas recovery state. Keep that exact
-// acknowledgement in the main process until durable handoff completion confirms
-// each id. Scope by WebContents as well as node id: canvas-local node ids may
-// collide across windows. Refuse overflow instead of evicting an uncompleted id.
-const acknowledgedManualAiRunIds = new WeakMap();
-const MAX_ACKNOWLEDGED_MANUAL_AI_RUNS_PER_NODE = 256;
-const MAX_ACKNOWLEDGED_MANUAL_AI_RUNS_PER_SENDER = 2_048;
-
-function normalizedManualAiRunIds(runIds) {
-  return [...new Set((Array.isArray(runIds) ? runIds : [])
-    .filter(runId => typeof runId === 'string' && runId && runId.length <= 160))];
-}
-
-function retainAcknowledgedManualAiRunIds(sender, nodeId, runIds) {
-  const discovered = normalizedManualAiRunIds(runIds);
-  if (!sender || !nodeId) return discovered;
-  ensureSenderRegistryCleanup(sender);
-  let byNode = acknowledgedManualAiRunIds.get(sender);
-  if (!byNode && discovered.length === 0) return [];
-  if (!byNode) {
-    byNode = new Map();
-    acknowledgedManualAiRunIds.set(sender, byNode);
-  }
-  const existing = byNode.get(nodeId) || new Set();
-  const additions = discovered.filter(runId => !existing.has(runId));
-  const senderTotal = [...byNode.values()].reduce((sum, ids) => sum + ids.size, 0);
-  if (
-    existing.size + additions.length > MAX_ACKNOWLEDGED_MANUAL_AI_RUNS_PER_NODE
-    || senderTotal + additions.length > MAX_ACKNOWLEDGED_MANUAL_AI_RUNS_PER_SENDER
-  ) {
-    const error = new Error('Too many acknowledged manual-AI runs are awaiting durable cleanup.');
-    error.code = 'MANUAL_AI_ACKNOWLEDGEMENT_CAPACITY';
-    throw error;
-  }
-  for (const runId of additions) existing.add(runId);
-  if (existing.size > 0) byNode.set(nodeId, existing);
-  return [...existing];
-}
-
-export function releaseAcknowledgedManualAiRunIds(sender, runIds) {
-  const completed = new Set(normalizedManualAiRunIds(runIds));
-  const byNode = sender ? acknowledgedManualAiRunIds.get(sender) : null;
-  if (!byNode || completed.size === 0) return 0;
-  let released = 0;
-  for (const [nodeId, ids] of byNode) {
-    for (const runId of completed) {
-      if (ids.delete(runId)) released += 1;
-    }
-    if (ids.size === 0) byNode.delete(nodeId);
-  }
-  if (byNode.size === 0) acknowledgedManualAiRunIds.delete(sender);
-  return released;
-}
 
 function ensureSenderRegistryCleanup(sender) {
   if (!sender || taskRegistrySenders.has(sender)) return;
   taskRegistrySenders.add(sender);
   sender.once('destroyed', () => {
     for (const ac of senderTasks.get(sender)?.keys() || []) {
-      if (senderTaskRendererLifecycle.get(ac)?.mcp) continue;
       if (!ac.signal.aborted) ac.abort(Object.assign(new Error('Sender destroyed'), { code: 'IPC_SENDER_DESTROYED' }));
     }
     // A handler is expected to settle cooperatively, but a broken dependency
     // can ignore AbortSignal forever. Do not retain the destroyed WebContents
     // in diagnostics/registry state while waiting for that detached promise.
-    // MCP work still has a live main-process owner. Keep it cancellable and
-    // drainable until the handler settles instead of detaching its registry.
-    const byNode = nodeTasks.get(sender);
-    for (const [nodeId, tasks] of byNode || []) {
-      for (const ac of tasks.keys()) if (!senderTaskRendererLifecycle.get(ac)?.mcp) tasks.delete(ac);
-      if (tasks.size === 0) byNode.delete(nodeId);
-    }
-    if (byNode?.size === 0) nodeTasks.delete(sender);
-    const bySender = senderTasks.get(sender);
-    for (const ac of bySender?.keys() || []) if (!senderTaskRendererLifecycle.get(ac)?.mcp) bySender.delete(ac);
-    if (!bySender?.size) {
-      senderTasks.delete(sender);
-      acknowledgedManualAiRunIds.delete(sender);
-    }
+    nodeTasks.delete(sender);
+    senderTasks.delete(sender);
   });
 }
 
@@ -142,7 +53,7 @@ function senderTaskMap(sender, create = false) {
  * Register an AbortController for a specific node.
  * Allows cancelling background tasks (e.g. search, analysis) when the node is deleted.
  */
-function registerNodeTask(sender, nodeId, ac, channel, manualAiRunId = null) {
+function registerNodeTask(sender, nodeId, ac, channel) {
   if (!sender || !nodeId) return;
   ensureSenderRegistryCleanup(sender);
   const tasks = senderTaskMap(sender, true);
@@ -152,9 +63,6 @@ function registerNodeTask(sender, nodeId, ac, channel, manualAiRunId = null) {
   tasks.get(nodeId).set(ac, {
     registeredAt: Date.now(),
     channel: channel || null,
-    manualAiRunId: typeof manualAiRunId === 'string' && manualAiRunId
-      ? manualAiRunId
-      : null,
   });
   // Name the channel. Every invoke registers its own AbortController, so two
   // registrations for one node a millisecond apart are ordinarily two
@@ -178,14 +86,14 @@ function unregisterNodeTask(sender, nodeId, ac) {
   }
 }
 
-function registerSenderTask(sender, ac, { channel, nodeId, manualAiRunId }) {
+function registerSenderTask(sender, ac, { channel, nodeId }) {
   ensureSenderRegistryCleanup(sender);
   let tasks = senderTasks.get(sender);
   if (!tasks) { tasks = new Map(); senderTasks.set(sender, tasks); }
   let resolveSettled;
   const settled = new Promise(resolve => { resolveSettled = resolve; });
   nodeTaskSettlements.set(ac, { settled, resolveSettled });
-  tasks.set(ac, { channel, nodeId: nodeId || null, manualAiRunId: manualAiRunId || null });
+  tasks.set(ac, { channel, nodeId: nodeId || null });
 }
 
 function unregisterSenderTask(sender, ac) {
@@ -219,25 +127,12 @@ export function nodeCancellationError(cause = null) {
   return cancellationError('Node deleted', cause);
 }
 
-function nodeTaskCancellationEntries(nodeId, sender, { manualAiRunIds = [] } = {}) {
-  const local = [...(senderTaskMap(sender)?.get(nodeId)?.entries() || [])];
-  const runIds = new Set(normalizedManualAiRunIds(manualAiRunIds));
-  for (const [, meta] of local) if (meta.manualAiRunId) runIds.add(meta.manualAiRunId);
-  for (const runId of acknowledgedManualAiRunIds.get(sender)?.get(nodeId) || []) runIds.add(runId);
+/** This sender's tasks for a node; with no sender, every sender's. */
+function nodeTaskCancellationEntries(nodeId, sender) {
   const entries = [];
   for (const [owner, tasks] of nodeTasks) {
-    for (const [controller, meta] of tasks.get(nodeId) || []) {
-      if (sender && owner !== sender) {
-        const lifecycle = senderTaskRendererLifecycle.get(controller);
-        if (!lifecycle?.mcp || !meta.manualAiRunId) continue;
-        // An adopted run has the same identity in both invocations. Without
-        // one (deletion before auto-resume), only a handoff whose old dock is
-        // gone can be cancelled across senders. A live canvas with a coincident
-        // node id and a different run must retain its own work.
-        if (runIds.size > 0 ? !runIds.has(meta.manualAiRunId) : !(lifecycle.gone || lifecycle.navigating || owner.isDestroyed?.())) continue;
-      }
-      entries.push({ owner, controller, meta });
-    }
+    if (sender && owner !== sender) continue;
+    for (const [controller, meta] of tasks.get(nodeId) || []) entries.push({ owner, controller, meta });
   }
   return entries;
 }
@@ -249,42 +144,30 @@ function abortNodeTaskEntries(nodeId, entries, reason) {
   for (const { controller } of entries) controller.abort(reason);
 }
 
-/** Cancel local node work and the same retained MCP run across renderers. */
-export function abortNodeTasks(nodeId, sender = null, reason = nodeCancellationError(), options = {}) {
-  abortNodeTaskEntries(nodeId, nodeTaskCancellationEntries(nodeId, sender, options), reason);
+/** Cancel a node's work. */
+export function abortNodeTasks(nodeId, sender = null, reason = nodeCancellationError()) {
+  abortNodeTaskEntries(nodeId, nodeTaskCancellationEntries(nodeId, sender), reason);
 }
 
 /**
- * Abort node-scoped handlers, including retained MCP owners reached from a new
- * sender, and wait until their `handleSafe` finally blocks have run. The bounded
- * wait reports failure while a non-cooperative handler is still draining.
+ * Abort node-scoped handlers and wait until their `handleSafe` finally blocks
+ * have run. The bounded wait reports failure while a non-cooperative handler is
+ * still draining.
  */
 export async function abortNodeTasksAndWait(
   nodeId,
   sender,
   reason = nodeCancellationError(),
   timeoutMs = 30_000,
-  options = {},
 ) {
-  const entries = nodeTaskCancellationEntries(nodeId, sender, options);
+  const entries = nodeTaskCancellationEntries(nodeId, sender);
   const controllers = entries.map(({ controller }) => controller);
-  const activeManualAiRunIds = [...new Set(
-    entries.map(({ meta }) => meta?.manualAiRunId).filter(Boolean),
-  )];
-  // Retain before firing AbortSignal. A cooperative handler can unregister in
-  // the same turn; later retries must still recover these ids even after that
-  // active registry row has disappeared.
-  const manualAiRunIds = retainAcknowledgedManualAiRunIds(
-    sender,
-    nodeId,
-    activeManualAiRunIds,
-  );
   const settlements = controllers
     .map(controller => nodeTaskSettlements.get(controller)?.settled)
     .filter(Boolean);
   abortNodeTaskEntries(nodeId, entries, reason);
   if (settlements.length === 0) {
-    return { abortedCount: controllers.length, settled: true, manualAiRunIds };
+    return { abortedCount: controllers.length, settled: true };
   }
 
   let timeoutId = null;
@@ -296,7 +179,7 @@ export async function abortNodeTasksAndWait(
     timeout,
   ]);
   if (timeoutId) clearTimeout(timeoutId);
-  return { abortedCount: controllers.length, settled, manualAiRunIds };
+  return { abortedCount: controllers.length, settled };
 }
 
 /**
@@ -313,21 +196,9 @@ export function snapshotActiveNodeTasks(senderId = null) {
     for (const [nodeId, set] of tasks.entries()) {
       let oldestRegisteredAt = now;
       const channels = new Set();
-      // Keep a small, redacted per-controller shape for diagnostics that need
-      // to distinguish one node's simultaneous operations.  In particular a
-      // manual AI handoff is a legitimate long-lived IPC invocation, whereas
-      // an unrelated operation on the same node may still be genuinely stuck.
-      // Channel and opaque workflow id are control-plane metadata only; neither
-      // is rendered, and no IPC arguments, prompt, response, or file path is
-      // retained here.
-      const taskDetails = [];
       for (const meta of set.values()) {
         if (meta.registeredAt < oldestRegisteredAt) oldestRegisteredAt = meta.registeredAt;
         if (meta.channel) channels.add(meta.channel);
-        taskDetails.push({
-          channel: meta.channel || null,
-          manualAiRunId: meta.manualAiRunId || null,
-        });
       }
       out.push({
         senderId: sender?.id ?? null,
@@ -335,7 +206,6 @@ export function snapshotActiveNodeTasks(senderId = null) {
         taskCount: set.size,
         oldestAgeMs: now - oldestRegisteredAt,
         channels: [...channels],
-        taskDetails,
       });
     }
   }
@@ -350,36 +220,15 @@ function subscribeSenderLifecycle(sender, ac) {
     return subscription;
   }
   const controllers = new Set([ac]);
-  const forEachController = callback => {
-    for (const controller of [...controllers]) {
-      const lifecycle = senderTaskRendererLifecycle.get(controller);
-      if (lifecycle) callback(controller, lifecycle);
-    }
+  const abortAll = (message, code) => {
+    for (const controller of [...controllers]) controller.abort(Object.assign(new Error(message), { code }));
   };
-  const onSenderDestroyed = () => {
-    forEachController((controller, lifecycle) => {
-      lifecycle.gone = true;
-      if (!lifecycle.mcp) controller.abort(Object.assign(new Error('Sender destroyed'), { code: 'IPC_SENDER_DESTROYED' }));
-    });
-  };
-  const onRendererGone = () => {
-    forEachController((controller, lifecycle) => {
-      lifecycle.gone = true;
-      if (!lifecycle.mcp) controller.abort(Object.assign(new Error('Renderer stopped'), { code: 'IPC_RENDERER_STOPPED' }));
-    });
-  };
-  const onRendererReady = () => {
-    forEachController((_controller, lifecycle) => { lifecycle.gone = false; lifecycle.navigating = false; });
-  };
-  // Generic invokes still lose their continuation on main-frame navigation.
-  // Admitted handoffs remain main-owned and replay into the replacement dock;
-  // navigation is presentation loss, not cancellation of those requests.
+  const onSenderDestroyed = () => abortAll('Sender destroyed', 'IPC_SENDER_DESTROYED');
+  const onRendererGone = () => abortAll('Renderer stopped', 'IPC_RENDERER_STOPPED');
+  // A main-frame navigation loses the invoke's continuation.
   const onMainFrameNavigation = (_event, _url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return;
-    forEachController((controller, lifecycle) => {
-      lifecycle.navigating = true;
-      if (!lifecycle.handoff) controller.abort(Object.assign(new Error('Renderer navigated'), { code: 'IPC_RENDERER_NAVIGATED' }));
-    });
+    abortAll('Renderer navigated', 'IPC_RENDERER_NAVIGATED');
   };
 
   subscription = {
@@ -387,14 +236,12 @@ function subscribeSenderLifecycle(sender, ac) {
     detach: () => {
       sender.removeListener?.('destroyed', onSenderDestroyed);
       sender.removeListener?.('render-process-gone', onRendererGone);
-      sender.removeListener?.('dom-ready', onRendererReady);
       sender.removeListener?.('did-start-navigation', onMainFrameNavigation);
     },
   };
   senderLifecycleSubscriptions.set(sender, subscription);
   sender.once('destroyed', onSenderDestroyed);
   sender.on?.('render-process-gone', onRendererGone);
-  sender.on?.('dom-ready', onRendererReady);
   sender.on?.('did-start-navigation', onMainFrameNavigation);
   return subscription;
 }
@@ -410,14 +257,7 @@ function subscribeSenderLifecycle(sender, ac) {
  */
 function createSenderAbortController(event, timeoutMs = 0) {
   const ac = new AbortController();
-  const rendererLifecycle = { handoff: false, mcp: false, gone: false, navigating: false };
-  senderTaskRendererLifecycle.set(ac, rendererLifecycle);
   const subscription = subscribeSenderLifecycle(event.sender, ac);
-  const retainHandoffRendererLifecycle = route => {
-    if (!['manual', 'mcp'].includes(route)) return;
-    rendererLifecycle.handoff = true;
-    if (route === 'mcp') rendererLifecycle.mcp = true;
-  };
 
   let timeoutId = null;
   if (timeoutMs > 0) {
@@ -427,11 +267,7 @@ function createSenderAbortController(event, timeoutMs = 0) {
   return {
     ac,
     signal: ac.signal,
-    retainHandoffRendererLifecycle,
-    isRendererIndependent: () => rendererLifecycle.mcp,
-    isHandoffRendererGone: () => Boolean(event.sender.isDestroyed?.() || rendererLifecycle.gone),
     cleanup: () => {
-      senderTaskRendererLifecycle.delete(ac);
       if (timeoutId) clearTimeout(timeoutId);
       subscription.controllers.delete(ac);
       if (subscription.controllers.size === 0) {
@@ -512,7 +348,7 @@ export function handleSafe(channel, handler, timeoutOrOptions = 0) {
     : {};
   const timeoutMs = Number.isFinite(timeoutOrOptions) ? timeoutOrOptions : 0;
   ipcMain.handle(channel, async (event, args) => {
-    const { ac, signal, cleanup, retainHandoffRendererLifecycle, isRendererIndependent, isHandoffRendererGone } = createSenderAbortController(event, timeoutMs);
+    const { ac, signal, cleanup } = createSenderAbortController(event, timeoutMs);
     let nodeId = null;
     let senderTaskRegistered = false;
 
@@ -529,36 +365,15 @@ export function handleSafe(channel, handler, timeoutOrOptions = 0) {
       }
 
       nodeId = args?.nodeId;
-      const manualAiRunId = typeof args?.manualAiRunId === 'string' ? args.manualAiRunId : null;
-      registerSenderTask(event.sender, ac, { channel, nodeId, manualAiRunId });
+      registerSenderTask(event.sender, ac, { channel, nodeId });
       senderTaskRegistered = true;
-      if (nodeId) registerNodeTask(event.sender, nodeId, ac, channel, manualAiRunId);
+      if (nodeId) registerNodeTask(event.sender, nodeId, ac, channel);
 
       if (signal.aborted) throw signal.reason || nodeCancellationError();
-      const result = await ipcRequestContext.run(
-        {
-          sender: event.sender,
-          abortController: ac,
-          nodeId: nodeId || null,
-          channel,
-          retainHandoffRendererLifecycle,
-          isHandoffRendererGone,
-          // A renderer-created id spanning every manual AI step in one logical
-          // workflow. nonApiAi uses it to replay accepted copy/paste steps after
-          // a process restart without ever confusing two runs of the same node.
-          manualAiRunId,
-          // Recovery semantics are workflow-owned renderer state. In particular,
-          // a late background source refresh appends its scored rows while a
-          // normal search/re-analysis replaces the prior result set.
-          manualAiRecoveryMode: typeof args?.manualAiRecoveryMode === 'string'
-            ? args.manualAiRecoveryMode.trim().slice(0, 80)
-            : null,
-        },
-        () => handler(event, args, signal),
-      );
+      const result = await handler(event, args, signal);
 
       // Guard: Window may have been closed during await
-      if (event.sender.isDestroyed() && !isRendererIndependent()) return { success: false, error: 'Window closed', errorCode: ipcErrorCode(signal.reason) || 'IPC_SENDER_DESTROYED' };
+      if (event.sender.isDestroyed()) return { success: false, error: 'Window closed', errorCode: ipcErrorCode(signal.reason) || 'IPC_SENDER_DESTROYED' };
       // A cooperative handler may finish just after its cancellation signal
       // fired. Do not report that detached work as successful.
       if (signal.aborted) return { success: false, error: abortErrorMessage(signal), errorCode: ipcErrorCode(signal.reason) };

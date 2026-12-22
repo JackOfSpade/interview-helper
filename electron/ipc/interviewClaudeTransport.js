@@ -3,10 +3,9 @@
  *
  * Exposes `callText` / `callRaw` with the signatures interviewPreparation.js
  * already injects, so the research → brief → answer-bank pipeline runs on the
- * same headless Claude Code runner and stage model profiles as application
- * bundle generation (careerWritingCore.js). Each call is one Claude session;
- * a reply the caller's validator rejects is retried in that same session with
- * the rejection text, like the application correction rounds.
+ * headless Claude Code runners and the stage model profiles of
+ * careerWritingCore.js. Each call is one Claude session; a reply the caller's
+ * validator rejects is retried in that same session with the rejection text.
  *
  * A stage with a `qa:<stage>` entry in AI_CALL_PROVIDERS is answered through
  * the offload CLI instead (stateless: the messages are resent each attempt).
@@ -200,7 +199,7 @@ export function createInterviewClaudeTransport({
       let attemptTools = '';
       if (mode === 'offload') {
         if (scope) {
-          standaloneClaudeActivity.begin(scope.key, { nodeId: scope.nodeId, model: route.route, effort: route.reasoning, countRound: false });
+          standaloneClaudeActivity.begin(scope.key, { nodeId: scope.nodeId, model: route.route, effort: route.reasoning });
           noteStep(scope, task, attempt);
         }
         // No Claude fallback: a DeepSeek failure ends this call with its own code.
@@ -220,7 +219,7 @@ export function createInterviewClaudeTransport({
         if (scope) {
           await waitForClaudeUsage(signal);
           await waitForClaudeRelease(scope.key, signal);
-          standaloneClaudeActivity.begin(scope.key, { nodeId: scope.nodeId, model: profile.model, effort: profile.effort, countRound: false });
+          standaloneClaudeActivity.begin(scope.key, { nodeId: scope.nodeId, model: profile.model, effort: profile.effort });
           noteStep(scope, task, attempt);
         }
         const callEnded = scope ? trackClaudeCall(scope.key) : () => {};
@@ -243,15 +242,18 @@ export function createInterviewClaudeTransport({
               ...(scope ? { onActivity: event => standaloneClaudeActivity.event(scope.key, event) } : {}) });
           }
         } catch (error) {
-          if (!scope || error?.code !== 'CLAUDE_USAGE_LIMIT' || signal?.aborted) throw error;
-          // Earlier stages are saved; this one waits for the reset and asks again.
-          reportClaudeUsageLimit({
-            resetsAt: error.detail?.resetsAt ?? standaloneClaudeActivity.view(scope.key)?.rateLimitResetsAt ?? null,
+          if (error?.code !== 'CLAUDE_USAGE_LIMIT' || signal?.aborted) throw error;
+          const { paused } = reportClaudeUsageLimit({
+            resetsAt: error.detail?.resetsAt ?? (scope ? standaloneClaudeActivity.view(scope.key)?.rateLimitResetsAt : null) ?? null,
             accountId: error.detail?.accountId ?? null,
             limitType: error.detail?.limitType ?? null,
           });
-          standaloneClaudeActivity.note(scope.key, 'Claude usage limit reached');
-          standaloneClaudeActivity.released(scope.key);
+          // A call with no panel cannot show a wait: it goes on only when another account is ready.
+          if (scope) {
+            // Earlier stages are saved; this one waits for the reset and asks again.
+            standaloneClaudeActivity.note(scope.key, 'Claude usage limit reached');
+            standaloneClaudeActivity.released(scope.key);
+          } else if (paused) throw error;
           if (!claudeStarted) sessionId = crypto.randomUUID();
           attempt -= 1;
           continue;

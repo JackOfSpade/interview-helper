@@ -405,6 +405,26 @@ export default [
     },
   },
   {
+    name: 'interview practice audio: an error line still in the pipe when the helper exits names the cause, not a crash',
+    run() {
+      const h = started();
+      const child = h.children[0];
+      child.stdout.readable = true;
+      child.emit('exit', 0, null);
+      assert.deepEqual(h.events, [], 'the last lines are awaited');
+      h.send({ type: 'error', code: 'recording-failed' });
+      child.emit('close', 0, null);
+      assert.deepEqual(h.events, [{ type: 'error', code: 'recording-failed' }]);
+      for (const settle of [target => target.children[0].emit('close', 1, null), target => target.timers.at(-1).fn()]) {
+        const silent = started();
+        silent.children[0].stdout.readable = true;
+        silent.children[0].emit('exit', 1, null);
+        settle(silent);
+        assert.deepEqual(silent.events, [{ type: 'error', code: 'capture-failed' }], 'no line and a pipe that never closes are both a crash');
+      }
+    },
+  },
+  {
     name: 'interview practice audio: stop is idempotent, escalates to SIGKILL after 750 ms and clears the timer on exit',
     run() {
       const h = started();

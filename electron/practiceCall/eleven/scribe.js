@@ -102,5 +102,3 @@ export async function transcribeVerbatim({
     words: wordsFromResponse(body),
   };
 }
-
-export default transcribeVerbatim;

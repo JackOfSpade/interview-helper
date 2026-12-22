@@ -12,7 +12,7 @@ export const BOX_MIN_HEIGHT = 36;
 // Without a dragged height the box grows with the answer up to this, as before.
 export const BOX_AUTO_MAX_HEIGHT = 112;
 // The messages above the box keep at least this much height.
-export const LIST_MIN_HEIGHT = 160;
+const LIST_MIN_HEIGHT = 160;
 
 const PANEL_STORE_KEY = 'practice-call:side-panel-width';
 const BOX_STORE_KEY = 'practice-call:chat-box-height';

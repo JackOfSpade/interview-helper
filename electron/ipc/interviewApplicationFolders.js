@@ -1,8 +1,8 @@
 /**
  * Searchable "Applied Jobs" folder list for the Interview Helper setup.
  *
- * Applications are written to `Applied Jobs/<Company>/<Location>/<Role>/` next
- * to the saved canvas (see jobApplication.js). The renderer only ever receives
+ * Applications are kept as `<Company>/<Location>/<Role>/` in the folder the user
+ * chose. The renderer only ever receives
  * opaque tokens: a selection is resolved here, inside main, to a folder that
  * this module itself enumerated, so a renderer can never name an arbitrary path.
  */
@@ -77,29 +77,7 @@ export async function enumerateApplicationFolders(root) {
   return folders.sort((left, right) => right.modifiedAt - left.modifiedAt).slice(0, MAX_FOLDERS);
 }
 
-/**
- * Resolve the Applied Jobs root next to a saved canvas file. The canvas path is
- * renderer state, so it is validated like an application export destination:
- * absolute, a regular (non-link) file, and allowed by `assertCanvasPathAllowed`.
- */
-export async function appliedJobsRootForCanvas(canvasFilePath, { assertCanvasPathAllowed = () => {} } = {}) {
-  if (typeof canvasFilePath !== 'string' || !path.isAbsolute(canvasFilePath) || canvasFilePath.length > 4096) {
-    return { root: null, reason: 'canvas-unsaved' };
-  }
-  assertCanvasPathAllowed(canvasFilePath);
-  const stat = await regularFile(canvasFilePath);
-  if (!stat) return { root: null, reason: 'canvas-unsaved' };
-  const canonical = await fs.promises.realpath(canvasFilePath);
-  assertCanvasPathAllowed(canonical);
-  const root = path.join(path.dirname(canonical), APPLIED_JOBS_DIRECTORY);
-  try {
-    const rootStat = await fs.promises.lstat(root);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { root: null, reason: 'missing-root' };
-  } catch { return { root: null, reason: 'missing-root' }; }
-  return { root };
-}
-
-/** A folder the user chose in the standalone app; it must be a real directory. */
+/** The Applied Jobs folder the user chose; it must be a real directory. */
 export async function chosenAppliedJobsRoot(folder) {
   if (typeof folder !== 'string' || !path.isAbsolute(folder) || folder.length > 4096) return { root: null, reason: 'folder-unset' };
   try {
@@ -136,11 +114,8 @@ export function createApplicationFolderRegistry({ now = Date.now } = {}) {
 }
 
 /** IPC-facing listing: labels and tokens only, never filesystem paths. */
-export async function listApplicationFolders({ nodeId, canvasFilePath, registry, assertCanvasPathAllowed, appliedJobsFolder }) {
-  // The standalone Interview Helper app has no canvas: it names the folder itself.
-  const { root, reason } = appliedJobsFolder !== undefined
-    ? await chosenAppliedJobsRoot(appliedJobsFolder)
-    : await appliedJobsRootForCanvas(canvasFilePath, { assertCanvasPathAllowed });
+export async function listApplicationFolders({ nodeId, registry, appliedJobsFolder }) {
+  const { root, reason } = await chosenAppliedJobsRoot(appliedJobsFolder);
   if (!root) return { root: null, folders: [], reason };
   const folders = await enumerateApplicationFolders(root);
   return {

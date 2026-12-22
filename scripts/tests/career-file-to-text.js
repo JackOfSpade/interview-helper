@@ -12,15 +12,6 @@ import {
 } from '../../electron/ipc/careerFileToText.js';
 import { readPlainTextDocumentWithReason } from '../../electron/ipc/docUtils.js';
 
-function crc32(buffer) {
-  let crc = 0xFFFFFFFF;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
-  }
-  return (crc ^ 0xFFFFFFFF) >>> 0;
-}
-
 // Minimal zip writer: [{name, data, stored, flags}]
 function makeZip(entries) {
   const locals = [];
@@ -35,7 +26,7 @@ function makeZip(entries) {
     header.writeUInt16LE(20, 4);
     header.writeUInt16LE(entry.flags || 0, 6);
     header.writeUInt16LE(entry.stored ? 0 : 8, 8);
-    header.writeUInt32LE(crc32(raw), 14);
+    header.writeUInt32LE(zlib.crc32(raw), 14);
     header.writeUInt32LE(data.length, 18);
     header.writeUInt32LE(raw.length, 22);
     header.writeUInt16LE(name.length, 26);
@@ -46,7 +37,7 @@ function makeZip(entries) {
     dir.writeUInt16LE(20, 6);
     dir.writeUInt16LE(entry.flags || 0, 8);
     dir.writeUInt16LE(entry.stored ? 0 : 8, 10);
-    dir.writeUInt32LE(crc32(raw), 16);
+    dir.writeUInt32LE(zlib.crc32(raw), 16);
     dir.writeUInt32LE(data.length, 20);
     dir.writeUInt32LE(raw.length, 24);
     dir.writeUInt16LE(name.length, 28);

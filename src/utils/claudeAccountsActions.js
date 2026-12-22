@@ -25,7 +25,7 @@ export function claudeAccountAddMessage(result) {
 }
 
 /**
- * The one add-account flow behind both the dock notice and the accounts panel:
+ * The one add-account flow behind the pause notice and the account settings:
  * click → browser sign-in (minutes) → pending line with a Cancel escape →
  * one-line result. `onAdded` refreshes whatever list the caller renders.
  */

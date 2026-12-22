@@ -195,6 +195,10 @@ async function speculate(rig, text = 'I built a scheduler', segmentId = 'a') {
   await rig.clock.advance(600);
 }
 
+/** The engine's source with the modules split out of it, for the checks on what it must never contain. */
+const engineSource = () => ['interviewPracticeCallEngine.js', ...fs.readdirSync(new URL('../../electron/practiceCall/engine/', import.meta.url)).map(name => `practiceCall/engine/${name}`)]
+  .map(file => fs.readFileSync(new URL(`../../electron/${file}`, import.meta.url), 'utf8')).join('\n');
+
 const suite = [];
 const test = (name, run) => suite.push({ name: `interview practice engine: ${name}`, run });
 
@@ -210,7 +214,7 @@ test('exports the default thresholds and does no direct timing or I/O', () => {
     candidateYieldMinMs: 300, candidateYieldMaxMs: 900, candidateYieldFadeMs: 60, wandIdleMs: 5000, reactionGuard: 3,
   });
   assert(Object.isFrozen(DEFAULT_CALL_THRESHOLDS));
-  const source = fs.readFileSync(new URL('../../electron/interviewPracticeCallEngine.js', import.meta.url), 'utf8');
+  const source = engineSource();
   assert(!/Date\.now|performance\.now|console\./.test(source));
   assert(!/(^|[^.\w])setTimeout\(/.test(source), 'only clock.setTimeout may be used');
   assert(!/from 'node:/.test(source) && !/require\(/.test(source));
@@ -2250,6 +2254,18 @@ test('G2: voice.open throwing reports an error, returns to listening and keeps t
   assert.equal(rig.sessions.opener.calls.length, 0);
   await rig.clock.advance(10000);
   assert.equal(rig.of('error').length >= 1, true);
+  assert.equal(rig.of('ended').length, 0);
+});
+
+test('a pad progress look whose voice will not open is let go, not retried on the spot without end', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  rig.failOpen = true;
+  rig.engine.setPadText('const total = 0;');
+  await rig.clock.advance(60000);
+  assert.equal(rig.of('error').filter(event => event.code === 'voice-open-failed').length, rig.opens.length - 1, 'every failed open is one error');
+  assert(rig.opens.length < 6, `one attempt at a time, not a loop (${rig.opens.length})`);
+  assert.equal(rig.engine.state().phase, 'listening');
   assert.equal(rig.of('ended').length, 0);
 });
 
@@ -4305,9 +4321,8 @@ test('a reaction is not dropped for a word said minutes ago or in the one before
   assert.deepEqual(rig.of('opener').map(event => event.outcome), ['spoken', 'spoken', 'spoken', 'spoken', 'spoken', 'spoken', 'spoken', 'dropped']);
 });
 
-test('the reaction guard holds no word list: its source names none of the words the earlier version matched', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const source = await readFile(new URL('../../electron/interviewPracticeCallEngine.js', import.meta.url), 'utf8');
+test('the reaction guard holds no word list: its source names none of the words the earlier version matched', () => {
+  const source = engineSource();
   for (const gone of ['warmWords', 'BACKCHANNEL_WORDS', 'thank you|thanks|lovely', 'allright']) assert.equal(source.includes(gone), false, gone);
 });
 
@@ -4907,6 +4922,75 @@ test('pause-then-decide: an acknowledgement after a long pause cancels and tells
   assert(!message.includes('[audio: sounds unfinished]'));
 });
 
+test('pause-then-decide: an acknowledgement verdict does not resume over a newer sound that has the reply paused', async () => {
+  const rig = makeRig({ ear: makeEar({ floorBid: () => ({ decision: 'pause' }) }) });
+  await greet(rig);
+  await toPlaying(rig);
+  rig.h.playback('utt2', 'position', 100);
+  await floorBidOverlap(rig, 'right');
+  await rig.clock.advance(200);
+  assert.equal(rig.opsOf('pause').length, 1);
+  rig.h.vad(false);
+  await flush();
+  // The candidate makes another sound while the classifier is still judging the first, and it is bid on too.
+  rig.h.vad(true);
+  rig.h.transcript('um', 'o2', rig.clock.now());
+  await rig.clock.advance(260);
+  await flush();
+  rig.sessions.classifier.answer('acknowledgement', { index: 0 });
+  await flush();
+  await rig.clock.advance(250); // resumeDelayMs of the first verdict
+  assert.equal(rig.opsOf('resume').length, 0, 'the newer sound is still being judged');
+  rig.h.vad(false);
+  await flush();
+  rig.sessions.classifier.answer('acknowledgement');
+  await flush();
+  await rig.clock.advance(250);
+  assert.equal(rig.opsOf('resume').length, 1, 'the reply plays on once the newer sound is judged');
+  assert.equal(cancelsOf(rig, 'utt2'), 0);
+});
+
+/** One short sound has the reply paused and with the classifier; a second one starts before the verdict. */
+async function twoSounds(rig) {
+  await greet(rig);
+  await toPlaying(rig);
+  rig.h.playback('utt2', 'position', 100);
+  await floorBidOverlap(rig, 'right');
+  await rig.clock.advance(200);
+  rig.h.vad(false);
+  await flush();
+  rig.h.vad(true);
+  rig.h.transcript('um', 'o2', rig.clock.now());
+}
+
+test('pause-then-decide: a first sound left unjudged does not stop a reply that a later verdict put back on air', async () => {
+  const rig = makeRig({ ear: makeEar({ floorBid: () => ({ decision: 'pause' }) }), thresholds: { classifierTimeoutMs: 10000 } });
+  await twoSounds(rig);
+  await rig.clock.advance(260);
+  rig.h.vad(false);
+  await flush();
+  rig.sessions.classifier.answer('acknowledgement', { index: 1 });
+  await flush();
+  await rig.clock.advance(250);
+  assert.equal(rig.opsOf('resume').length, 1);
+  await rig.clock.advance(3000); // past the first sound's maxPausedMs
+  assert.equal(cancelsOf(rig, 'utt2'), 0, 'the reply is playing: nothing is waiting on a pause any more');
+  rig.sessions.classifier.answer('acknowledgement', { index: 0 }); // the slow verdict, long after the pause it was about
+  await flush();
+  await rig.clock.advance(500);
+  assert.equal(cancelsOf(rig, 'utt2'), 0, 'a late acknowledgement is only noted');
+  assert.equal(rig.engine.state().transcript.filter(entry => entry.acknowledgement).length, 2);
+});
+
+test('pause-then-decide: the pause key puts a held reply back on air even when a newer sound has not been judged', async () => {
+  const rig = makeRig({ ear: makeEar({ floorBid: () => ({ decision: 'pause' }) }) });
+  await twoSounds(rig);
+  rig.engine.setPaused(true);
+  assert.equal(rig.opsOf('resume').length, 1);
+  await rig.clock.advance(3000);
+  assert.equal(cancelsOf(rig, 'utt2'), 0);
+});
+
 test('pause-then-decide: no decision after maxPausedMs counts as an interruption', async () => {
   const rig = makeRig({ ear: makeEar({ floorBid: () => ({ decision: 'pause' }) }), thresholds: { maxPausedMs: 100 } });
   await greet(rig);
@@ -5504,7 +5588,7 @@ test('asked marker: engine reports an empty list when nothing was asked, and ids
   const rig = makeRig({ createParser: askedParser });
   await greet(rig);
   assert.deepEqual(rig.engine.state().askedQuestions, []);
-  const source = fs.readFileSync(new URL('../../electron/interviewPracticeCallEngine.js', import.meta.url), 'utf8');
+  const source = engineSource();
   assert(!/['"]C['"]/.test(source), 'no hard-coded colleague ids in the engine');
 });
 
@@ -6502,7 +6586,7 @@ test('absent colleague: when they join before the follow-up, nothing is sent abo
 });
 
 test('the early-join patch is gone from the engine', () => {
-  const source = fs.readFileSync(new URL('../../electron/interviewPracticeCallEngine.js', import.meta.url), 'utf8');
+  const source = engineSource();
   assert(!/early-join|ensureJoined|earlyPending|serviceJoined/.test(source));
 });
 

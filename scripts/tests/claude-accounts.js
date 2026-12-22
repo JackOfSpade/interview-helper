@@ -214,4 +214,18 @@ export default [
       assert.equal(bound.env.KEEP, 'yes');
     },
   },
+  {
+    name: 'claude accounts: a sign-in still waiting on the browser is killed when the app quits',
+    async run() {
+      const before = process.listeners('exit');
+      const f = fixture({ login: () => ({ action: 'wait' }) });
+      const pending = f.accounts.addClaudeAccount();
+      const added = process.listeners('exit').filter(listener => !before.includes(listener));
+      assert.equal(added.length, 1);
+      added[0]();
+      assert.equal(f.cli.calls.find(call => call.args[1] === 'login').child.killed, true);
+      assertRefused(await pending, 'failed');
+      assert.equal(process.listeners('exit').length, before.length);
+    },
+  },
 ];

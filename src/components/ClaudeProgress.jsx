@@ -14,41 +14,29 @@ const stepAge = (at, now) => {
 // detail sit in the live region: the clocks and counts change too often to announce.
 export function ClaudeProgressCard({
   kind, tone = 'working', contextLabel, headline, detail, summary, steps = [], timeLines = [], stale = false,
-  count = null, headerAction = null, footer = null, now = null, compact = false, region = CLAUDE_PROGRESS_COPY.region, ...sectionProps
+  footer = null, now = null, region = CLAUDE_PROGRESS_COPY.region,
 }) {
   const toneLabel = CLAUDE_PROGRESS_COPY.toneLabel[tone];
-  const hasHeader = contextLabel || headerAction;
   return (
     <section
-      {...sectionProps}
       aria-label={region}
       data-progress-kind={kind}
-      className={`min-w-0 rounded-lg border leading-relaxed ${compact ? 'px-2 py-2 text-[10px]' : 'px-3 py-3 text-xs'} ${TONE_CLASS[tone] || TONE_CLASS.neutral}`}
+      className={`min-w-0 rounded-lg border px-3 py-3 text-xs leading-relaxed ${TONE_CLASS[tone] || TONE_CLASS.neutral}`}
     >
-      {hasHeader && (
+      {contextLabel && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-violet-200/65">{contextLabel}</div>
-          {headerAction}
         </div>
       )}
 
-      <div role="status" aria-live="polite" aria-atomic="true" className={hasHeader ? 'mt-2.5' : undefined}>
-        <div className={`flex items-center gap-2 font-semibold ${compact ? 'text-xs' : 'text-sm'} ${HEADLINE_CLASS[tone] || 'text-white'}`}>
+      <div role="status" aria-live="polite" aria-atomic="true" className={contextLabel ? 'mt-2.5' : undefined}>
+        <div className={`flex items-center gap-2 text-sm font-semibold ${HEADLINE_CLASS[tone] || 'text-white'}`}>
           <Loader2 size={14} className="shrink-0 animate-spin text-violet-300" aria-hidden="true" />
           {toneLabel ? <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wide opacity-75">{toneLabel}</span> : null}
           <span className="min-w-0">{headline}</span>
         </div>
         {detail && <div className="mt-1 break-words text-white/70">{detail}</div>}
       </div>
-
-      {count && (
-        <div className="mt-2 space-y-1.5">
-          <p className="tabular-nums text-white/75">{count.label}</p>
-          <div role="progressbar" aria-label={`${count.label}; current stage only`} aria-valuemin={0} aria-valuenow={count.completed} aria-valuemax={count.total} className="h-1 w-full overflow-hidden rounded bg-white/10">
-            <div className="h-full bg-violet-400 transition-[width]" style={{ width: `${count.completed / count.total * 100}%` }} />
-          </div>
-        </div>
-      )}
 
       {summary && <div className="mt-3 border-t border-white/10 pt-2 text-[11px] tabular-nums text-white/65">{summary}</div>}
 
@@ -84,15 +72,14 @@ function presentView(view, now) {
 
 const hasClock = view => view.since !== null || view.startedAt !== null || view.lastHeard !== null;
 
-// A handoff the local Claude worker is answering: its live steps and clocks, no
-// controls. Used by the dock for every handoff released to the worker.
-export function ClaudeTaskProgress({ requestId, compact = false, contextPrefix = '', region = undefined, footer = null }) {
+// A request the local Claude worker is answering: its live steps and clocks.
+export function ClaudeTaskProgress({ requestId, contextPrefix = '', region = undefined, footer = null }) {
   const activity = useSyncExternalStore(subscribeClaudeTaskActivity, getClaudeTaskActivity, getClaudeTaskActivity);
   const view = deriveClaudeTaskProgress({ activity, requestId });
   const now = useProgressClock(hasClock(view));
   const present = presentView(view, now);
   // A module's card names the module before the worker's own context label.
   const contextLabel = contextPrefix ? (present.contextLabel ? `${contextPrefix} · ${present.contextLabel}` : contextPrefix) : present.contextLabel;
-  return <ClaudeProgressCard {...present} contextLabel={contextLabel} compact={compact} region={region} footer={footer} />;
+  return <ClaudeProgressCard {...present} contextLabel={contextLabel} region={region} footer={footer} />;
 }
 

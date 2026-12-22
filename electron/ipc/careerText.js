@@ -21,12 +21,12 @@ import path from 'node:path';
 import { atomicWriteFile } from '../utils/atomicWrite.js';
 import { sha256Hex } from '../utils/sha256Hex.js';
 
-export const CAREER_TEXT_DIR = 'career-text';
+const CAREER_TEXT_DIR = 'career-text';
 const LEGACY_SNAPSHOT_DIR = path.join('career-snapshot-store', 'career-snapshots');
 const SNAPSHOT_ID = /^[a-f0-9]{64}$/u;
 const SNAPSHOT_VERSION = 1;
-export const CAREER_TEXT_MAX_FILES = 50;
-export const CAREER_TEXT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const CAREER_TEXT_MAX_FILES = 50;
+const CAREER_TEXT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 24 * 1024 * 1024;
 const MAX_NAME_CHARS = 180;
 // The answer writer accepts at most 600 evidence items; research facts need room too.
@@ -64,7 +64,9 @@ const HEADING = /^(#{1,6})\s+(.*\S)\s*#*$/u;
 const BOLD_LINE = /^(?:\*\*|__)([^*_].*?)(?:\*\*|__):?$/u;
 const LIST_ITEM = /^\s*(?:[-*+•‣◦▪]|\d{1,3}[.)])\s+(.*)$/u;
 const RULE = /^\s*(?:[-*_=]\s*){3,}$/u;
-const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/u;
+// Only ever tested, so one character before the @ and one domain suffix are enough. Repeating
+// either made a long unbroken line (encoded data in a text file) take minutes.
+const EMAIL = /[\w.+-]@[\w-]+\.[\w-]/u;
 const PHONE = /(?:\+?\d[\d\s().-]{7,}\d)/u;
 const URL_ONLY = /^\s*(?:[\w ]{0,20}:\s*)?(?:https?:\/\/|www\.)\S+\s*$/iu;
 // A line that only gives a way to reach the person is not something to say in an answer.

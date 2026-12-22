@@ -31,7 +31,7 @@ const isTypedOnly = replay => {
   return answers.length > 0 && answers.every(turn => turn?.channel === 'chat' && turn?.voiced !== true);
 };
 
-export function DeliverySection({ delivery, typedOnly = false }) {
+function DeliverySection({ delivery, typedOnly = false }) {
   const record = delivery && typeof delivery === 'object' && !Array.isArray(delivery) ? delivery : null;
   // Nothing was spoken, so pace, pauses and the like have nothing to say: one line instead.
   if (typedOnly) {

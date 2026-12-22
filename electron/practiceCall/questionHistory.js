@@ -4,6 +4,8 @@ import path from 'node:path';
 // How many past calls asked each prepared question or technical topic. Counts are filed per
 // posting (or per interview, for one with no posting yet), and under `general` for the General questions. It only steers which questions the
 // interviewer favours next time, so it is small, forgiving and never allowed to stop a call.
+/** Counts of the General questions, which every job shares. */
+export const GENERAL_COUNTS_KEY = 'general';
 const MAX_JOBS = 200;
 // What each topic's earlier exercises and the planner's own questions were, so the next call can pick a different one
 // (seen 2026-11-23, call-mwtb4q1v-9xcsen: a topic came round again and nothing stopped the same problem being written).
@@ -176,5 +178,3 @@ export function createQuestionHistory({ filePath, fs = nodeFs } = {}) {
     await save(Object.fromEntries(keep));
   }
 }
-
-export default createQuestionHistory;

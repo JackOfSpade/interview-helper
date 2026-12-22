@@ -247,16 +247,12 @@ test('the pad handlers forward to the service', async () => {
 });
 
 test('the draft-answer handler is a window channel and answers with an error when the service has no drafter', async () => {
-  const { WINDOW_CHANNELS } = await import('../../electron/practiceCall/callWindow.js');
-  assert.ok(WINDOW_CHANNELS.includes('draft-answer'));
   const { invoke } = await harness({ phase: 'ringing' });
   await invoke('practice-call:start', { nodeId: 'n1' });
   assert.deepEqual(await invoke('practice-call-window:draft-answer'), { error: 'Suggestions are not available.' });
 });
 
 test('the call window\'s event lines reach the call\'s debug log and are kept whole for bug reports', async () => {
-  const { WINDOW_CHANNELS } = await import('../../electron/practiceCall/callWindow.js');
-  assert.ok(WINDOW_CHANNELS.includes('log-event'));
   const { invoke, service, controller } = await harness({ phase: 'ringing' });
   const logged = [];
   service.logWindowEvent = line => logged.push(line);
@@ -300,6 +296,25 @@ test('the call window reads and sets the candidate voice only through what the a
   assert.equal((await on.invoke('practice-call-window:get-voice')).gender, 'male');
   assert.equal((await on.invoke('practice-call-window:set-voice', 'female')).gender, 'female');
   assert.equal(gender, 'female');
+});
+
+test('a second start that is refused does not let a replay take over the call still being set up', async () => {
+  const { invoke, calls, service } = await harness({ phase: 'replay' });
+  let release;
+  let starts = 0;
+  service.start = async () => {
+    starts += 1;
+    if (starts > 1) return { phase: 'error', error: { code: 'already-running' } };
+    await new Promise(resolve => { release = resolve; });
+    return { phase: 'ringing', callId: 'call-1' };
+  };
+  const first = invoke('practice-call:start', { nodeId: 'n1' });
+  await invoke('practice-call:start', { nodeId: 'n1' });
+  const refused = await invoke('practice-call:open-replay', { nodeId: 'n1', callId: 'call-7' });
+  assert.equal(refused.success, false);
+  assert.deepEqual(calls.showReplay, []);
+  release();
+  await first;
 });
 
 export default cases;

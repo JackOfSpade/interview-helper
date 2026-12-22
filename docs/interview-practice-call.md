@@ -15,7 +15,7 @@ the status table says what has run live.
 | `scripts/fixtures/interview-practice-scenarios.mjs` | Built (synthetic) |
 | `scripts/practice-probes/**` | Built (Phase 0 probes) |
 | Practice audio helper: `native/practice-audio/`, `scripts/build-practice-audio-helper.mjs`, `electron/interviewPracticeAudio.js` | Built, Phase 2 (compiles; not yet run against a real mic) |
-| Conversation engine and simulation harness: `electron/interviewPracticeCallEngine.js`, `scripts/interview-practice-simulate.mjs`, `scripts/fixtures/interview-practice-call-scenarios.mjs` | Built, Phase 3 (simulated only; not yet run with real sessions, voice or mic) |
+| Conversation engine and simulation harness: `electron/interviewPracticeCallEngine.js`, `electron/practiceCall/engine/`, `scripts/interview-practice-simulate.mjs`, `scripts/fixtures/interview-practice-call-scenarios.mjs` | Built, Phase 3 (simulated only; not yet run with real sessions, voice or mic) |
 | Merge A additions (2026-11-08): Smart Turn v3 + tone model (`electron/practiceCall/models/`), audio analysis (`electron/practiceCall/audio/`), pause-then-decide, voice notes, helper pause/resume | Built; unit-tested and parity-checked against the official Python pipelines; not yet run in a live call |
 | Voice provider (ElevenLabs v4 Turbo dialogue WebSocket, Scribe) and call window (`electron/practiceCall/`, `src/practice-call/`) | Built, Phase 4 (fakes only; not yet run live) |
 | Post-call analysis, two-track recording and in-app replay with chapters | Built, Phase 5 (fakes only; not yet run live) |

@@ -1,5 +1,5 @@
 // One shared view of the Claude worker's status for every component that shows
-// it. A closed dock asks for nothing.
+// it. Nothing is asked for while no component is listening.
 const POLL_MS = 5000;
 const IDLE = Object.freeze({ paused: false, pauseCode: null, searchNotice: null });
 
@@ -45,7 +45,7 @@ export function subscribeClaudeTaskStatus(listener) {
   return () => { listeners.delete(listener); };
 }
 
-// The dock's pause notice also keeps asking, but only while it is on screen.
+// The pause notice also keeps asking, but only while it is on screen.
 export function subscribeClaudeTaskStatusPolling(listener) {
   const stop = subscribeClaudeTaskStatus(listener);
   pollers += 1;

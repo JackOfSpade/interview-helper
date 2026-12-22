@@ -1,19 +1,14 @@
 // Post-call deterministic metrics from the timed transcript. Pure: no I/O,
 // no word lists; only counts, durations and prosody numbers already measured.
+import { measuredLoudness, measuredPitchRange, median } from './baseline.js';
+
 const round = (value, digits = 1) => {
   if (!Number.isFinite(value)) return 0;
   const scale = 10 ** digits;
   return Math.round(value * scale) / scale;
 };
 const finite = value => typeof value === 'number' && Number.isFinite(value);
-const median = values => {
-  const sorted = values.filter(finite).sort((a, b) => a - b);
-  if (!sorted.length) return null;
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-};
-
-export function countWords(text) {
+function countWords(text) {
   return String(text ?? '').split(/\s+/)
     .map(piece => piece.replace(/[^\p{L}\p{N}]/gu, ''))
     .filter(Boolean).length;
@@ -174,7 +169,7 @@ export function callMetrics({ transcript = [], candidateProsodyByTurn = null, ca
       used.push(item);
       spoken += finite(item.speechMs) ? item.speechMs : 0;
     }
-    if (used.length) voicedFallback = { pitchRangeSt: median(used.map(item => item.pitchRangeSt)), loudnessDb: median(used.map(item => item.loudnessDb)) };
+    if (used.length) voicedFallback = { pitchRangeSt: median(used.map(measuredPitchRange)), loudnessDb: median(used.map(measuredLoudness)) };
   }
 
   const answers = groups.map((answer, answerIndex) => {
@@ -207,7 +202,8 @@ export function callMetrics({ transcript = [], candidateProsodyByTurn = null, ca
     // (articulationWpm) leaves out every silence, so it reads faster and is a separate figure. The gaps between
     // two lines the aid wrote are its delivery, so they come off the clock too.
     const activeMs = Math.max(0, durationMs - pausedOverlapMs(pauseSpans, answer.startMs, answer.endMs) - deliveryGapMs);
-    const pitchRangeSt = median(prosody.map(item => item.pitchRangeSt));
+    const pitchRangeSt = median(prosody.map(measuredPitchRange));
+    const loudnessDb = median(prosody.map(measuredLoudness));
     const base = answer.voicedOnly ? (voicedBaselineSnapshot ?? voicedFallback) : baselineSnapshot;
     const prior = answer.turnIndexes[0] - 1;
     // The question is the contiguous run of spoken interviewer entries just before the answer. A back-channel
@@ -248,8 +244,7 @@ export function callMetrics({ transcript = [], candidateProsodyByTurn = null, ca
       longAnswer: durationMs > 120000,
       pitchRangeSt,
       pitchRangeDeltaSt: finite(pitchRangeSt) && finite(base?.pitchRangeSt) ? round(pitchRangeSt - base.pitchRangeSt, 2) : null,
-      loudnessDeltaDb: finite(median(prosody.map(item => item.loudnessDb))) && finite(base?.loudnessDb)
-        ? round(median(prosody.map(item => item.loudnessDb)) - base.loudnessDb, 2) : null,
+      loudnessDeltaDb: finite(loudnessDb) && finite(base?.loudnessDb) ? round(loudnessDb - base.loudnessDb, 2) : null,
     };
   });
 

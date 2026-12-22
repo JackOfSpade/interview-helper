@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createCallStore } from '../../electron/practiceCall/callStore.js';
@@ -287,4 +287,14 @@ test('the protocol serves only valid example names', async () => {
   assert.equal(await ok.text(), 'RIFFdata');
   assert.equal((await handle(new Request('practice-call://call-1/examples/other.wav'))).status, 404);
   assert.equal((await handle(new Request('practice-call://call-1/examples/example-9.wav'))).status, 404);
+});
+
+test('an example finished after its interview was deleted does not bring the call folder back', async () => {
+  const { tmp, store } = await setup();
+  const folder = path.join(tmp, 'calls', 'call-1');
+  await rm(folder, { recursive: true });
+  await assert.rejects(store.writeExampleAudio('call-1', 'example-2.wav', Buffer.from('x')), { code: 'MISSING' });
+  await assert.rejects(store.writeExamples('call-1', {}), { code: 'MISSING' });
+  await assert.rejects(store.writeExampleVoice('call-1', {}), { code: 'MISSING' });
+  await assert.rejects(readFile(folder), { code: 'ENOENT' });
 });

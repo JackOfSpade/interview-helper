@@ -8,8 +8,8 @@ import path from 'node:path';
 import { atomicWriteFile } from '../utils/atomicWrite.js';
 
 const INTERVIEW_SESSIONS_VERSION = 1;
-const MAX_SESSIONS = 200;
-const MAX_STATE_BYTES = 4 * 1024 * 1024;
+// The only limit on the list: past it a save fails with a message. The list is never shortened to fit.
+export const MAX_STATE_BYTES = 4 * 1024 * 1024;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,160}$/u;
 const DATA_KEY = /^(?:interviewHelper[A-Za-z]{1,60}|practiceSteering)$/u;
 
@@ -17,7 +17,7 @@ const isRecord = value => !!value && typeof value === 'object' && !Array.isArray
 const text = (value, limit) => (typeof value === 'string' && value.length <= limit ? value : '');
 
 /** Only the Interview Helper's own fields; canvas-only state (lock, drag cue) is dropped. */
-export function interviewSessionData(data) {
+function interviewSessionData(data) {
   const result = {};
   if (!isRecord(data)) return result;
   for (const [key, value] of Object.entries(data)) {
@@ -55,7 +55,7 @@ export function normalizeInterviewSessionsState(value) {
   const sessions = [];
   for (const item of Array.isArray(value?.sessions) ? value.sessions : []) {
     const session = normalizeSession(item);
-    if (!session || seen.has(session.id) || sessions.length >= MAX_SESSIONS) continue;
+    if (!session || seen.has(session.id)) continue;
     seen.add(session.id);
     sessions.push(session);
   }

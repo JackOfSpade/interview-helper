@@ -9,7 +9,6 @@ Settings live in code:
 - Interview stages, the typed-job stages, career file conversion, the practice-call plan, review and suggested reply: `electron/ipc/careerWritingCore.js` (`INTERVIEW_QA_STAGE_PROFILES`), all run by `electron/ipc/interviewClaudeTransport.js`.
 - DeepSeek routing: `electron/ipc/aiCallProviders.js` (`qa:<stage>` keys). A routed stage keeps its Claude profile in the table only as a record. It never falls back to Claude.
 - Live practice-call sessions: `electron/practiceCall/callService.js` (`SESSION_MODELS`, `MAIN_REPLY_MODELS`).
-- Dormant code: the worker tasks in `claudeTaskProfiles.js` and the application stages in `APPLICATION_STAGE_PROFILES` came over with the shared code. Nothing in this app calls them, so they are not assessed here.
 
 ## Policy
 
@@ -59,11 +58,9 @@ A test costs mostly agent time, not model calls, so a changed call is tested onl
    - **Level 3, full ladder.** The change could plausibly move the choice either way: a new task, judgement or output type; a new kind of input (images, a new evidence source); tools added or removed; the call moving between live and not live; a changed latency budget. Ladder as **How to measure** describes. The baseline moves when the new choice is recorded.
    - When unsure, use level 2.
 4. **Direction matters.** A change that makes the task easier warrants only a test of whether a cheaper setting now passes, and only for a call that is expensive or runs often. A change that makes it harder starts with a level 2 regression check.
-5. **Unchanged rules.** A call that has never been tested still needs its first test: a setting chosen by analogy stays a placeholder. A new model release follows the release playbook (`infinite-canvas/docs/ai-model-selection.md`, "New model release playbook"; `aiModelCalibration.js` points there). A production signal (rising retries or rejections) goes straight to level 2, whatever the diff says.
+5. **Unchanged rules.** A call that has never been tested still needs its first test: a setting chosen by analogy stays a placeholder. A new model release follows the release playbook (`infinite-canvas/docs/ai-model-selection.md`, "New model release playbook"). A production signal (rising retries or rejections) goes straight to level 2, whatever the diff says.
 
 ## Model versions tested
-
-`aiModelCalibration.js` (`CALIBRATED_MODELS`) must match the newest row of this table that covers every call.
 
 | Date | Claude | DeepSeek | Covers |
 |---|---|---|---|
@@ -84,8 +81,6 @@ Claude and DeepSeek move to a new version behind an alias. The practice call's o
 - When the built-in names are raised in code, they replace an older saved choice.
 
 Run live on 2026-12-21: Scribe v3 and v4 Turbo passed the tests 3 of 3; plain v4 was refused as too slow (0.7 s) and made-up names were refused; a pretend new version was found, tested and taken in 7 s; and a call line and a transcript on a model the service refuses came out on the built-in one. No real newer version existed that day.
-
-`aiModelCalibration.js` (a "test again" reminder when a Claude alias moves) came over with the shared code, but nothing in this app sets it up or shows it.
 
 ## How to measure
 

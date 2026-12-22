@@ -5,69 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { bundleComponent, withDom } from './fixtures/practice-connector/mountComponent.js';
 import { BUNDLE_TIMEOUT_MS, withTimeout } from './fixtures/practice-connector/harness.js';
-import {
-  CLAUDE_TASK_PAUSE_CODES,
-  CLAUDE_TASK_STATUS_CHANNEL,
-  claudeTaskStatusView,
-  claudeTaskWorkerStatus,
-  createClaudeTaskWorker,
-  registerClaudeTaskStatusHandler,
-} from '../../electron/ipc/claudeTaskWorker.js';
-import { CLAUDE_PAUSE_COPY, claudeLimitLabel, claudePauseNotice, claudeUsageLimitNotice, searchLimitNotice } from '../../src/utils/claudeTaskPause.js';
+import { CLAUDE_TASK_STATUS_CHANNEL, claudeTaskWorkerStatus, registerClaudeTaskStatusHandler } from '../../electron/ipc/claudeTaskWorker.js';
+import { CLAUDE_PAUSE_COPY, claudePauseNotice, claudeUsageLimitNotice, searchLimitNotice } from '../../src/utils/claudeTaskPause.js';
 import { normalizeClaudeTaskActivity } from '../../src/utils/claudeTaskActivityStore.js';
 import { claudeAccountAddMessage } from '../../src/utils/claudeAccountsActions.js';
 import { applyClaudeTaskStatus, getClaudeTaskStatus, subscribeClaudeTaskStatus } from '../../src/utils/claudeTaskStatusStore.js';
 
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+// The codes the renderer's notice knows.
+const CLAUDE_TASK_PAUSE_CODES = ['CLAUDE_USAGE_LIMIT', 'CLAUDE_NOT_SIGNED_IN', 'CLAUDE_CLI_MISSING', 'PARALLEL_SEARCH_EXHAUSTED', 'OFFLOAD_CREDIT_EXHAUSTED'];
 const source = path => fs.readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
 export default [
   {
-    name: 'claude pause notice: the status view carries only a known pause code',
+    name: 'claude pause notice: the status never reports a paused queue',
     run() {
-      for (const code of CLAUDE_TASK_PAUSE_CODES) {
-        assert.deepEqual({ ...claudeTaskStatusView({ pauseCode: code }) }, { paused: true, pauseCode: code });
-      }
-      assert.deepEqual({ ...claudeTaskStatusView({ pauseCode: 'CLAUDE_ERROR' }) }, { paused: false, pauseCode: null });
-      assert.deepEqual({ ...claudeTaskStatusView(undefined) }, { paused: false, pauseCode: null });
-      assert.equal(claudeTaskWorkerStatus().paused, false, 'a worker that never started is not paused');
-    },
-  },
-  {
-    name: 'claude pause notice: a usage limit reaches the status view and clears after an answer',
-    async run() {
-      let clock = 1000;
-      const pending = new Map([['a', { requestId: 'a', handoffCode: 'code-a', task: 'job-scoring', hasAttachments: false }]]);
-      let limited = true;
-      const worker = createClaudeTaskWorker({
-        seam: {
-          list: () => ({ handoffs: [...pending.values()], settlingRequestIds: [], retryAfterMs: 0 }),
-          read: () => ({ ok: true, prompt: 'p' }),
-          assigned: () => true,
-          attachments: async () => ({ attachments: [] }),
-          submit: async ({ requestId }) => { pending.delete(requestId); return { outcome: 'accepted' }; },
-          returnToPerson: () => true,
-          onEvent: () => () => {},
-        },
-        binding: () => ({ binary: 'claude', env: {}, cwd: '/tmp' }),
-        parallel: { enabled: async () => false, plainLeads: async () => [] },
-        now: () => clock,
-        setTimer: (fn, ms) => ({ fn, ms }),
-        clearTimer: () => {},
-        runStage: async () => {
-          if (limited) throw Object.assign(new Error('x'), { code: 'CLAUDE_USAGE_LIMIT' });
-          return { text: 'answer', model: 'claude-sonnet-5-5', usage: {}, costUsd: 0 };
-        },
-      });
-      worker.start();
-      await settle();
-      assert.equal(claudeTaskStatusView(worker.status(), true).pauseCode, 'CLAUDE_USAGE_LIMIT');
-      limited = false;
-      clock += 11 * 60_000;
-      worker.pump();
-      await settle();
-      assert.equal(pending.size, 0, 'the held-up work is answered once Claude is usable');
-      assert.equal(claudeTaskStatusView(worker.status(), true).paused, false, 'an answer ends the notice');
+      assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null });
     },
   },
   {
@@ -227,19 +180,6 @@ export default [
       const bothNamed = claudeUsageLimitNotice({ ...limit, accountCount: 2 }, [ada]);
       assert(bothNamed.reason.includes('All 2 signed-in Claude accounts are at their limit.'), 'the count wins over one named account');
       assert(!bothNamed.reason.includes('ada@example.com'));
-    },
-  },
-  {
-    name: 'claude pause notice: limit labels map every limit kind to the short word the panel reuses',
-    run() {
-      const labels = [
-        ['five_hour', '5-hour'], ['seven_day', 'weekly'], ['seven_day_opus', 'weekly Opus'],
-        ['seven_day_sonnet', 'weekly Sonnet'], ['seven_day_overage_included', 'extra usage'], ['overage', 'extra usage'],
-      ];
-      for (const [limitType, label] of labels) assert.equal(claudeLimitLabel(limitType), label);
-      assert.equal(claudeLimitLabel(null), 'usage');
-      assert.equal(claudeLimitLabel('unheard_of'), 'usage');
-      assert.equal(claudeLimitLabel(undefined), 'usage');
     },
   },
   {

@@ -1,5 +1,4 @@
-// Interview Helper only: the career drop accepts any file type. The canvas Job
-// Search keeps its text-only rule in src/utils/careerTextFiles.js.
+// The career drop accepts any file type: everything but plain text is converted first.
 const baseName = path => String(path || '').split(/[\\/]/u).pop();
 // .txt and .md are passed to the compile untouched (same path, same bytes).
 export const isPassThroughCareerName = path => /\.(txt|md)$/iu.test(baseName(path));

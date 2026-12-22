@@ -25,17 +25,3 @@ export async function resolveThroughExistingParent(target) {
   }
   return path.join(probe, ...rest);
 }
-
-/** Sync twin: a path that cannot be resolved is returned as plain `path.resolve` output. */
-export function resolveThroughExistingParentSync(target) {
-  const resolved = path.resolve(target);
-  let current = resolved;
-  const rest = [];
-  while (!fs.existsSync(current)) {
-    const parent = path.dirname(current);
-    if (parent === current) return resolved;
-    rest.unshift(path.basename(current));
-    current = parent;
-  }
-  try { return path.join(fs.realpathSync(current), ...rest); } catch { return resolved; }
-}

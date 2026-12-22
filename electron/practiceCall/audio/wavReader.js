@@ -4,9 +4,8 @@
 // File I/O only: everything else in audio/ is pure JS on Float32Arrays.
 import nodeFs from 'node:fs';
 
-import { HEADER_BYTES, pcm16FrameCount, readPcm16Floats, readPcm16MonoHeader } from './wavFormat.js';
+import { pcm16FrameCount, readPcm16Floats, readPcm16MonoHeader } from './wavFormat.js';
 
-export { HEADER_BYTES };
 
 export function openGrowingWav(path, { fs = nodeFs } = {}) {
   const fd = fs.openSync(path, 'r');

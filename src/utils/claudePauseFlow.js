@@ -1,6 +1,6 @@
-// One Pause & save flow for every panel: hold new Claude calls, let running ones
-// finish and save their answers, then let the owner save its checkpoint. It lives
-// outside React so switching handoffs in the dock cannot lose a pause in progress.
+// The Pause & save flow: hold new Claude calls and let running ones finish and
+// save their answers; the work then stays held until Resume. It lives outside
+// React so a card that is redrawn cannot lose a pause in progress.
 const flows = new Map();
 const listeners = new Set();
 const IDLE = Object.freeze({ phase: 'idle', error: null });
@@ -14,7 +14,6 @@ function setFlow(key, flow) {
   for (const listener of [...listeners]) { try { listener(); } catch { /* one subscriber cannot stop the rest */ } }
 }
 
-export const claudeNodePauseKey = nodeId => `node:${nodeId}`;
 export const claudeInterviewPauseKey = runId => `interview:${runId}`;
 
 export function getClaudePauseFlow(key) { return flows.get(key) || IDLE; }
@@ -24,33 +23,19 @@ export function subscribeClaudePauseFlows(listener) {
   return () => listeners.delete(listener);
 }
 
-/**
- * keys[0] names the flow. onSave is the owner's durable save, or null for work
- * with no checkpoint of its own: that work stays held until Resume.
- */
-export async function startClaudePause(keys, onSave = null) {
+/** keys[0] names the flow. */
+export async function startClaudePause(keys) {
   const [key] = keys;
-  if (getClaudePauseFlow(key).phase === 'finishing' || getClaudePauseFlow(key).phase === 'saving') return;
+  if (getClaudePauseFlow(key).phase === 'finishing') return;
   setFlow(key, { phase: 'finishing', error: null });
   try {
     for (const each of keys) await api()?.holdClaude?.(each);
     await Promise.all(keys.map(each => api()?.drainClaude?.(each)));
-    if (!onSave) { setFlow(key, { phase: 'paused', error: null }); return; }
-    setFlow(key, { phase: 'saving', error: null });
-    const result = await onSave();
-    // Only a confirmed save may release the hold.
-    if (result?.success !== true) throw new Error(result?.error || 'The save could not be confirmed.');
-    for (const each of keys) await api()?.releaseClaude?.(each);
-    setFlow(key, null);
+    setFlow(key, { phase: 'paused', error: null });
   } catch (error) {
-    // Still held: a failed save must not quietly start spending again.
-    setFlow(key, { phase: 'paused', error: error?.message || 'The save could not be confirmed.' });
+    // Still held: a failed wait must not quietly start spending again.
+    setFlow(key, { phase: 'paused', error: error?.message || 'The pause could not be confirmed.' });
   }
-}
-
-/** Skip the wait: running calls end now and are asked again on resume. */
-export function stopRunningClaude(keys) {
-  for (const each of keys) void api()?.stopRunningClaude?.(each);
 }
 
 export async function resumeClaude(keys) {

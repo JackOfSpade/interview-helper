@@ -318,4 +318,16 @@ test('a label that merely contains the word data is a safe svg, a data URL is no
   assert.equal(safeSvg(SVG.replace('<text', '<text style="fill:url(data:image/svg+xml;base64,AAAA)"')), null);
 });
 
+test('a call already over starts no search for its screens', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let asked = 0;
+  const made = await makeVisuals({
+    parts: [{ id: 'p1', kind: 'diagram', screen: { title: 'T', content: 'C' }, shows: 'S' }],
+    signal: controller.signal, diagramText: async () => { asked += 1; return {}; },
+  });
+  assert.equal(made.size, 0);
+  assert.equal(asked, 0);
+});
+
 export default cases;

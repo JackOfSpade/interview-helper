@@ -5,7 +5,7 @@ import { claudePauseNotice, claudeUsageLimitNotice, searchLimitNotice } from '..
 import { getClaudeTaskActivity, subscribeClaudeTaskActivity } from '../utils/claudeTaskActivityStore';
 import { useClaudeAccountAddFlow } from '../utils/claudeAccountsActions';
 
-// A short line in the dock while Claude is held up by a usage limit, a sign-in
+// A short line above the page while Claude is held up by a usage limit, a sign-in
 // problem or exhausted Parallel Search. The queued work stays pending and
 // resumes by itself; when every signed-in account is limited the user can add
 // another one right here, and Resume also retries Parallel at once.

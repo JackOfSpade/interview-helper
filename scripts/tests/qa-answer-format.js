@@ -1,42 +1,16 @@
 import { assert } from './testHelpers.js';
-import { continueList, parseAnswer, parseInline, toggleList } from '../../src/components/answerFormat.js';
+import { continueList, toggleList } from '../../src/components/answerFormat.js';
 
 const same = (actual, expected, label) => assert(JSON.stringify(actual) === JSON.stringify(expected), `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 const edit = (value, selectionStart, selectionEnd) => ({ value, selectionStart, selectionEnd });
 
 export default [
   {
-    name: 'qa answer format: parseAnswer splits paragraphs, bullet lists and numbered lists and keeps single line breaks',
-    run() {
-      same(parseAnswer('Hello\nworld\n\n\n• a\n- b\n* c\n\n1. x\n12. y'), [
-        { type: 'paragraph', lines: ['Hello', 'world'] },
-        { type: 'bullets', items: ['a', 'b', 'c'] },
-        { type: 'numbers', items: ['x', 'y'] },
-      ], 'mixed blocks');
-      same(parseAnswer('• a\n1. b\n• c'), [{ type: 'bullets', items: ['a'] }, { type: 'numbers', items: ['b'] }, { type: 'bullets', items: ['c'] }], 'a change of list kind starts a new block');
-      same(parseAnswer('intro\n• a'), [{ type: 'paragraph', lines: ['intro'] }, { type: 'bullets', items: ['a'] }], 'a list right after a paragraph line is its own block');
-      same(parseAnswer('- old\n* old star'), [{ type: 'bullets', items: ['old', 'old star'] }], 'legacy dash and star markers remain supported');
-      same(parseAnswer(''), [], 'empty text has no blocks');
-      same(parseAnswer('-no space\n1.no space'), [{ type: 'paragraph', lines: ['-no space', '1.no space'] }], 'a marker needs a following space');
-      same(parseAnswer('<script>x</script>\n<b>y</b>'), [{ type: 'paragraph', lines: ['<script>x</script>', '<b>y</b>'] }], 'HTML is kept as plain text');
-    },
-  },
-  {
-    name: 'qa answer format: parseInline reads bold and italic spans and leaves unclosed markers and HTML alone',
-    run() {
-      same(parseInline('a **b** and *c*'), [{ text: 'a ' }, { text: 'b', bold: true }, { text: ' and ' }, { text: 'c', italic: true }], 'bold and italic');
-      same(parseInline('plain'), [{ text: 'plain' }], 'plain text is one span');
-      same(parseInline('**open and *'), [{ text: '**open and *' }], 'unclosed markers stay literal');
-      same(parseInline('<b>hi</b> **x**'), [{ text: '<b>hi</b> ' }, { text: 'x', bold: true }], 'HTML is not interpreted');
-      same(parseInline(''), [], 'empty text has no spans');
-    },
-  },
-  {
     name: 'qa answer format: toggleList sets, removes and switches list prefixes and renumbers across the touched lines',
     run() {
       same(toggleList('one\ntwo', 1, 1, 'bullets'), edit('• one\ntwo', 3, 3), 'a caret line becomes a bullet');
-      same(toggleList('bullets')('', 0, 0), edit('• ', 2, 2), 'an empty line gets a prefix and the caret follows it');
-      same(toggleList('numbers')('a\nb\nc', 0, 5), edit('1. a\n2. b\n3. c', 3, 14), 'several lines are numbered 1..n');
+      same(toggleList('', 0, 0, 'bullets'), edit('• ', 2, 2), 'an empty line gets a prefix and the caret follows it');
+      same(toggleList('a\nb\nc', 0, 5, 'numbers'), edit('1. a\n2. b\n3. c', 3, 14), 'several lines are numbered 1..n');
       same(toggleList('• a\n• b', 0, 7, 'bullets'), edit('a\nb', 0, 3), 'all lines already bulleted: the prefix is removed');
       same(toggleList('• a\n• b', 0, 7, 'numbers'), edit('1. a\n2. b', 0, 9), 'bullets switch to numbers');
       same(toggleList('1. a\n2. b', 0, 9, 'bullets'), edit('• a\n• b', 0, 7), 'numbers switch to bullets');

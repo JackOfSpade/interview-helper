@@ -6,7 +6,7 @@ const round = (value, digits = 2) => {
   return Math.round(value * scale) / scale;
 };
 
-function median(values) {
+export function median(values) {
   const sorted = values.filter(value => Number.isFinite(value)).sort((a, b) => a - b);
   if (!sorted.length) return null;
   const middle = Math.floor(sorted.length / 2);
@@ -14,6 +14,13 @@ function median(values) {
 }
 
 function finiteOrNull(value) { return Number.isFinite(value) ? value : null; }
+
+// prosody.js reports 0 for a pitch or a pace it could not measure, and -120 dB for no speech: those are
+// gaps, not a flat, slow or silent voice, so they neither enter a baseline nor are compared with one.
+const SILENT_DB = -120;
+export const measuredPace = prosody => (prosody?.wordsPerMinute > 0 ? prosody.wordsPerMinute : null);
+export const measuredPitchRange = prosody => (prosody?.pitchMedianHz === 0 ? null : finiteOrNull(prosody?.pitchRangeSt));
+export const measuredLoudness = prosody => (prosody?.loudnessDb > SILENT_DB ? prosody.loudnessDb : null);
 
 // "Long pauses" are gaps a listener notices (a breath between phrases is 300 to 500 ms), counted per minute of speech
 // so a long answer is not "pausing more" just for being long. Short stretches count as this long, so one pause in a
@@ -61,13 +68,13 @@ export function createVoiceBaseline({ minSpeechMs = 20000 } = {}) {
       if (!prosody || typeof prosody !== 'object') return;
       speech.push({
         speechMs: finiteOrNull(prosody.speechMs) ?? 0,
-        wordsPerMinute: finiteOrNull(prosody.wordsPerMinute),
+        wordsPerMinute: measuredPace(prosody),
         pauseCount: finiteOrNull(prosody.pauseCount) ?? 0,
         longestPauseMs: finiteOrNull(prosody.longestPauseMs) ?? 0,
         longPausesPerMinute: longPausesPerMinute(prosody),
-        pitchMedianHz: finiteOrNull(prosody.pitchMedianHz),
-        pitchRangeSt: finiteOrNull(prosody.pitchRangeSt),
-        loudnessDb: finiteOrNull(prosody.loudnessDb),
+        pitchMedianHz: prosody.pitchMedianHz > 0 ? prosody.pitchMedianHz : null,
+        pitchRangeSt: measuredPitchRange(prosody),
+        loudnessDb: measuredLoudness(prosody),
       });
       sampledSpeechMs += finiteOrNull(prosody.speechMs) ?? 0;
       if (tone && ['arousal', 'dominance', 'valence'].some(key => Number.isFinite(tone[key]))) tones.push(tone);
@@ -83,18 +90,18 @@ export function createVoiceBaseline({ minSpeechMs = 20000 } = {}) {
       };
       if (!ready() || !prosody) return empty;
       const base = medians();
-      const rateRatio = Number.isFinite(prosody.wordsPerMinute) && base.wordsPerMinute > 0
-        ? round(prosody.wordsPerMinute / base.wordsPerMinute, 3) : null;
+      const pace = measuredPace(prosody);
+      const rateRatio = pace !== null && base.wordsPerMinute > 0 ? round(pace / base.wordsPerMinute, 3) : null;
       // Long pauses per minute against the usual rate. The +2 per minute keeps a zero-pause baseline finite, and a
       // turn with a single long pause has no ratio at all, so one pause never reads as "more than usual" on its own.
       const rate = longPausesPerMinute(prosody);
       const baseRate = base.longPausesPerMinute;
       const pauseRatio = rate !== null && baseRate !== null && (longPauseCount(prosody) ?? 0) >= MIN_LONG_PAUSES_FOR_RATIO
         ? round((1 + rate) / (2 + baseRate), 3) : null;
-      const pitchRangeDeltaSt = Number.isFinite(prosody.pitchRangeSt) && base.pitchRangeSt !== null
-        ? round(prosody.pitchRangeSt - base.pitchRangeSt, 2) : null;
-      const loudnessDeltaDb = Number.isFinite(prosody.loudnessDb) && base.loudnessDb !== null
-        ? round(prosody.loudnessDb - base.loudnessDb, 2) : null;
+      const range = measuredPitchRange(prosody);
+      const pitchRangeDeltaSt = range !== null && base.pitchRangeSt !== null ? round(range - base.pitchRangeSt, 2) : null;
+      const loudness = measuredLoudness(prosody);
+      const loudnessDeltaDb = loudness !== null && base.loudnessDb !== null ? round(loudness - base.loudnessDb, 2) : null;
       const toneDelta = key => (tone && Number.isFinite(tone[key]) && base[key] !== null)
         ? round(tone[key] - base[key], 3) : null;
       return {

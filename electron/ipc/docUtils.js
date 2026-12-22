@@ -17,8 +17,8 @@ const MARKDOWN_EXT = new Set(['.md', '.markdown']);
 // The extractor contract this reader stands in for asks for PLAIN text with
 // "simple line breaks and '- ' bullets" - not Markdown - and a transcribing
 // model duly dropped the syntax. Several downstream parsers depend on that:
-// jobApplication.js anchors its section/heading regexes to the whole line
-// (`^(?:personal|...)\s+projects?$`) and reads an employer's city off its own
+// they anchor their section/heading regexes to the whole line
+// (`^(?:personal|...)\s+projects?$`) and read an employer's city off its own
 // heading line. Handing them `## Personal Projects` or
 // `**Acme - Denver, Colorado**` does not fail loudly - it silently matches
 // nothing, quietly retiring the per-role location and project-provenance gates.

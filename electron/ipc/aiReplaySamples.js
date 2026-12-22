@@ -1,7 +1,7 @@
 // Records every Claude call the app makes, so it can be re-measured offline on
 // a future model without a special capture run. A sample is one JSON file per
 // call under <userData>/ai-replay-samples/<task>/; usage rows go to the same
-// claude-task-usage.jsonl the task worker already writes. Recording is opt-in
+// claude-task-usage.jsonl. Recording is opt-in
 // (configureAiRecording) and must never throw: a capture failure may not change
 // or fail the call it describes.
 import crypto from 'node:crypto';
@@ -113,7 +113,7 @@ export function recordAiReplaySample(sample) {
   }
 }
 
-/** Appends one usage row to the worker's usage log. Returns the file path or null. */
+/** Appends one usage row to the usage log. Returns the file path or null. */
 export function recordAiUsage(row) {
   try {
     const root = recordingRoot;

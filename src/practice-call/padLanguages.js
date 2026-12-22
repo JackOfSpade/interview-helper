@@ -3,7 +3,7 @@
  * here knows any language, so a role hired for an obscure one is offered it as written. Shared by the planner (which
  * cleans what the model wrote) and the call service (which offers it).
  */
-export const PAD_LANGUAGE_NAME_MAX = 40;
+const PAD_LANGUAGE_NAME_MAX = 40;
 
 /** The names as offered: one line each, trimmed and cut to length, each once (whatever its letter case), at most `max`. */
 export function padLanguageNames(values, max = Infinity) {

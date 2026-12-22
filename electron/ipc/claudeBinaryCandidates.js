@@ -1,10 +1,10 @@
 // Where the Claude Code CLI may live: every PATH entry first, then the user's
 // own install location and the common package-manager locations. A leaf module
-// (no app imports) shared by the account layer and the application runner,
-// which cannot import each other.
+// (no app imports) shared by the account layer and the stage runner, which
+// imports the account layer.
 import path from 'node:path';
 
-export function claudeBinaryCandidates({ env = process.env, home = '' } = {}) {
+function claudeBinaryCandidates({ env = process.env, home = '' } = {}) {
   const candidates = [];
   for (const entry of String(env?.PATH || '').split(path.delimiter)) {
     if (entry) candidates.push(path.join(entry, 'claude'));

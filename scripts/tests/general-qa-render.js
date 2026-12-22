@@ -535,7 +535,6 @@ export default [
         window.electronAPI = {
           loadGeneralQa: async () => loaded([]), generateGeneralQa: async () => ({ cancelled: true }),
           parseCareerData: async args => { parses.push(args); return { success: true, careerSnapshotId: SNAP_FILES, fingerprint: 'f'.repeat(64) }; },
-          completeNonApiAiRun: async () => ({ cleared: true }),
         };
         const root = await mountView(bundle, window, { sessions: [], onCareerChange: value => changes.push(value) });
         try {
@@ -827,6 +826,151 @@ export default [
           await settle(bundle);
           assert(ids().join() === 'g2,g1,g3,g4', `Alt+Up moves the shown card, got ${ids()}`);
         } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: an autosave never loses text typed around it: switching cards mid-save, or editing during a Regenerate',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const [first, second] = CARDS().filter(item => item.answer);
+        let cards = [first, second];
+        const saves = []; const gates = [];
+        const rewrite = deferred();
+        const reply = () => ({ status: 'ready', cards });
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded(cards),
+          saveGeneralQaCard: async ({ card: sent }) => {
+            saves.push([sent.id, sent.answer]);
+            const gate = deferred(); gates.push(gate); await gate.promise;
+            cards = cards.map(item => item.id === sent.id ? { ...item, answer: sent.answer } : item);
+            return reply();
+          },
+          rewriteGeneralQaAnswer: async ({ cardId }) => { await rewrite.promise; cards = cards.map(item => item.id === cardId ? { ...item, answer: 'Regenerated.' } : item); return reply(); },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          const box = () => detail(window).querySelector('textarea');
+          const type = value => act(bundle, async () => { setValue(window, box(), value); });
+          const blur = () => act(bundle, async () => { box().dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
+          await type('one'); await blur();
+          await type('one two');
+          // Switching cards while the first save is under way.
+          await act(bundle, async () => { options(window)[1].click(); });
+          await act(bundle, async () => { gates[0].resolve(); });
+          await settle(bundle);
+          assert(saves.length === 2 && saves[1][1] === 'one two', `the newer text is saved after the save under way, got ${JSON.stringify(saves)}`);
+          await act(bundle, async () => { gates[1].resolve(); });
+          await settle(bundle);
+          // Editing another card while this one is regenerated.
+          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
+          await settle(bundle);
+          await act(bundle, async () => { options(window)[0].click(); });
+          await type('typed during the rewrite'); await blur();
+          await settle(bundle);
+          assert(saves.length === 2 && !detail(window).querySelector('[role="alert"]'), 'the save waits for the rewrite instead of failing');
+          await act(bundle, async () => { rewrite.resolve(); });
+          await settle(bundle);
+          assert(saves.length === 3 && saves[2][0] === first.id && saves[2][1] === 'typed during the rewrite', `the waiting edit is saved, got ${JSON.stringify(saves)}`);
+          await act(bundle, async () => { gates[2].resolve(); });
+          await settle(bundle);
+          assert(box().value === 'typed during the rewrite' && detail(window).textContent.includes('Saved'), 'the edit is shown as saved');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: Regenerate does not replace text that could not be saved',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const rewrites = [];
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded(),
+          saveGeneralQaCard: async () => ({ success: false, error: 'This answer is too long.' }),
+          rewriteGeneralQaAnswer: async args => { rewrites.push(args); return loaded(CARDS().map(item => ({ ...item, answer: 'Regenerated.' }))); },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          await act(bundle, async () => { setValue(window, detail(window).querySelector('textarea'), 'my own words'); });
+          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
+          await settle(bundle);
+          assert(!rewrites.length && detail(window).querySelector('textarea').value === 'my own words' && !detail(window).querySelector('textarea').disabled, 'the text stays and no new answer is asked for');
+          assert(detail(window).querySelector('[role="alert"]').textContent.includes('This answer is too long.'), 'the reason is shown');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: after key points come back unchanged, a later save still keeps the line being typed',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const original = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.', cues: '- build integrations' });
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded([original]),
+          makeGeneralQaKeyPoints: async () => loaded([original]),
+          saveGeneralQaCard: async ({ card: sent }) => loaded([{ ...original, cues: sent.keyPoints.split('\n').map(line => line.replace(/^\s*[-•*]\s*/u, '').trim()).filter(Boolean).map(line => `- ${line}`).join('\n') }]),
+        };
+        const root = await mountView(bundle, window);
+        try {
+          await act(bundle, async () => { button(detail(window), 'Regenerate key points').click(); });
+          await settle(bundle);
+          const points = () => detail(window).querySelector('textarea[aria-label="Key points"]');
+          await act(bundle, async () => { setValue(window, points(), '• build integrations\n• '); });
+          await act(bundle, async () => { setValue(window, points(), '• build integrations\n• run ETL\n• '); });
+          await act(bundle, async () => { points().dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
+          await settle(bundle);
+          assert(points().value === '• build integrations\n• run ETL\n• ', `the empty point being typed stays, got ${JSON.stringify(points().value)}`);
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: text typed just before career files are read is saved once editing is back',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        const saves = []; const convert = deferred();
+        window.interviewAppAPI = { convertCareerFiles: () => convert.promise };
+        window.electronAPI = {
+          loadGeneralQa: async () => loaded(),
+          saveGeneralQaCard: async ({ card: sent }) => { saves.push(sent.answer); return loaded(CARDS().map(item => item.id === sent.id ? { ...item, answer: sent.answer } : item)); },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          await act(bundle, async () => { setValue(window, detail(window).querySelector('textarea'), 'typed then dropped'); });
+          const drop = new window.Event('drop', { bubbles: true, cancelable: true });
+          Object.defineProperty(drop, 'dataTransfer', { value: { files: [{ name: 'scan.pdf', path: '/tmp/scan.pdf' }], types: ['Files'] } });
+          await act(bundle, async () => { window.document.querySelector('[data-testid="general-qa-view"]').dispatchEvent(drop); });
+          assert(detail(window).querySelector('textarea').disabled, 'the card is read only while the files are read');
+          await act(bundle, () => new Promise(resolve => setTimeout(resolve, 700)));
+          assert(!saves.length, 'nothing is saved while read only');
+          await act(bundle, async () => { convert.resolve({ success: false }); });
+          await settle(bundle);
+          assert(JSON.stringify(saves) === '["typed then dropped"]', `the edit is saved afterwards, got ${JSON.stringify(saves)}`);
+        } finally { delete window.interviewAppAPI; await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: a change announced while a Regenerate runs is read once it ends, not dropped',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        let loads = 0; let announce = null; const rewrite = deferred();
+        window.interviewAppAPI = { onInterviewQaChanged: listener => { announce = listener; return () => {}; } };
+        window.electronAPI = {
+          loadGeneralQa: async () => { loads += 1; return loaded(); },
+          rewriteGeneralQaAnswer: async () => { await rewrite.promise; return loaded(); },
+        };
+        const root = await mountView(bundle, window);
+        try {
+          await act(bundle, async () => { button(detail(window), 'Regenerate answer').click(); });
+          await settle(bundle);
+          const before = loads;
+          await act(bundle, async () => { announce(); });
+          assert(loads === before, 'nothing is read while the change is under way');
+          await act(bundle, async () => { rewrite.resolve(); });
+          await settle(bundle);
+          assert(loads === before + 1, `the list is read once afterwards, got ${loads - before}`);
+        } finally { delete window.interviewAppAPI; await unmount(bundle, root); }
       });
     },
   },

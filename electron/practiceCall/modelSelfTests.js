@@ -11,8 +11,9 @@ import { transcribeVerbatim } from './eleven/scribe.js';
 
 const VOICES_URL = 'https://api.elevenlabs.io/v1/voices';
 // A reply that starts later than this is heard as a pause. v4 Turbo took 0.2 s on 2026-12-21, plain v4 (not made for live use) 0.64 s.
-export const MAX_FIRST_AUDIO_MS = 600;
+const MAX_FIRST_AUDIO_MS = 600;
 const LINE_TIMEOUT_MS = 30_000;
+const withTimeout = signal => AbortSignal.any([AbortSignal.timeout(LINE_TIMEOUT_MS), ...(signal ? [signal] : [])]);
 const WORDS_KEPT = 0.9;
 
 export const VOICE_LINES = Object.freeze([
@@ -28,7 +29,7 @@ export const plainWords = text => (String(text ?? '').toLowerCase().replace(/’
 const spokenOnly = text => plainWords(String(text).replace(/\[\[?[^\]]*\]?\]/gu, ' '));
 
 /** How many of `expected` appear in `heard` in the same order. */
-export function wordsInOrder(expected, heard) {
+function wordsInOrder(expected, heard) {
   let row = new Array(heard.length + 1).fill(0);
   for (const word of expected) {
     const next = [0];
@@ -39,7 +40,7 @@ export function wordsInOrder(expected, heard) {
 }
 
 /** 16-bit mono PCM as a WAV file. */
-export function wavOf(pcm, sampleRate) {
+function wavOf(pcm, sampleRate) {
   const header = Buffer.alloc(44);
   header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVEfmt ', 8);
   header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
@@ -95,7 +96,7 @@ export function createModelSelfTests({
 
   async function speak({ id, key, voiceId, text, signal }) {
     const started = now();
-    const stream = voiceFactory({ key, voiceId, modelId: id }).open({ utteranceId: 'model-test', signal: AbortSignal.any([AbortSignal.timeout(LINE_TIMEOUT_MS), ...(signal ? [signal] : [])]) });
+    const stream = voiceFactory({ key, voiceId, modelId: id }).open({ utteranceId: 'model-test', signal: withTimeout(signal) });
     const chunks = []; const words = []; let firstAudioMs = null;
     stream.onAudio(chunk => { firstAudioMs ??= now() - started; chunks.push(chunk); });
     stream.onWords(list => words.push(...list));
@@ -106,7 +107,7 @@ export function createModelSelfTests({
   }
 
   async function voice({ id, key, transcriptModel, signal }) {
-    const response = await fetch(VOICES_URL, { headers: { 'xi-api-key': key }, signal });
+    const response = await fetch(VOICES_URL, { headers: { 'xi-api-key': key }, signal: withTimeout(signal) });
     if (!response.ok) throw new Error(`the voices could not be listed (HTTP ${response.status})`);
     const voiceId = (await response.json())?.voices?.find(item => item?.category === 'premade')?.voice_id;
     if (!voiceId) throw new Error('there is no built-in voice to test with');

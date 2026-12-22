@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import { atomicWriteFile } from '../utils/atomicWrite.js';
 import { CANDIDATE_VOICE_GENDERS, DEFAULT_CANDIDATE_VOICE_GENDER, normalizeCandidateVoiceGender } from '../practiceCall/candidateVoice.js';
 
-export const PRACTICE_VOICE_GET_CHANNEL = 'interview-app:get-practice-voice';
-export const PRACTICE_VOICE_SET_CHANNEL = 'interview-app:set-practice-voice';
+const PRACTICE_VOICE_GET_CHANNEL = 'interview-app:get-practice-voice';
+const PRACTICE_VOICE_SET_CHANNEL = 'interview-app:set-practice-voice';
 
 export const practiceVoiceState = gender => ({ gender: normalizeCandidateVoiceGender(gender), choices: [...CANDIDATE_VOICE_GENDERS], default: DEFAULT_CANDIDATE_VOICE_GENDER });
 

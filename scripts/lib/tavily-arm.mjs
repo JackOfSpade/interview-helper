@@ -3,8 +3,8 @@
 // The key is read from the login keychain and only ever leaves here inside the MCP server URL.
 import { execFile as nodeExecFile } from 'node:child_process';
 
-export const TAVILY_KEYCHAIN_SERVICE = 'infinite-canvas-tavily-api-key';
-export const TAVILY_MCP_URL = 'https://mcp.tavily.com/mcp/';
+const TAVILY_KEYCHAIN_SERVICE = 'infinite-canvas-tavily-api-key';
+const TAVILY_MCP_URL = 'https://mcp.tavily.com/mcp/';
 export const TAVILY_RESEARCH_TOOLS = Object.freeze(['mcp__tavily__tavily_search', 'mcp__tavily__tavily_extract']);
 const SECURITY_BIN = '/usr/bin/security';
 

@@ -1,5 +1,5 @@
-// One shared view of what the Claude task worker is doing for each handoff. The
-// main process pushes snapshots; a closed dock neither asks nor listens.
+// One shared view of what the Claude task worker is doing for each request. The
+// main process pushes snapshots; with no subscriber the store neither asks nor listens.
 const LABEL_LIMIT = 160;
 const STEP_LIMIT = 12;
 const STATES = new Set(['queued', 'running', 'checking', 'retrying']);

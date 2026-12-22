@@ -69,12 +69,6 @@ const CONVERSATION_REALISM = [
 // (pauses at new lines and words, slower punctuation), and 400 ms a spoken word, so one spoken word covers about two typed characters.
 const WORK_PACE = 'Real pace: your hands write code the way a person composes it, about five to six characters a second on average (a forty-character line of code takes around seven seconds; a ten-line function of about two hundred and fifty characters around forty-five), and your voice speaks about two and a half words a second (a forty-word line takes around sixteen seconds). So when typing and talking go together, each spoken word covers about two typed characters: a line of twenty-five words lasts about ten seconds, which is about fifty-five characters of code, and ninety characters of code needs a line of about forty words.';
 
-/**
- * The prompt. `context` holds what the call already has: the brief (company, role, summary,
- * themes), the listing text, the career text, the submitted résumé and cover letter, the
- * candidate's name, the transcript with the interviewers' names, the open pad and the prepared
- * questions with their answers.
- */
 /** What the call already has, as the prompt sections both drafts carry (role, listing, documents, screen, pad, conversation). */
 function sourceSections(context = {}) {
   const brief = context.brief || {};
@@ -118,6 +112,12 @@ function sourceSections(context = {}) {
   ];
 }
 
+/**
+ * The prompt. `context` holds what the call already has: the brief (company, role, summary,
+ * themes), the listing text, the career text, the submitted résumé and cover letter, the
+ * candidate's name, the transcript with the interviewers' names, the open pad and the prepared
+ * questions with their answers.
+ */
 export function draftAnswerPrompt(context = {}) {
   const brief = context.brief || {};
   const name = String(context.candidateName || '').trim();

@@ -1,71 +1,9 @@
-// Pure helpers for the free-text answer format (a light Markdown subset). No React, no HTML.
-const BULLET_RE = /^([•*-]) (.*)$/u;
-const NUMBER_RE = /^\d+\. (.*)$/u;
+// Pure editing helpers for the free-text answer format (a light Markdown subset). No React, no HTML.
 const BULLET_PREFIX_RE = /^[•*-] /u;
 const NUMBER_PREFIX_RE = /^\d+\. /u;
 
-/** Splits text into paragraph / bullet-list / numbered-list blocks. */
-export function parseAnswer(text) {
-  const blocks = [];
-  let current = null;
-  for (const line of String(text ?? '').split(/\r?\n/u)) {
-    if (!line.trim()) { current = null; continue; }
-    const bullet = BULLET_RE.exec(line);
-    const number = bullet ? null : NUMBER_RE.exec(line);
-    const type = bullet ? 'bullets' : number ? 'numbers' : 'paragraph';
-    const item = bullet ? bullet[2] : number ? number[1] : line;
-    if (!current || current.type !== type) {
-      current = type === 'paragraph' ? { type, lines: [] } : { type, items: [] };
-      blocks.push(current);
-    }
-    (type === 'paragraph' ? current.lines : current.items).push(item);
-  }
-  return blocks;
-}
-
-/** Splits one line of text into plain / bold / italic spans. Unclosed markers stay literal. */
-export function parseInline(text) {
-  const source = String(text ?? '');
-  const spans = [];
-  let plain = '';
-  const flush = () => { if (plain) { spans.push({ text: plain }); plain = ''; } };
-  let i = 0;
-  while (i < source.length) {
-    if (source.startsWith('**', i)) {
-      const close = source.indexOf('**', i + 2);
-      if (close > i + 2) {
-        flush();
-        for (const inner of parseInline(source.slice(i + 2, close))) spans.push({ ...inner, bold: true });
-        i = close + 2;
-        continue;
-      }
-      plain += '**';
-      i += 2;
-      continue;
-    } else if (source[i] === '*' && i + 1 < source.length && !/\s/u.test(source[i + 1])) {
-      const close = source.indexOf('*', i + 1);
-      if (close > i + 1) {
-        flush();
-        spans.push({ text: source.slice(i + 1, close), italic: true });
-        i = close + 1;
-        continue;
-      }
-    }
-    plain += source[i];
-    i += 1;
-  }
-  flush();
-  return spans;
-}
-
-// Accepts (arg), (value, start, end, arg) or (arg, value, start, end); a lone argument returns the editor helper.
-function bind(args, apply, isArg) {
-  if (args.length <= 1) return (value, start, end) => apply(String(value ?? ''), start, end, args[0]);
-  if (isArg(args[0]) && typeof args[1] === 'string') return apply(args[1], args[2], args[3], args[0]);
-  return apply(String(args[0] ?? ''), args[1], args[2], args[3]);
-}
-
-function applyList(value, start, end, kind) {
+/** Bullets or numbers on every line the selection touches; removes them when all non-empty lines already have it. */
+export function toggleList(value, start, end, kind) {
   const prefixRe = kind === 'numbers' ? NUMBER_PREFIX_RE : BULLET_PREFIX_RE;
   const s = Math.max(0, Math.min(start, value.length));
   const e = Math.max(s, Math.min(end ?? s, value.length));
@@ -100,11 +38,6 @@ function applyList(value, start, end, kind) {
     return total + (inside >= oldLen ? newLen - oldLen : Math.min(inside, newLen) - inside);
   }, position);
   return { value: value.slice(0, blockStart) + out.join('\n') + value.slice(blockEnd), selectionStart: move(s), selectionEnd: move(e) };
-}
-
-/** Bullets or numbers on every line the selection touches; removes them when all non-empty lines already have it. */
-export function toggleList(...args) {
-  return bind(args, applyList, arg => arg === 'bullets' || arg === 'numbers');
 }
 
 /** Enter inside a list: continue it, or end it on an empty item. Null when the line is not a list item. */

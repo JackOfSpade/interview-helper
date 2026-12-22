@@ -1,4 +1,4 @@
-// What the dock says when Claude, which answers every AI task, cannot run.
+// What the status notice says when Claude, which answers every AI task, cannot run.
 // Only the stops the worker waits out are shown; any other failure is
 // retried quietly and is not worth a notice.
 export const CLAUDE_PAUSE_COPY = Object.freeze({
@@ -23,22 +23,6 @@ export function claudePauseNotice(status) {
 export function searchLimitNotice(status) {
   const reason = typeof status?.searchNotice === 'string' ? status.searchNotice.trim() : '';
   return reason ? { headline: 'Web search is limited', reason } : null;
-}
-
-// The limit kinds Claude reports, as the one or two words the dock and the
-// accounts panel put in a headline or a "Limited until …" line.
-const LIMIT_LABELS = Object.freeze({
-  five_hour: '5-hour',
-  seven_day: 'weekly',
-  seven_day_opus: 'weekly Opus',
-  seven_day_sonnet: 'weekly Sonnet',
-  seven_day_overage_included: 'extra usage',
-  overage: 'extra usage',
-});
-
-/** Pure: short label for a limitType; unknown or missing types read as plain usage. */
-export function claudeLimitLabel(limitType) {
-  return Object.hasOwn(LIMIT_LABELS, limitType) ? LIMIT_LABELS[limitType] : 'usage';
 }
 
 const LIMIT_HEADLINES = Object.freeze({

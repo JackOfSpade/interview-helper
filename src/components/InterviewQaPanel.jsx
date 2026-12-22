@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Redo2, Undo2 } from 'lucide-react';
 import { ClearAll, UndoClear, PractisedCount, CardForm, QaCard, buttonClass, inputClass } from './QaCards';
+import { newQaCard, requestQaChange, useQaChanges } from '../hooks/useQaChanges';
 
 const emptyQa = () => ({ company: { status: 'missing', company: '', cards: [], topics: [], foundationLinks: [] } });
 
@@ -14,7 +15,7 @@ function QaSection({ section, company, foundationLinks, mutate, busy, readOnly }
       consequence="Another interview for the same posting loses them too. The next Prepare writes this tab again." /><button type="button" className={buttonClass} disabled={busy || readOnly || adding} onClick={() => setAdding(true)}>Add card</button></div></div>
     {!section.cards.length && <p className="text-xs text-white/60">No cards yet.</p>}
     {!section.cards.length && <UndoClear count={section.undoCount} disabled={busy || readOnly} onUndo={() => mutate('undoClear', scope)} />}
-    {adding && <CardForm scope={scope} card={{ scope, question: '', answer: '', origin: 'user', source: null, author: 'user', status: 'empty' }} busy={busy || readOnly}
+    {adding && <CardForm scope={scope} card={newQaCard(scope)} busy={busy || readOnly}
       onCancel={() => setAdding(false)} onSave={async draft => { await mutate('add', scope, draft); setAdding(false); }} />}
     {section.cards.map(card => <QaCard key={card.id} card={card} scope={scope} company={company} links={[]} mutate={mutate} busy={busy} readOnly={readOnly} />)}
     {foundationLinks.length > 0 && <div className="space-y-1 border-t border-white/10 pt-2 text-xs text-white/60" aria-label="Asked here before">
@@ -75,11 +76,10 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState('company');
   const [generalCount, setGeneralCount] = useState(null);
-  const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
-  const mutating = useRef(false);
+  const { busy, change, skipReload, missedReloads } = useQaChanges({ busyMessage: 'Q&A is busy. Try again in a moment.', blocked: disabled, onStart: () => { sequence.current += 1; setLoading(false); } });
   const reload = useCallback(async () => {
-    if (!window.electronAPI?.loadInterviewQa || mutating.current) return;
+    if (!window.electronAPI?.loadInterviewQa || skipReload()) return;
     const request = ++sequence.current;
     setLoading(true); setError('');
     try {
@@ -89,7 +89,7 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
       if (request === sequence.current) setQa({ ...reply, company: { ...reply.company, topics: Array.isArray(reply.company.topics) ? reply.company.topics : [] } });
     } catch (failure) { if (request === sequence.current) setError(failure?.message || 'Could not load Q&A. Try again.'); }
     finally { if (request === sequence.current) setLoading(false); }
-  }, [bundleArtifactId, jobUrl, nodeId, snapshotId]);
+  }, [bundleArtifactId, jobUrl, nodeId, skipReload, snapshotId]);
   const generalSequence = useRef(0);
   const reloadGeneral = useCallback(async () => {
     if (!window.electronAPI?.loadGeneralQa) return;
@@ -111,19 +111,11 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     // A Prepare or a General Generate that finished, for any interview, this one or one no longer on screen.
     const unsubscribe = window.interviewAppAPI?.onInterviewQaChanged?.(() => { void reload(); void reloadGeneral(); });
     return () => { clearTimeout(initial); sequence.current += 1; generalSequence.current += 1; unsubscribe?.(); window.removeEventListener('interview-qa-changed', changed); window.removeEventListener('general-qa-changed', generalChanged); window.removeEventListener('focus', onFocus); };
-  }, [nodeId, reload, reloadGeneral, refreshKey]);
-  const guarded = async (run) => {
-    if (disabled || mutating.current) throw new Error('Q&A is busy. Try again in a moment.');
-    mutating.current = true; sequence.current += 1; setLoading(false); setBusy(true);
-    try { await run(); } finally { mutating.current = false; setBusy(false); }
-  };
-  const mutate = (operation, scope, card) => guarded(async () => {
+  }, [nodeId, reload, reloadGeneral, refreshKey, missedReloads]);
+  const mutate = (operation, scope, card) => change(async () => {
     const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', undoClear: 'undoClearInterviewQaCards', rewrite: 'rewriteInterviewQaAnswer', keyPoints: 'makeInterviewQaKeyPoints', undo: 'undoInterviewQa', redo: 'redoInterviewQa' }[operation];
-    if (!window.electronAPI?.[method]) throw new Error('Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card });
-    const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
-    if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
-    if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
+    const args = operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' || operation === 'keyPoints' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card };
+    const reply = await requestQaChange(method, args, operation, 'Q&A editing is unavailable in this app version.');
     // An edit reply carries no counts: keep the ones already shown.
     setQa(previous => {
       const counts = new Map(previous[scope].cards.map(item => [item.id, item.practiced]));
@@ -133,8 +125,8 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     // Other interviews reload the shared sets; local edits use the
     // authoritative returned section instead of a second, racing read.
     window.dispatchEvent(new window.CustomEvent('interview-qa-changed', { detail: { nodeId, scope } }));
-  }).then(() => (operation === 'undoClear' ? reload() : undefined));
-  const mutateTopic = (operation, value) => guarded(async () => {
+  }, { wait: operation === 'save' }).then(() => (operation === 'undoClear' ? reload() : undefined));
+  const mutateTopic = (operation, value) => change(async () => {
     const method = { add: 'addInterviewQaTopic', delete: 'deleteInterviewQaTopic', clear: 'clearInterviewQaTopics', undoClear: 'undoClearInterviewQaTopics' }[operation];
     if (!window.electronAPI?.[method]) throw new Error('Topic editing is unavailable in this app version.');
     const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' ? { nodeId } : operation === 'add' ? { nodeId, text: value } : { nodeId, topicId: value });

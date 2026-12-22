@@ -1,4 +1,4 @@
-// Opt-in shadow measurement: re-asks a real worker or Q&A prompt on DeepSeek
+// Opt-in shadow measurement: re-asks a real interview prompt on DeepSeek
 // after Claude has answered, and records whether the shadow answer would have
 // been accepted. Off unless INFINITE_CANVAS_SHADOW_OFFLOAD and an absolute
 // INFINITE_CANVAS_SHADOW_DIR are both set. It never blocks or fails the real call.

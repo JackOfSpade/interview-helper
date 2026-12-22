@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { runClaudeSdkStage } from '../../electron/ipc/claudeApplicationSdkStage.js';
 import { CLAUDE_HANDOFF_SYSTEM_PROMPT, CLAUDE_STAGE_TIMEOUT_MS, claudeCliArgs } from '../../electron/ipc/claudeApplicationRunner.js';
-import { CLAUDE_TASK_PROFILES, profile } from '../../electron/ipc/claudeTaskProfiles.js';
 
 const SONNET = 'claude-sonnet-5-5';
 const OPUS = 'claude-opus-5-5';
@@ -57,7 +56,7 @@ export default [
     async run() {
       const fake = fakeQuery();
       const value = await stage(fake.queryImpl);
-      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42, summaryCount: 0, summaryChars: 0, thinkingDisplay: 'summarized' });
+      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42 });
       const { prompt, options, closed } = fake.calls[0];
       assert.equal(prompt, 'private prompt');
       assert.equal(closed, true);
@@ -128,7 +127,7 @@ export default [
     async run() {
       const fake = fakeQuery([assistant(), result()]);
       const value = await stage(fake.queryImpl, { ultracode: false });
-      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42, summaryCount: 0, summaryChars: 0, thinkingDisplay: 'summarized' });
+      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42 });
       assert.deepEqual(fake.calls[0].options.settings, {});
     },
   },
@@ -163,23 +162,6 @@ export default [
       assert.equal(none[none.indexOf('--tools') + 1], '');
       assert.equal(none[none.indexOf('--allowedTools') + 1], '');
       assert.equal(none.includes('--settings'), false);
-    },
-  },
-  {
-    name: 'claude task profiles: current profiles record no ultracode and profile() records only an explicit opt-in',
-    run() {
-      for (const [id, value] of Object.entries(CLAUDE_TASK_PROFILES)) {
-        assert.deepEqual(Object.keys(value), ['model', 'effort', 'tools'], `${id} gained a field`);
-        assert.equal('ultracode' in value, false, `${id} must not opt in to ultracode`);
-      }
-      assert.deepEqual(profile('haiku', 'low'), { model: 'haiku', effort: 'low', tools: '' });
-      assert.deepEqual(profile('opus', 'xhigh', 'WebSearch,WebFetch', {}), { model: 'opus', effort: 'xhigh', tools: 'WebSearch,WebFetch' });
-      const optedIn = profile('opus', 'xhigh', 'WebSearch', { ultracode: true });
-      assert.deepEqual(optedIn, { model: 'opus', effort: 'xhigh', tools: 'WebSearch', ultracode: true });
-      assert.equal(Object.isFrozen(optedIn), true);
-      // Ultracode is off unless a profile opts in, so an explicit false records nothing.
-      assert.deepEqual(profile('opus', 'xhigh', 'WebSearch', { ultracode: false }), { model: 'opus', effort: 'xhigh', tools: 'WebSearch' });
-      assert.equal('ultracode' in CLAUDE_TASK_PROFILES['job-scoring'], false);
     },
   },
   {
@@ -255,39 +237,6 @@ export default [
     },
   },
   {
-    name: 'claude SDK: awaits each readable summary before consuming the next message or completing',
-    async run() {
-      const entered = deferred();
-      const release = deferred();
-      const summaries = [];
-      let consumedAfterSummary = false;
-      let finished = false;
-      const fake = fakeQuery(async function* produce() {
-        yield assistant([{ type: 'thinking', thinking: SAFE_SUMMARY }]);
-        consumedAfterSummary = true;
-        yield assistant([{ type: 'thinking', thinking: 'Second summary.' }]);
-        yield assistant();
-        yield result();
-      });
-      const pending = stage(fake.queryImpl, { onThinkingSummary: async row => {
-        summaries.push(row);
-        if (summaries.length === 1) { entered.resolve(); await release.promise; }
-      } }).then(value => { finished = true; return value; });
-      await entered.promise;
-      assert.equal(finished, false);
-      assert.equal(consumedAfterSummary, false);
-      release.resolve();
-      const value = await pending;
-      assert.deepEqual(summaries, [
-        { text: SAFE_SUMMARY, model: SONNET, index: 1, thinkingDisplay: 'summarized' },
-        { text: 'Second summary.', model: SONNET, index: 2, thinkingDisplay: 'summarized' },
-      ]);
-      assert.equal(value.summaryCount, 2);
-      assert.equal(value.summaryChars, SAFE_SUMMARY.length + 'Second summary.'.length);
-      assert.equal(value.text, 'answer');
-    },
-  },
-  {
     name: 'claude SDK: never reads signatures, redacted data, raw stream events or unrelated agent summaries',
     async run() {
       const summaryBlock = { type: 'thinking', thinking: SAFE_SUMMARY };
@@ -303,41 +252,9 @@ export default [
         assistant([{ type: 'thinking', thinking: 'PRIVATE AGENT DATA' }], OPUS, { agent_id: 'agent' }),
         assistant(), result(),
       ]);
-      const rows = [];
-      const value = await stage(fake.queryImpl, { onThinkingSummary: async row => { rows.push(row); } });
-      assert.equal(rows.length, 1);
-      assert.equal(value.summaryCount, 1);
-      assert.equal(JSON.stringify({ rows, value }).includes('PRIVATE'), false);
-    },
-  },
-  {
-    name: 'claude SDK: empty and unverified-model summaries are not logged',
-    async run() {
-      const fake = fakeQuery([
-        assistant([{ type: 'thinking', thinking: '   ' }]),
-        assistant([{ type: 'thinking', thinking: 'unverified summary' }], undefined, { message: { content: [{ type: 'thinking', thinking: 'unverified summary' }] } }),
-        assistant(), result(),
-      ]);
-      const rows = [];
-      const value = await stage(fake.queryImpl, { onThinkingSummary: async row => { rows.push(row); } });
-      assert.equal(rows.length, 0);
-      assert.equal(value.summaryCount, 0);
-    },
-  },
-  {
-    name: 'claude SDK: summary log failures terminate the query without returning a partial answer',
-    async run() {
-      let continued = false;
-      const fake = fakeQuery(async function* produce() {
-        yield assistant([{ type: 'thinking', thinking: SAFE_SUMMARY }]);
-        continued = true;
-        yield assistant(); yield result();
-      });
-      const error = await rejected(stage(fake.queryImpl, { onThinkingSummary: async () => { throw new Error('disk full'); } }), 'CLAUDE_LOG_ERROR');
-      assert.equal(continued, false);
-      assert.equal(fake.calls[0].closed, true);
-      assert.equal(error.detail.cause, 'disk full');
-      assert.equal('result' in error, false);
+      const value = await stage(fake.queryImpl);
+      assert.equal(JSON.stringify(value).includes('PRIVATE'), false);
+      assert.equal(JSON.stringify(value).includes(SAFE_SUMMARY), false);
     },
   },
   {
@@ -347,13 +264,10 @@ export default [
         assistant([{ type: 'thinking', thinking: SAFE_SUMMARY }]),
         result({ is_error: true, result: 'API Error: overloaded', api_error_status: 503, errors: ['Try again later'] }),
       ]);
-      const rows = [];
-      const error = await rejected(stage(fake.queryImpl, { onThinkingSummary: async row => { rows.push(row); } }), 'CLAUDE_ERROR');
-      assert.equal(rows.length, 1);
+      const error = await rejected(stage(fake.queryImpl), 'CLAUDE_ERROR');
       assert.equal(error.result, 'API Error: overloaded');
       assert.equal(error.detail.apiErrorStatus, 503);
       assert.deepEqual(error.detail.errors, ['Try again later']);
-      assert.equal(error.detail.summaryCount, 1);
       assert.equal(JSON.stringify(error).includes(SAFE_SUMMARY), false);
     },
   },
@@ -612,36 +526,11 @@ export default [
     },
   },
   {
-    name: 'claude SDK: cancellation during a summary write prevents later answer consumption',
+    name: 'claude SDK: the output cap measures UTF-8 bytes of thinking text too',
     async run() {
-      const controller = new AbortController();
-      const entered = deferred();
-      const release = deferred();
-      let continued = false;
-      const fake = fakeQuery(async function* produce() {
-        yield assistant([{ type: 'thinking', thinking: SAFE_SUMMARY }]);
-        continued = true;
-        yield assistant(); yield result();
-      });
-      const pending = stage(fake.queryImpl, { signal: controller.signal, onThinkingSummary: async () => { entered.resolve(); await release.promise; } });
-      const observed = rejected(pending, 'CLAUDE_CANCELLED');
-      await entered.promise;
-      controller.abort();
-      await observed;
-      release.resolve();
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(continued, false);
-      assert.equal(fake.calls[0].closed, true);
-    },
-  },
-  {
-    name: 'claude SDK: the output cap measures UTF-8 bytes before any oversized summary is logged',
-    async run() {
-      let logged = false;
       const fake = fakeQuery([assistant([{ type: 'thinking', thinking: 'é'.repeat(8 * 1024 * 1024 + 1) }])]);
-      const error = await rejected(stage(fake.queryImpl, { onThinkingSummary: async () => { logged = true; } }), 'CLAUDE_ERROR');
+      const error = await rejected(stage(fake.queryImpl), 'CLAUDE_ERROR');
       assert.match(error.message, /16 MB/u);
-      assert.equal(logged, false);
       assert.equal(fake.calls[0].closed, true);
       assert.equal('result' in error, false);
     },
@@ -665,7 +554,7 @@ export default [
       const value = await stage(fake.queryImpl, { onActivity: () => { activity += 1; } });
       assert.equal(fake.calls[0].options.includePartialMessages, true);
       assert.equal(activity, 5);
-      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42, summaryCount: 0, summaryChars: 0, thinkingDisplay: 'summarized' });
+      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42 });
     },
   },
   {
@@ -676,7 +565,7 @@ export default [
       let calls = 0;
       const value = await stage(fake.queryImpl, { onActivity: () => { calls += 1; throw new Error('ui gone'); } });
       assert.equal(calls, 3);
-      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42, summaryCount: 0, summaryChars: 0, thinkingDisplay: 'summarized' });
+      assert.deepEqual(value, { text: 'answer', model: SONNET, durationMs: 42 });
     },
   },
   {

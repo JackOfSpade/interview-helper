@@ -3,7 +3,7 @@ import React, { useId, useRef, useState } from 'react';
 /** Tokens, not filesystem paths, cross this searchable Applied Jobs chooser. */
 const NONE_OPTION = { none: true, token: '__none__' };
 
-export function InterviewApplicationPicker({ nodeId, canvasFilePath = null, disabled, selectedLabel, hasSelection = false, onSelect, onClear }) {
+export function InterviewApplicationPicker({ nodeId, disabled, selectedLabel, hasSelection = false, onSelect, onClear }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -28,7 +28,7 @@ export function InterviewApplicationPicker({ nodeId, canvasFilePath = null, disa
     const request = ++sequence.current;
     try {
       if (!window.electronAPI?.listInterviewApplicationFolders) throw new Error('Application folders are unavailable.');
-      const reply = await window.electronAPI.listInterviewApplicationFolders({ nodeId, canvasFilePath });
+      const reply = await window.electronAPI.listInterviewApplicationFolders({ nodeId });
       if (reply?.success === false) throw new Error(reply.error || 'Could not list applications. Open the dropdown to retry.');
       if (request === sequence.current) setResult({ ...reply, folders: Array.isArray(reply?.folders) ? reply.folders : [] });
     } catch (failure) {
@@ -81,7 +81,7 @@ export function InterviewApplicationPicker({ nodeId, canvasFilePath = null, disa
         </li>)}
       </ul>
       {loading ? <p role="status" className="p-2 text-xs text-white/60">Loading applications…</p>
-        : !error && !options.length && <p role="status" className="p-2 text-xs text-white/60">{result.reason === 'canvas-unsaved' ? 'Save your canvas to list applications' : result.reason === 'folder-unset' ? 'Choose your Applied Jobs folder to list applications.' : result.reason === 'missing-root' ? 'The Applied Jobs folder could not be found. Choose it again.' : query.trim() && result.folders.length ? 'No matching applications.' : 'No application folders found under Applied Jobs.'}</p>}
+        : !error && !options.length && <p role="status" className="p-2 text-xs text-white/60">{result.reason === 'folder-unset' ? 'Choose your Applied Jobs folder to list applications.' : result.reason === 'missing-root' ? 'The Applied Jobs folder could not be found. Choose it again.' : query.trim() && result.folders.length ? 'No matching applications.' : 'No application folders found under Applied Jobs.'}</p>}
     </div>}
     {error && <p role="alert" className="mt-1 text-xs text-amber-500">{error}</p>}
   </div>;

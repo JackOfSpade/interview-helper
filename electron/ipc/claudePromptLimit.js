@@ -1,7 +1,7 @@
 // How large a prompt Claude Code can accept. Official limits, confirmed on
 // 2026-11-02 from the CLI's own modelUsage report: Opus, Sonnet and Haiku all
 // run with a 1,000,000-token window and a 128,000-token output limit.
-export const CLAUDE_CONTEXT_WINDOW_TOKENS = 1_000_000;
+const CLAUDE_CONTEXT_WINDOW_TOKENS = 1_000_000;
 export const CLAUDE_OUTPUT_TOKENS = 128_000;
 // The CLI's own system prompt took about 16,000 tokens when measured. The rest
 // of this reserve covers its growth, our appended instructions and any photos.
@@ -23,11 +23,4 @@ export function estimateClaudePromptTokens(...parts) {
 
 export function claudePromptTooLongMessage(tokens) {
   return `This AI request is too large for Claude: about ${tokens.toLocaleString('en-US')} tokens, and the limit is ${CLAUDE_PROMPT_TOKEN_BUDGET.toLocaleString('en-US')}.`;
-}
-
-/** Throw before a request Claude could only refuse. */
-export function assertClaudePromptFits(...parts) {
-  const tokens = estimateClaudePromptTokens(...parts);
-  if (tokens <= CLAUDE_PROMPT_TOKEN_BUDGET) return;
-  throw Object.assign(new Error(claudePromptTooLongMessage(tokens)), { code: CLAUDE_PROMPT_TOO_LONG });
 }

@@ -2,124 +2,19 @@
  * Pure, injectable conversation engine for the live practice-interview call.
  * No I/O: time, sessions, audio and voice are all injected. No word lists: decisions use counts, durations and the classifier.
  */
-import { SCREEN_CONTENT_MAX, SCREEN_TITLE_MAX, createReplyStreamParser, formatTurnMessage } from './interviewPracticeCallPrompt.js';
-import * as callPrompt from './interviewPracticeCallPrompt.js'; // formatWatchMessage and parseWatchDecision: read off the namespace so the engine loads whether or not they exist yet
+import { SCREEN_CONTENT_MAX, SCREEN_TITLE_MAX, createReplyStreamParser, formatTurnMessage, formatWatchMessage, parseWatchDecision } from './interviewPracticeCallPrompt.js';
 import { CUT_IN_OVERLAP_MS, fadeOutTail, firstSpeechSample, mixHeadInto, msSamples } from './practiceCall/audio/cutInMix.js';
+import { parseVerdict, repeatsRecentReaction, withoutSpeakerLabel } from './practiceCall/engine/backchannel.js';
+import { SHARE_GAP_MIN_MS, preparedQuestion, resolvePrepared, screenDelayMs } from './practiceCall/engine/preparedScreens.js';
+import { OVERLAP_LOOKBACK_MS, createRecognisedSpeech } from './practiceCall/engine/recognisedSpeech.js';
+import {
+  chatIdsOf, endsSentence, heardByMessage, heardChars, heardFor, joinPauseMs, lastSentenceOf, nameIndex, nonSpace,
+  sameWords, sentenceAt, sentenceBefore, spokenChars, stripAudioTags, tokens, unheardFor,
+} from './practiceCall/engine/spokenText.js';
+import { DEFAULT_CALL_THRESHOLDS } from './practiceCall/engine/thresholds.js';
 
-export const DEFAULT_CALL_THRESHOLDS = Object.freeze({
-  // How many recent quick reactions a new one must not repeat (see repeatsRecentReaction); 0 turns the guard off.
-  reactionGuard: 3,
-  speculateMs: 500,
-  commitMs: 1200,
-  interruptWords: 2,
-  interruptMs: 700,
-  silencePromptMs: 20000, // default patience after a reply that carries no <wait>
-  typingExpireMs: 6000,
-  padIdleMs: 12000, // the candidate stopped typing in the coding pad this long ago: the interviewer, who can see it, gets one look
-  padProgressMs: 25000, // while the pad keeps changing, the interviewer sees it this often (from the last time it had the text)
-  // The pad changed this recently when a candidate turn begins: they are still typing as they speak or just after. The
-  // wand types a key every 45 to 140 ms and a line end in under half a second; a person pausing to think stops longer.
-  // Heard 2026-11-22 (call-mwsri09o-h5eah0): the candidate said "I'll add that as a comment" and kept typing, and the
-  // interviewer, told nothing of it, asked about the half-typed code at once; the typing stopped and was never finished.
-  padTypingMs: 2500,
-  turnTimeoutMs: 20000,
-  classifierTimeoutMs: 2500,
-  voiceGateMs: 1200,
-  smartTurnHoldBelow: 0.5,
-  smartTurnTimeoutMs: 300,
-  holdSpeculateMs: 1500,
-  holdCommitMs: 2500,
-  // Smart Turn between smartTurnHoldBelow and this is an unsure "finished": the turn is looked at on the normal schedule
-  // but only commits unsureCommitMs after the vad end. Measured on call-mwqbzwjm-yv242w (2026-11-21): most mid-answer
-  // pauses scored 0.6 to 0.99, the real ends 0.96 and 0.99, so only a confident score keeps the 1.2 s commit.
-  smartTurnSureAbove: 0.85,
-  unsureCommitMs: 1800,
-  // After an "unfinished" verdict (<listen/>) at a turn end, the answer is looked at once more when the candidate has
-  // been quiet quietRelookMs from the vad end (never sooner than quietRelookMinGapMs after the verdict), the way an
-  // interviewer waits a beat and then takes the turn. Without it a wrong verdict waits for the 20 s silence check.
-  quietRelookMs: 3000,
-  quietRelookMinGapMs: 1000,
-  // That second look listened too: the candidate was plainly partway through, so the interviewer keeps waiting, and the
-  // first silence check comes this long after the vad end (sooner than silencePromptMs) unless it set its own <wait>.
-  listenCheckInMs: 10000,
-  floorBidAfterMs: 250,
-  resumeDelayMs: 250,
-  maxResumePauseMs: 1200,
-  maxPausedMs: 2500,
-  voiceNoteTimeoutMs: 150,
-  openerGraceMs: 400, // once the acknowledgement has begun to arrive, the deadline is put off by this much, once
-  openerDeadlineMs: 1500, // from the start of the turn: an acknowledgement not known by then is aborted and none is spoken
-  // Joining the acknowledgement and the reply. The reply's first sentence is flushed to the voice (spoken without
-  // waiting for more text, which the service otherwise does until it has about 8 words) only when the acknowledgement
-  // is about to run out: joinFlushLeadMs before its audio ends. When the reply is ready earlier, a natural pause is
-  // left after the acknowledgement (JOIN_PAUSE_MS, by how it ended), but only with at least joinGapMinLeadMs of the
-  // acknowledgement still to play, since the pause starts a new voice segment that must connect in time.
-  joinFlushLeadMs: 900,
-  joinGapMinLeadMs: 900,
-  // The quiet a colleague leaves after another interviewer stops, before speaking (a plain speaker switch inside one reply):
-  // the same two waits the engine itself keeps before answering the candidate (commitMs for a sure end, unsureCommitMs for an
-  // unsure one), measured from the end of the other's speech. Drawn uniformly per switch. In call-mwtb4q1v-9xcsen every hand-over
-  // had only the segment's own 0.18 to 0.38 s of trailing near-silence, which the owner heard as one mind: nobody knows when a
-  // colleague will finish. A cut-in is not given it, an interruption overlaps.
-  handoverQuietMinMs: 1200,
-  handoverQuietMaxMs: 1800,
-  // The candidate's voice (a sent chat message spoken on the call). Once this much of a line has been heard, the
-  // interviewer is asked whether a real interviewer would cut in, and again every cutInEveryMs after that, while at
-  // least cutInMinLeftMs of the line is still to come. A voice that has sent no audio by candidateVoiceStartMs (the
-  // tags and the first audio) has failed, and the message reaches the interviewer as typed text instead.
-  cutInFirstMs: 12000,
-  cutInEveryMs: 10000,
-  cutInMinLeftMs: 2500,
-  candidateVoiceStartMs: 15000,
-  // The interviewer cutting into the candidate's LIVE speech (the microphone): the first look comes once the answer has run
-  // cutInFirstMs, then one every cutInEveryMs while the candidate is still speaking. A person cannot stop at once, so for
-  // cutInYieldMs after such a cut-in starts playing, the candidate's trailing speech is never taken as an interruption of it.
-  cutInYieldMs: 2500,
-  // With a watcher session (sessions.watcher) the timed looks above are replaced by watcher checks: the first once the answer
-  // has run cutInFirstMs, then one at every breath and at least one every watchEveryMs while the candidate talks without a
-  // break, one at a time. A check not answered within watchTimeoutMs counts as <listen/>. A cut-in written while the
-  // candidate is mid-sentence is held to the next breath, at most cutInHoldMs; if more than cutInStaleWords words have been
-  // said since the look began, it is dropped unspoken and the watcher is asked again at once.
-  // Stale is judged in time, not words alone (a fast voice, the AI one included, says 12 words while the main writes its
-  // first sentence): the cut-in is stale once more than cutInStaleWords words AND more than cutInStaleMs have passed since the
-  // look began, or at once past cutInStaleHardWords words.
-  // When the main session declines a watcher cut-in (<listen/>), the watcher is not asked again for watchVetoBackoffMs
-  // (unless the candidate has said watchVetoWords more words), and its next message says B was asked and declined.
-  watchEveryMs: 2500,
-  watchVetoBackoffMs: 10000,
-  watchVetoWords: 40,
-  watchTimeoutMs: 2500,
-  cutInHoldMs: 1500,
-  cutInStaleWords: 12,
-  cutInStaleMs: 5000,
-  cutInStaleHardWords: 30,
-  // A cut-in the watcher timed for the end of the sentence waits at most this long for one to be heard, then comes in at
-  // the next breath.
-  cutInSentenceMaxMs: 5000,
-  // After a voice line heard whole, the first look waits up to this long (from the line's end) for the recogniser's
-  // final on its last words.
-  injectFinalWaitMs: 1200,
-  // The tone note of a line spoken in the candidate's voice (ear.voicedNote) is waited for at most this long.
-  voicedNoteWaitMs: 300,
-  // The candidate's voice injected into the microphone (the helper can mix it into the mic signal): the line is then
-  // the candidate speaking, not an app-played utterance. When an interviewer reply starts playing over such a line, the
-  // candidate stops the way a person does: after a reaction time drawn from candidateYieldMinMs..candidateYieldMaxMs,
-  // at the end of the word being said, with a short fade (candidateYieldFadeMs, also used for a pause or hang-up).
-  candidateYieldMinMs: 300,
-  candidateYieldMaxMs: 900,
-  candidateYieldFadeMs: 60,
-  // The wand's reply is written but no line of it has come (the window dropped it): its quiet pause ends this much later.
-  wandIdleMs: 5000,
-});
-
-/** The pause a speaker leaves after a line, by how the line ended: a full stop pauses longer than a comma. */
-export const JOIN_PAUSE_MS = Object.freeze({ '.': 450, '!': 450, '?': 550, '…': 650, ',': 220, ';': 300, ':': 300, '—': 280, '–': 280, '-': 280, other: 200 });
-/** The pause after a spoken line: its last letter-or-punctuation character decides; tags and closing quotes are skipped. */
-export function joinPauseMs(text) {
-  const tail = String(text ?? '').replace(/\[[^\]]*\]/g, ' ').replace(/['"”’)\]\s]+$/u, '');
-  const last = tail.endsWith('...') ? '…' : tail.slice(-1);
-  return JOIN_PAUSE_MS[last] ?? JOIN_PAUSE_MS.other;
-}
+export { JOIN_PAUSE_MS, joinPauseMs } from './practiceCall/engine/spokenText.js';
+export { DEFAULT_CALL_THRESHOLDS };
 
 // Fallback if the helper never reports `cancelled` for a stopped utterance.
 const CANCEL_WAIT_MS = 500;
@@ -136,22 +31,14 @@ const LIVE_LOOK_RETRY_MS = 1000;
 // A question was practised once this much followed it; fewer words is a greeting, a "say that again?" or nothing.
 const ANSWER_MIN_WORDS = 15;
 const ANSWER_MIN_PAD_CHARS = 20;
-// Starting to share takes a moment (finding the window, clicking share); swapping what is already shared is quick.
-const SCREEN_FIRST_DELAY = { minMs: 2000, maxMs: 20000, defaultMs: 6000 };
-const SCREEN_SWAP_DELAY = { minMs: 0, maxMs: 3000, defaultMs: 400 };
-// A share that takes this long to set up is real silence in the interviewer's speech: a person busy finding the
-// document stays quiet. The voice synthesises the text after the tag as its own segment, so nothing is ever cut.
-const SHARE_GAP_MIN_MS = 1000;
 // A written pause (<pause s="4"/>) is silence the lead chose: kept within what a call can plausibly hold.
 const PAUSE_MIN_MS = 300;
 const PAUSE_MAX_MS = 15000;
 const PAD_TEXT_CAP = 20000;
 const FINISH_SLACK_MS = 3000;
-const OVERLAP_LOOKBACK_MS = 250;
 // After a resume that kept a half-finished answer open: how long the candidate has to take up the sentence again before
 // what they said is answered as it stands. A person pressing the key needs a moment to start speaking.
 const HELD_ANSWER_RESUME_MS = 4000;
-const SPLIT_TAIL = '/tail'; // the id of the second part of a segment storeSegment split
 // A recognised segment belongs to an injected line when its middle falls inside the line's playback, give or take these.
 const INJECTED_MATCH_EARLY_MS = 300;
 const INJECTED_MATCH_LATE_MS = 800;
@@ -164,6 +51,8 @@ const WAIT_MIN_S = 6;
 const STATEMENT_WAIT_MIN_S = 3;
 const WAIT_MAX_S = 300;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const isCancel = error => error?.name === 'AbortError' || error?.code === 'CANCELLED';
+const attempt = fn => { try { return fn(); } catch { return undefined; } };
 
 // Joining it to the reply: an acknowledgement word not yet voiced is counted at this (measured 2026-11-19 on the real
 // voices: 13 clips, 320 to 470 ms a word, median about 390), the near-silence after its last word at this until known,
@@ -177,7 +66,6 @@ const INJECT_FINAL_REACH_MS = 800; // a final ending this close to a line's end 
 const INJECT_CUT_TAIL_MS = 1000; // a word that began this near a line's cut can be the line's own next word, broken off
 const INJECT_FINAL_POLL_MS = 80; // a candidate-voice line that finished this near a vad end is what that end was
 const RECENT_REACTIONS = 4; // spoken quick reactions kept for the opener message
-const SUPERSEDE_COVER = 0.9; // share of a volatile result's range a newer result must cover to replace it
 // What to do about a quiet candidate is the interviewer's choice at every check-in (wait on, speak, check the line, offer
 // to rearrange, end the call). These two limits are only a backstop so a dead call cannot run on whatever the model says,
 // set well above what a person would do: eight unanswered check-ins, or ten minutes without the candidate saying a word.
@@ -185,114 +73,6 @@ const SUPERSEDE_COVER = 0.9; // share of a volatile result's range a newer resul
 // in words; only a quiet that outlasts that ends it.
 const MAX_SILENCE_CHECKS = 8;
 const MAX_SILENCE_MS = 10 * 60 * 1000;
-const nonSpace = text => String(text ?? '').replace(/\s/g, '').length; // the overlay position unit: whitespace never counts
-const tokens = value => String(value ?? '').split(/\s+/).filter(Boolean);
-// v4 audio tags such as [laughs] or [sighs] are spoken by the voice but never shown in captions or heard text.
-// Delivery tags are free-form ("[warm, faint amusement]"), so anything short in square brackets is one.
-const AUDIO_TAG = /\[[^[\]\n]{1,80}\]/g;
-const stripAudioTags = value => String(value ?? '').replace(AUDIO_TAG, ' ').replace(/\s+/g, ' ').trim();
-// Control positions are compared in letters and digits only, with delivery tags removed from both the
-// sentence text and the voice's timed words: the voice reports tags as words (or glued to a word), and
-// punctuation or spelling can differ between the text sent and the words timed, so raw characters drift.
-const spokenChars = value => String(value ?? '').replace(AUDIO_TAG, '').replace(/[^\p{L}\p{N}]/gu, '').length;
-const isCancel = error => error?.name === 'AbortError' || error?.code === 'CANCELLED';
-const attempt = fn => { try { return fn(); } catch { return undefined; } };
-
-function parseVerdict(value) {
-  const first = tokens(value)[0] || '';
-  return first.toLowerCase().replace(/[^a-z]/g, '') === 'interruption' ? 'interruption' : 'acknowledgement';
-}
-
-/**
- * Words of `reply` whose end time is at or before the playback position. A delivery tag of several words
- * ("[slightly amused]") is timed as several words, so one only partly heard is dropped, not shown as "[slightly".
- */
-function heardFor(reply, positionMs) {
-  return reply.words.filter(word => word.endMs <= positionMs).map(word => word.word).join(' ').replace(/\[[^[\]\n]{0,80}$/, '');
-}
-
-/** The chat ids of the sent messages a candidate-voice line was made from (messages without one are left out). */
-function chatIdsOf(texts) {
-  return (texts || []).map(entry => entry?.chatId).filter(id => typeof id === 'string' && id);
-}
-
-/**
- * A voice line cut short, message by message: the sent messages it was made of, each with the words of it that
- * were heard (word counts, since the heard text is the voice's timed words with tags removed). Messages heard
- * whole are left out; one never reached has heard ''. Only messages with a chat id are listed.
- */
-function heardByMessage(texts, heard) {
-  let left = tokens(heard).length;
-  const out = [];
-  for (const entry of texts || []) {
-    const words = tokens(entry.text);
-    const take = Math.min(left, words.length);
-    left -= take;
-    if (take < words.length && entry.chatId) out.push({ chatId: entry.chatId, heard: words.slice(0, take).join(' ') });
-  }
-  return out;
-}
-
-const UNHEARD_MAX = 700;
-
-/**
- * What the interviewer had written for a cut-off reply but the candidate never heard, so the next
- * reply can pick the thread up from the right place. Empty when the heard part cannot be lined up
- * with the written text.
- */
-function unheardFor(reply) {
-  const squeeze = value => stripAudioTags(String(value ?? '')).replace(/\s+/g, ' ').trim();
-  const full = squeeze((reply?.parts || []).join(' '));
-  const heard = squeeze(reply?.heardText);
-  if (!full || !full.startsWith(heard)) return '';
-  const rest = full.slice(heard.length).trim();
-  return rest.length > UNHEARD_MAX ? `${rest.slice(0, UNHEARD_MAX).trimEnd()}…` : rest;
-}
-
-/**
- * Spoken letters and digits in the words of `reply` that have ended by the playback position. Tags add none: the
- * voice times a tag of several words ("[slightly amused]") as several words, so the brackets are followed across
- * words. Counting each word on its own let those letters through, and in call-mwq2lkdo-jz4w5m (2026-11-21) a share
- * was set up one phrase early: the screen came up before "One moment." instead of after it.
- */
-function heardChars(reply, positionMs) {
-  let total = 0;
-  let inTag = false;
-  for (const word of reply.words) {
-    if (word.endMs > positionMs) continue;
-    for (const char of String(word.word ?? '')) {
-      if (char === '[') inTag = true;
-      else if (char === ']') inTag = false;
-      else if (!inTag && /[\p{L}\p{N}]/u.test(char)) total += 1;
-    }
-  }
-  return total;
-}
-
-/** The sentence being spoken at a playback position, judged from word counts. */
-function sentenceIndexAt(reply, positionMs) {
-  if (!reply.parts.length) return -1;
-  const index = reply.words.findIndex(word => word.endMs > positionMs);
-  if (index < 0) return reply.parts.length - 1;
-  let seen = 0;
-  for (let at = 0; at < reply.parts.length; at += 1) {
-    seen += tokens(reply.parts[at]).length;
-    if (index < seen) return at;
-  }
-  return reply.parts.length - 1;
-}
-
-function sentenceAt(reply, positionMs) {
-  const at = sentenceIndexAt(reply, positionMs);
-  return at < 0 ? '' : reply.parts[at];
-}
-
-/** The sentence heard just before the one being spoken ('' when there is none). */
-function sentenceBefore(reply, positionMs) {
-  const at = sentenceIndexAt(reply, positionMs);
-  return at > 0 ? reply.parts[at - 1] : '';
-}
-
 /** "just now", "about 3 minutes ago": how long ago the missed ring was, the way a person would put it. */
 function agoWords(agoMs) {
   const seconds = Math.max(0, Number(agoMs) || 0) / 1000;
@@ -324,14 +104,14 @@ export function createPracticeCallEngine({
   candidateVoice = null,
   random = Math.random, // seam for tests: the candidate's reaction time before yielding to an interviewer
   handoverRandom = Math.random, // seam for tests: the quiet between two interviewers (its own seam, so `random` draws stay where tests count on them)
-  formatWatch = callPrompt.formatWatchMessage, // seams for tests: the watcher check message and the reading of its decision
-  parseWatch = callPrompt.parseWatchDecision,
+  formatWatch = formatWatchMessage, // seams for tests: the watcher check message and the reading of its decision
+  parseWatch = parseWatchDecision,
 }) {
   const th = { ...DEFAULT_CALL_THRESHOLDS, ...thresholds };
   const live = { opener: sessions.opener, main: sessions.main, classifier: sessions.classifier, watcher: sessions.watcher };
   const watcherOn = !!sessions.watcher; // the watcher decides when the interviewer cuts into live speech; without it the timed looks run
   const transcript = [];
-  const segments = new Map();
+  const speech = createRecognisedSpeech(); // the candidate's recognised sentences
   const handles = new Set();
   const named = { spec: null, commit: null, quietRelook: null, silence: null, typing: null, padIdle: null, padTyping: null, liveLook: null, watch: null };
   const watch = { running: false, token: 0, controller: null, lastStartAt: null, again: false, restart: null, veto: null, padSeen: null, screenSeen: null }; // the watcher's checks: one at a time; veto: the main's last <listen/> to a cut-in of this answer; padSeen: the pad text the watcher last received
@@ -341,8 +121,6 @@ export function createPracticeCallEngine({
   let offset = null; // clock ms minus helper ms (max seen in the first OFFSET_WINDOW_MS of events, then frozen)
   let offsetSince = null;
   let turnStartMs = -Infinity;
-  let volatileClampedTurn = null; // the turn start a 'volatile-clamped' event was last sent for: one per turn
-  let speechSplit = null; // where a new answer begins inside a sentence the recogniser is still hearing (splitSpeech)
   // Pasted pictures the interviewer has not been sent yet: { mediaType, data, owesTurn } (owesTurn: sent with no words,
   // so no line of the candidate's will bring on the reply that looks at it).
   let pendingImages = [];
@@ -440,7 +218,6 @@ export function createPracticeCallEngine({
   let quietRelookUsed = false;
   let quietHint = null;
   let checkInAt = null; // clock ms of the earlier first silence check after the quiet look also listened
-  let generation = 0;
   // Panel calls only: who is on the call, who holds the floor (spoke last), and names not yet announced to the model.
   const speakers = panel && Array.isArray(panel.speakers) ? panel.speakers.map(item => ({ ...item })) : null;
   const leadId = panel?.leadId ?? 'A';
@@ -458,6 +235,8 @@ export function createPracticeCallEngine({
   const elapsed = () => (startedAt === null ? 0 : now() - startedAt - currentPauseMs());
   const rawElapsed = () => (startedAt === null ? 0 : now() - startedAt);
   const toClock = ms => (offset === null || ms === null || ms === undefined ? null : ms + offset);
+  /** Clock ms since a helper-timeline moment; 0 when it cannot be placed on the clock. */
+  const msSince = helperMs => Math.max(0, now() - (toClock(helperMs) ?? now()));
   // Only vad, level and playback events latch the offset: delivery delay only adds, so keep the max, then freeze.
   const noteHelperTime = atMs => {
     if (!Number.isFinite(atMs)) return;
@@ -495,8 +274,7 @@ export function createPracticeCallEngine({
   function candidateSpan(fromMs = turnStartMs) {
     let start = null;
     let end = null;
-    for (const item of segments.values()) {
-      if (!(item.startMs >= fromMs)) continue;
+    for (const item of speech.since(fromMs)) {
       if (start === null || item.startMs < start) start = item.startMs;
       if (Number.isFinite(item.endMs) && (end === null || item.endMs > end)) end = item.endMs;
     }
@@ -519,10 +297,7 @@ export function createPracticeCallEngine({
     return `${entry.channel === 'chat' && !entry.voiced ? 'Candidate (typed in chat)' : 'Candidate'}: '${entry.text}'`;
   };
 
-  function candidateText(fromMs = turnStartMs, keep = () => true) {
-    return [...segments.values()].filter(item => item.startMs >= fromMs && keep(item))
-      .sort((a, b) => a.startMs - b.startMs).map(item => item.text.trim()).filter(Boolean).join(' ');
-  }
+  const candidateText = (fromMs = turnStartMs, keep) => speech.text(fromMs, keep);
 
   /** The injected line being spoken now, as { startMs, text }: the words sent, up to what has been heard so far and a small margin. */
   function playingLine() {
@@ -549,7 +324,7 @@ export function createPracticeCallEngine({
     // Read once: each call builds a new object, and `used` tells lines apart by identity (call-mwu3jble: the watcher was
     // given the line being spoken once per recognised sentence of it, up to four times over).
     const playing = playingLine();
-    for (const item of [...segments.values()].filter(entry => entry.startMs >= fromMs).sort((a, b) => a.startMs - b.startMs)) {
+    for (const item of speech.since(fromMs).sort((a, b) => a.startMs - b.startMs)) {
       const said = item.text.trim();
       if (!said) continue;
       const mid = Number.isFinite(item.endMs) ? (item.startMs + item.endMs) / 2 : item.startMs;
@@ -731,7 +506,7 @@ export function createPracticeCallEngine({
     // words, which leaves the look on a cut-off sentence that only a later look can see past (found 2026-11-21: with
     // the mic muted the final never came, and the interviewer waited until the wand was pressed again).
     if (quietRelookUsed || (injectTurn && newestSegmentFinal()) || !(th.quietRelookMs > 0)) return;
-    const since = Math.max(0, now() - (toClock(lastVadEndMs) ?? now()));
+    const since = msSince(lastVadEndMs);
     arm('quietRelook', Math.max(th.quietRelookMinGapMs, th.quietRelookMs - since), onQuietRelook);
   }
 
@@ -746,19 +521,15 @@ export function createPracticeCallEngine({
     const text = candidateText();
     if (!text) return;
     quietRelookUsed = true;
-    quietHint = Math.round(Math.max(0, now() - (toClock(lastVadEndMs) ?? now())));
+    quietHint = Math.round(msSince(lastVadEndMs));
     emit({ type: 'quiet-relook', words: tokens(text).length, quietMs: quietHint });
     arm('spec', 0, onSpeculate);
     arm('commit', 0, onCommitDue);
   }
 
-  // A final often only adds punctuation and capitals to what was looked at: that is no new answer to look at.
-  const wordKey = text => tokens(text).map(word => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')).filter(Boolean).join(' ');
-  const sameWords = (a, b) => wordKey(a) === wordKey(b);
-
   function newestSegmentFinal() {
     let newest = null;
-    for (const item of segments.values()) if (item.startMs >= turnStartMs && (!newest || item.startMs >= newest.startMs)) newest = item;
+    for (const item of speech.since(turnStartMs)) if (!newest || item.startMs >= newest.startMs) newest = item;
     return !!newest?.final;
   }
 
@@ -771,7 +542,7 @@ export function createPracticeCallEngine({
     if (!newestSegmentFinal()) return false;
     const lineEndMs = injectedHeard.at(-1)?.endMs;
     if (!Number.isFinite(lineEndMs)) return true;
-    const ends = [...segments.values()].filter(item => item.startMs >= turnStartMs).map(item => item.endMs);
+    const ends = speech.since(turnStartMs).map(item => item.endMs);
     return ends.some(endMs => !Number.isFinite(endMs) || endMs >= lineEndMs - INJECT_FINAL_REACH_MS);
   }
 
@@ -806,10 +577,9 @@ export function createPracticeCallEngine({
   }
 
   function createReply({ immediate, greeting, typed, candidates, lastWordAt, respeculated, specTokens, handover = false }) {
-    generation += 1;
     return {
       handover, absent: [], unknown: false, dropping: false, voiceFailed: false,
-      id: generation, utteranceId: newId(), immediate, greeting, typed, candidates, respeculated, specTokens,
+      utteranceId: newId(), greeting, typed, candidates, respeculated, specTokens,
       mainSentences: [], positionAt: null, startTimer: null, finishTimer: null, audioBytes: 0,
       commitDue: immediate, committed: false, done: false, silent: false, gotAudio: false,
       buffered: [], words: [], parts: [], chats: [], controls: [], deliveredControls: 0, padSnapshot: null, pictures: [], endCall: false,
@@ -819,9 +589,9 @@ export function createPracticeCallEngine({
       openerSettled: greeting, noteSettled: true, mainStarted: false, voiceNote: '', ackText: '', openerTimer: null,
       ctl: { opener: new AbortController(), main: new AbortController(), voice: new AbortController() },
       stream: null, sampleRate: null, entry: null, heardText: undefined,
-      wait: null, heldPause: null, textSinceGap: false, unknownScreens: [], heldTurn: false, checkIn: false, padProgress: false, segChars: 0, parserChars: 0, parserSeg: 0, namedAt: {}, heldOvers: [], gapParserChars: 0, heldTag: '', openerChars: 0, openerInSegment: false, joinFlushTimer: null, joinFlushAtGate: false, joinPauseMs: 0, overlayCaptions: [], overlaysSent: [], overlayStarts: [], overlaysShown: 0,
+      wait: null, heldPause: null, textSinceGap: false, unknownScreens: [], heldTurn: false, checkIn: false, padProgress: false, segChars: 0, parserChars: 0, parserSeg: 0, namedAt: {}, heldOvers: [], gapParserChars: 0, heldTag: '', openerChars: 0, openerInSegment: false, joinFlushTimer: null, joinFlushAtGate: false, joinPauseMs: 0, overlayCaptions: [], overlayStarts: [], overlaysShown: 0,
       asked: [], writer: null, tagged: null, taggedCutIn: false, partSpeakers: [], speakerStarts: [], shownSpeaker: null,
-      positionMs: 0, playbackStarted: false, shownInOrder: null, cancelTimer: null, boundaryAfter: [], cancelWait: null, afterCancel: null,
+      positionMs: 0, playbackStarted: false, audioPaused: false, shownInOrder: null, cancelTimer: null, boundaryAfter: [], cancelWait: null, afterCancel: null,
       used: { acks: 0, interruption: null, notSpoken: false },
       spec: { at: now(), lastWordAt, openerFirstDeltaMs: null, mainFirstSentenceMs: null, firstAudioAt: null },
     };
@@ -917,6 +687,8 @@ export function createPracticeCallEngine({
       current = null;
       abortReply(reply);
       emit({ type: 'error', code: 'voice-open-failed' });
+      // A pad look is still due after a failure, so armSilence would begin it again at once, and again: let this one go.
+      if (reply.padProgress) padDirty = false;
       setPhase('listening');
       armSilence();
       return reply;
@@ -957,7 +729,7 @@ export function createPracticeCallEngine({
       // On a Smart Turn hold the gate is re-armed at max(voiceGateMs, holdSpeculateMs) from the vad end, so a held turn
       // never reaches its held commit with the text still gated (which would commit a reply the voice never spoke).
       const gateMs = heldTurn ? Math.max(th.voiceGateMs, th.holdSpeculateMs) : th.voiceGateMs;
-      const since = Math.max(0, now() - (toClock(lastVadEndMs) ?? now()));
+      const since = msSince(lastVadEndMs);
       reply.gateTimer = schedule(gateMs - since, () => { reply.gateTimer = null; openGate(reply); });
     }
     // The main message waits for the acknowledgement's words (so the reply never repeats it) and, on a spoken
@@ -978,7 +750,8 @@ export function createPracticeCallEngine({
       reply.openerTimer = schedule(th.openerDeadlineMs, openerDue);
       runOpener(reply);
     }
-    if (!reply.noteSettled) { if (voicedNote) awaitVoicedNote(reply, voicedNote); else requestVoiceNote(reply); }
+    // A line in the candidate's voice already has its note on the way (ear.voicedNote); spoken words ask for one now.
+    if (!reply.noteSettled) { if (voicedNote) awaitNote(reply, voicedNote, th.voicedNoteWaitMs); else requestVoiceNote(reply); }
     else maybeStartMain(reply);
     return reply;
   }
@@ -1019,35 +792,23 @@ export function createPracticeCallEngine({
     if (typeof ear?.voiceNote !== 'function') { reply.noteSettled = true; maybeStartMain(reply); return; }
     const startMs = Number.isFinite(turnStartMs) ? turnStartMs : 0;
     const endMs = Number.isFinite(lastVadEndMs) ? lastVadEndMs : startMs;
-    let settled = false;
-    let timer = null;
-    const settle = note => {
-      if (settled) return;
-      settled = true;
-      unschedule(timer);
-      if (current !== reply) return; // generation fence: a stale note never reaches a newer turn
-      reply.voiceNote = typeof note === 'string' ? note.trim() : '';
-      reply.noteSettled = true;
-      maybeStartMain(reply);
-    };
-    timer = schedule(th.voiceNoteTimeoutMs, () => settle(null));
-    Promise.resolve().then(() => ear.voiceNote({ startMs, endMs })).then(settle, () => settle(null));
+    awaitNote(reply, Promise.resolve().then(() => ear.voiceNote({ startMs, endMs })), th.voiceNoteTimeoutMs);
   }
 
-  /** A line spoken in the candidate's voice: its tone note, if the ear gives one within voicedNoteWaitMs, else none. */
-  function awaitVoicedNote(reply, pending) {
+  /** The reply's tone note, if `pending` gives one within `waitMs`, else none; then the main session may start. */
+  function awaitNote(reply, pending, waitMs) {
     let settled = false;
     let timer = null;
     const settle = note => {
       if (settled) return;
       settled = true;
       unschedule(timer);
-      if (current !== reply) return;
+      if (current !== reply) return; // a stale note never reaches a newer turn
       reply.voiceNote = typeof note === 'string' ? note.trim() : '';
       reply.noteSettled = true;
       maybeStartMain(reply);
     };
-    timer = schedule(th.voicedNoteWaitMs, () => settle(null));
+    timer = schedule(waitMs, () => settle(null));
     Promise.resolve(pending).then(settle, () => settle(null));
   }
 
@@ -1298,14 +1059,6 @@ export function createPracticeCallEngine({
     else reply.voiceQueue.push({ overlay: request });
   }
 
-  /** Where a colleague's first name is said in a text, as a whole word written as a name (capital first); -1 when it is not. */
-  function nameIndex(text, member) {
-    const first = String(member?.name ?? '').trim().split(/\s+/u)[0];
-    if (!first || typeof text !== 'string') return -1;
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${first.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?![\\p{L}\\p{N}])`, 'u'); // case kept: "I will" never names a Will
-    return text.search(pattern);
-  }
-
   /** Whether the candidate already knows who a colleague is from earlier in the call: an interviewer named them, or they spoke a line of their own. */
   function introducedEarlier(id) {
     const member = castMember(id);
@@ -1394,29 +1147,6 @@ export function createPracticeCallEngine({
     queueGap(reply, delayMs, pendingChars);
   }
 
-  /** The prepared screen a reference names ("p1" is part 1, "p1.2" part 2), or null. */
-  function resolvePrepared(ref) {
-    const text = String(ref ?? '').trim();
-    const dot = text.lastIndexOf('.');
-    const numbered = dot > 0 && /^\d+$/.test(text.slice(dot + 1));
-    const key = numbered ? text.slice(0, dot) : text;
-    const index = numbered ? Number(text.slice(dot + 1)) : 1;
-    if (!prepared || !Object.hasOwn(prepared, key)) return null;
-    const part = prepared[key]?.parts?.[index - 1];
-    if (!part || typeof part.content !== 'string') return null;
-    // A picture or diagram made for this part during setup travels with it by id.
-    return { title: String(part.title ?? ''), content: part.content, ...(part.visual?.id ? { visualId: String(part.visual.id) } : {}) };
-  }
-
-  /** The plan question (1 or more) the prepared problem a reference names belongs to, or null. */
-  function preparedQuestion(ref) {
-    const text = String(ref ?? '').trim();
-    const dot = text.lastIndexOf('.');
-    const key = dot > 0 && /^\d+$/.test(text.slice(dot + 1)) ? text.slice(0, dot) : text;
-    const number = prepared && Object.hasOwn(prepared, key) ? prepared[key]?.question : null;
-    return Number.isInteger(number) && number >= 1 ? number : null;
-  }
-
   function noteUnknownScreen(reply, ref) {
     if (!reply.unknownScreens.includes(ref)) reply.unknownScreens.push(ref);
     if (reply.committed && !unknownScreens.includes(ref)) unknownScreens.push(ref);
@@ -1497,13 +1227,6 @@ export function createPracticeCallEngine({
     }
   }
 
-  /** How long a screen takes to set up, clamped to the range for a first share or a swap. */
-  function screenDelayMs(control, shown) {
-    const range = shown ? SCREEN_SWAP_DELAY : SCREEN_FIRST_DELAY;
-    const asked = Number.isFinite(control.delaySeconds) ? control.delaySeconds * 1000 : range.defaultMs;
-    return Math.round(Math.min(range.maxMs, Math.max(range.minMs, asked)));
-  }
-
   function deliverControls(reply) {
     while (reply.deliveredControls < reply.controls.length) deliverOneControl(reply);
   }
@@ -1544,7 +1267,8 @@ export function createPracticeCallEngine({
 
   /** Playback position now: extrapolated from the last position event while audio runs. */
   function livePosition(reply) {
-    const since = reply.positionAt === null ? 0 : Math.max(0, now() - reply.positionAt);
+    // Audio held by an overlap stands still.
+    const since = reply.positionAt === null || reply.audioPaused ? 0 : Math.max(0, now() - reply.positionAt);
     return reply.positionMs + since;
   }
 
@@ -1680,43 +1404,6 @@ export function createPracticeCallEngine({
     return reply.typed && control === 'listen' ? 'pass' : control;
   }
 
-  /**
-   * The opener model drifts into the same few reactions however it is told not to (found live on 2026-11-21: the same
-   * thanks three times running). The reaction writer is shown its recent reactions to avoid; this is the net under that.
-   * It needs no word list: a reaction is a repeat only when its opening (its first two words) is the opening of one of
-   * the last few, or when one of its sentences is, case and punctuation aside, a whole sentence of one of them. A word
-   * said minutes ago, or a word of the same family, is not a repeat: dropping those left the interviewer silent for
-   * seconds while the main reply was written (heard 2026-11-22 and 2026-11-23).
-   */
-  function repeatsRecentReaction(sentences) {
-    const count = Math.max(0, Math.floor(Number(th.reactionGuard) || 0));
-    const recent = count ? recentReactions.slice(-count) : [];
-    if (!recent.length) return false;
-    const key = line => wordKey(stripAudioTags(line));
-    const opening = line => key(line).split(' ').slice(0, 2).join(' ');
-    const sentencesOf = line => (String(line).match(/[^.!?\u2026]+[.!?\u2026]*/gu) || []).map(key).filter(Boolean);
-    const mine = sentences.flatMap(sentencesOf);
-    if (!mine.length) return false;
-    const head = opening(sentences.join(' '));
-    const said = new Set(recent.flatMap(item => sentencesOf(item.text)));
-    return (head !== '' && recent.some(item => opening(item.text) === head)) || mine.some(sentence => said.has(sentence));
-  }
-
-  /**
-   * A reaction written as a transcript line ("Oliver Bennett: Ah, right."), without the label: the opener model is shown
-   * what was said under people's names and copied that shape, and the name was spoken (call-mwuj4kjg). Only a name of
-   * someone on this call (whole, first or last) or "Interviewer" is taken off.
-   */
-  function withoutSpeakerLabel(line) {
-    const found = /^(\s*(?:\[[^\]]*\]\s*)?)([\p{L}][\p{L}\p{M}.'\u2019 -]{0,60}?)\s*:\s*/u.exec(line);
-    if (!found) return line;
-    const names = (speakers ?? []).flatMap(member => {
-      const whole = wordKey(member.name ?? '');
-      return [whole, whole.split(' ')[0], whole.split(' ').at(-1)];
-    });
-    return ['interviewer', ...names].includes(wordKey(found[2])) ? found[1] + line.slice(found[0].length) : line;
-  }
-
   async function runOpener(reply) {
     for (let tries = 0; ; tries += 1) {
       if (current !== reply || reply.openerSettled) return;
@@ -1728,7 +1415,7 @@ export function createPracticeCallEngine({
         if (current !== reply || reply.openerSettled) return;
         if (reply.spec.openerFirstDeltaMs === null) reply.spec.openerFirstDeltaMs = now() - reply.spec.at;
         const parser = createReplyStreamParser();
-        const head = parser.push(withoutSpeakerLabel(String(result?.text ?? '')));
+        const head = parser.push(withoutSpeakerLabel(String(result?.text ?? ''), speakers));
         const tail = parser.end();
         const control = controlFor(reply, tail.control ?? result?.control);
         if (control === 'listen') {
@@ -1747,7 +1434,7 @@ export function createPracticeCallEngine({
         // followed."), and the interviewer was silent 3.1 s instead of about 1.7 s while the main reply was written.
         const kept = [];
         for (const sentence of sentences) {
-          if (repeatsRecentReaction([...kept, sentence])) break;
+          if (repeatsRecentReaction([...kept, sentence], recentReactions, th.reactionGuard)) break;
           kept.push(sentence);
         }
         const keptText = kept.join(' ').trim();
@@ -1832,13 +1519,13 @@ export function createPracticeCallEngine({
             if (!absentAt(reply)) {
               let shown = item.screen;
               if (shown.ref !== undefined) {
-                const found = resolvePrepared(shown.ref);
+                const found = resolvePrepared(prepared, shown.ref);
                 if (!found) { noteUnknownScreen(reply, String(shown.ref)); continue; }
                 shown = { ...found, delaySeconds: shown.delaySeconds };
                 // A prepared problem belongs to a plan question, so showing it asks that question even when the reply
                 // left out its <asked> tag. Seen 2026-11-22 (call-mwsri09o-h5eah0): a colleague shared the exercise for
                 // a topic card with no tag, and the review listed the exercise as never asked.
-                const number = preparedQuestion(item.screen.ref);
+                const number = preparedQuestion(prepared, item.screen.ref);
                 if (number !== null && !reply.asked.includes(number) && !askedQuestions.includes(number)) {
                   reply.asked.push(number);
                   if (!Number.isInteger(reply.planNumber)) reply.planNumber = number;
@@ -1975,9 +1662,6 @@ export function createPracticeCallEngine({
     return fresh > th.cutInStaleHardWords || (fresh > th.cutInStaleWords && now() - reply.spec.at > th.cutInStaleMs);
   };
 
-  /** What was heard ends a sentence (a final or caption ending in . ? !). */
-  const endsSentence = value => /[.?!…]["'”’)\]]*$/u.test(String(value ?? '').trim());
-
   /**
    * The watcher chose when the person comes in (cutInInfo.when), from how they interrupt. "now": at the next breath, at
    * most cutInHoldMs. "sentence-end": once what was heard ends a sentence (a final ending in . ? ! during the hold, or a
@@ -2073,8 +1757,8 @@ export function createPracticeCallEngine({
   /** Clock time of the latest word end among this turn's candidate segments, else the vad end. */
   function lastWordClock() {
     let max = null;
-    for (const item of segments.values()) {
-      if (item.startMs >= turnStartMs && Number.isFinite(item.endMs) && (max === null || item.endMs > max)) max = item.endMs;
+    for (const item of speech.since(turnStartMs)) {
+      if (Number.isFinite(item.endMs) && (max === null || item.endMs > max)) max = item.endMs;
     }
     return toClock(max) ?? toClock(lastVadEndMs);
   }
@@ -2488,6 +2172,7 @@ export function createPracticeCallEngine({
 
   // ---- overlap, classifier, interruption ------------------------------------
   function boundaryDelay(reply) {
+    if (reply.audioPaused) return 0; // nothing is being spoken
     // Estimate the live position from the last position event, capped at the utterance length.
     const lastEnd = reply.words.reduce((max, item) => Math.max(max, item.endMs), 0);
     const estimate = livePosition(reply);
@@ -2680,12 +2365,16 @@ export function createPracticeCallEngine({
       }
       record.paused = true;
       record.pausedAt = now();
-      reply.positionMs = livePosition(reply);
-      reply.positionAt = now();
       unschedule(reply.finishTimer); // a paused utterance is not stalled
       reply.finishTimer = null;
-      attempt(() => audio.pause?.(reply.utteranceId));
-      emit({ type: 'playback', state: 'paused', utteranceId: reply.utteranceId });
+      // An earlier sound's pause may still hold it: this one then takes it over as it stands.
+      if (!reply.audioPaused) {
+        reply.positionMs = livePosition(reply);
+        reply.positionAt = now();
+        reply.audioPaused = true;
+        attempt(() => audio.pause?.(reply.utteranceId));
+        emit({ type: 'playback', state: 'paused', utteranceId: reply.utteranceId });
+      }
       record.maxPausedTimer = schedule(th.maxPausedMs, () => onMaxPaused(record));
       if (clearInterruption(record)) return stopFromOverlap(record);
       if (!record.speaking && tokens(overlapText(record)).length >= 1) classify(record, reply, overlapText(record));
@@ -2717,7 +2406,8 @@ export function createPracticeCallEngine({
 
   /** Put a paused utterance back on air and forget the overlap that paused it. */
   function resumePlayback(record, reply) {
-    record.paused = false;
+    if (record) record.paused = false;
+    reply.audioPaused = false;
     attempt(() => audio.resume?.(reply.utteranceId));
     emit({ type: 'playback', state: 'resumed', utteranceId: reply.utteranceId });
     reply.positionAt = now();
@@ -2729,6 +2419,7 @@ export function createPracticeCallEngine({
     if (!record.active || !record.paused) return;
     const reply = record.reply;
     if (!reply || current !== reply) { endOverlapRecord(record); return; }
+    if (!reply.audioPaused) return; // a later sound's verdict put the reply back on air
     if (tokens(overlapText(record)).length === 0 && !clearInterruption(record)) {
       // Only a wordless noise paused the reply and nothing followed it: carry on speaking.
       if (overlap === record) overlap = null;
@@ -2792,6 +2483,8 @@ export function createPracticeCallEngine({
       record.resumeTimer = null;
       record.active = false;
       if (current !== reply) return; // fence: a stale resume never touches a newer reply
+      // A newer sound has the reply paused too and is still being judged: its own verdict resumes or stops it.
+      if (overlapRecord && overlapRecord !== record && overlapRecord.paused && overlapRecord.reply === reply) return;
       resumePlayback(record, reply);
     });
   }
@@ -2810,7 +2503,8 @@ export function createPracticeCallEngine({
 
   function onVerdict(record, reply, verdict, text) {
     if (phase === 'ended' || paused) return; // a verdict on speech from before a pause finds the overlap already ended
-    if (record.paused && current === reply && reply.committed) return pausedVerdict(record, reply, verdict, text);
+    // Judged as a paused reply only while it is still held: a later sound's verdict may have put it back on air.
+    if (record.paused && reply.audioPaused && current === reply && reply.committed) return pausedVerdict(record, reply, verdict, text);
     const playing = current === reply && reply.committed;
     const finished = reply.done && !current && phase === 'listening';
     if (!playing && !finished) return;
@@ -2836,10 +2530,15 @@ export function createPracticeCallEngine({
     // armed (a speculative reply would be thrown away, and a commit would talk over the line). The turn ends when
     // the line finishes whole (endInjected arms the normal schedule from this vad end) or at the next vad end.
     if (injecting) { injectTurn = true; disarm('spec'); disarm('commit'); return; }
-    const since = Math.max(0, now() - (toClock(atMs) ?? now()));
+    armTurnEnd(atMs);
+    requestEndOfTurn(atMs);
+  }
+
+  /** Look at and commit the turn that ended at `atMs` on the normal schedule. */
+  function armTurnEnd(atMs) {
+    const since = msSince(atMs);
     arm('spec', th.speculateMs - since, onSpeculate);
     arm('commit', th.commitMs - since, onCommitDue);
-    requestEndOfTurn(atMs);
   }
 
   /** The vad end at atMs is the end of a line in the candidate's own injected voice, heard whole just now. */
@@ -2872,7 +2571,7 @@ export function createPracticeCallEngine({
       // after a complete sentence has more room before the interviewer speaks.
       const unsure = value !== null && !held && !stale && value < th.smartTurnSureAbove;
       emit({ type: 'turn-model', probability: value, held, ...(unsure ? { unsure: true } : {}) });
-      const since = Math.max(0, now() - (toClock(atMs) ?? now()));
+      const since = msSince(atMs);
       if (unsure) { arm('commit', th.unsureCommitMs - since, onCommitDue); return; }
       if (!held) return;
       audioHint = true;
@@ -2937,6 +2636,16 @@ export function createPracticeCallEngine({
         ...texts.map(item => ({ speaker: 'candidate', channel: 'chat', text: item.text, startMs: atMs, endMs: atMs, ...(item.generated ? { generated: true } : {}) })),
       ],
     });
+  }
+
+  /** The candidate said, typed or wrote something: the quiet, and everything counted about it, starts over. */
+  function resetSilence() {
+    silencePrompts = 0;
+    silenceLastCall = false;
+    carriedOn = false;
+    silenceTotalMs = 0;
+    nextGapMs = null;
+    checkInAt = null;
   }
 
   function armSilence() {
@@ -3072,7 +2781,7 @@ export function createPracticeCallEngine({
     if (current !== reply) { if (!speaking && candidateSpoke) scheduleTurnEnd(lastVadEndMs); return; } // the voice would not open
     if (speaking) return;
     // The look began in a pause: if the pause lasts to the speculation point the look is dropped and the turn ends as usual.
-    const since = Math.max(0, now() - (toClock(lastVadEndMs) ?? now()));
+    const since = msSince(lastVadEndMs);
     arm('spec', th.speculateMs - since, lookPauseOver);
   }
 
@@ -3135,14 +2844,6 @@ export function createPracticeCallEngine({
     watch.again = false;
     attempt(() => watch.controller?.abort());
     watch.controller = null;
-  }
-
-  /** The last sentence heard of the answer so far; text that has no sentence end falls back to its last ~20 words. */
-  function lastSentenceOf(text) {
-    const parts = String(text ?? '').split(/(?<=[.!?…])\s+/u).map(part => part.trim()).filter(Boolean);
-    const last = parts.at(-1) ?? '';
-    const list = tokens(last);
-    return list.length > 30 || (parts.length === 1 && list.length > 20) ? list.slice(-20).join(' ') : last;
   }
 
   /**
@@ -3272,7 +2973,7 @@ export function createPracticeCallEngine({
     if (current !== reply) { if (!speaking && candidateSpoke) scheduleTurnEnd(lastVadEndMs); return; } // the voice would not open
     if (speaking) return;
     // The look began in a breath: if the pause lasts to the speculation point the look is dropped and the turn ends as usual.
-    const since = Math.max(0, now() - (toClock(lastVadEndMs) ?? now()));
+    const since = msSince(lastVadEndMs);
     arm('spec', th.speculateMs - since, lookPauseOver);
   }
 
@@ -3321,7 +3022,7 @@ export function createPracticeCallEngine({
     if (!liveCut || liveCut.reply !== reply) return null;
     unschedule(liveCut.timer);
     liveCut = null;
-    if (speaking && !paused) { splitSpeech(turnStartMs); candidateSpoke = true; clearLiveAnswer(); armLiveLook(); return 'speaking'; }
+    if (speaking && !paused) { speech.split(turnStartMs); candidateSpoke = true; clearLiveAnswer(); armLiveLook(); return 'speaking'; }
     if (!paused && tokens(candidateText()).length) { candidateSpoke = true; return 'ended'; }
     return null;
   }
@@ -3360,68 +3061,17 @@ export function createPracticeCallEngine({
     unschedule(cut.timer);
     if (!speaking || paused) return;
     const atMs = offset === null ? helperTimelineMs() : now() - offset;
-    splitSpeech(atMs);
+    speech.split(atMs);
     if (current === cut.reply && cut.reply.committed) { if (!overlap) overlapStart(atMs); return; }
     if (!current && !said) { candidateSpoke = true; disarm('silence'); armLiveLook(); }
   }
 
-  /**
-   * The candidate talks on past a cut-in's window, in a sentence the recogniser began inside it. The words heard up to
-   * here are in the cut-off entry; those still to come belong to the new answer, which begins at atMs. Kept as one
-   * segment they started before that answer and were lost to it: nothing answered them (call-mwunu4jr).
-   */
-  function splitSpeech(atMs) {
-    speechSplit = null;
-    if (!Number.isFinite(atMs)) return;
-    let open = null;
-    let openId = null;
-    let settledMs = -Infinity;
-    for (const [id, item] of segments) {
-      if (!(item.startMs < atMs) || String(id).endsWith(SPLIT_TAIL)) continue; // a sentence split before counts once, by its start
-      if (item.final) settledMs = Math.max(settledMs, Number.isFinite(item.endMs) ? item.endMs : item.startMs);
-      else if (!open || item.startMs > open.startMs) { open = item; openId = id; }
-    }
-    speechSplit = { atMs, words: open ? tokens(`${open.text} ${segments.get(`${openId}${SPLIT_TAIL}`)?.text ?? ''}`).length : 0, fromMs: (open ? open.startMs : settledMs) - OVERLAP_LOOKBACK_MS };
-  }
-
-  /** Keep a recognised segment, as two when the words of it past the split belong to the new answer. */
-  function storeSegment(event) {
-    const item = { text: String(event.text ?? ''), startMs: event.startMs, endMs: event.endMs, final: !!event.final };
-    // A volatile result's range starts at the end of the last finalized result, usually before the interviewer's reply:
-    // counted from the turn start, so its words are part of the answer before the first final arrives.
-    // A sentence the recogniser began inside a cut-off entry is divided by speechSplit below, from its own start: it is not clamped.
-    const splitHandles = !!speechSplit && item.startMs < speechSplit.atMs && item.startMs >= speechSplit.fromMs;
-    // A final one is clamped only when it starts just before the turn (the onset trails the recogniser's start) and lies mostly after it.
-    const straddles = Number.isFinite(turnStartMs) && item.startMs < turnStartMs && item.endMs > turnStartMs
-      && (!item.final || (turnStartMs - item.startMs <= OVERLAP_LOOKBACK_MS && item.endMs - turnStartMs > turnStartMs - item.startMs));
-    if (!splitHandles && straddles) {
-      item.startMs = turnStartMs;
-      if (volatileClampedTurn !== turnStartMs) {
-        volatileClampedTurn = turnStartMs;
-        emit({ type: 'volatile-clamped', startMs: event.startMs, turnStartMs, endMs: event.endMs });
-      }
-    }
-    const split = speechSplit;
-    const tailId = `${event.segmentId}${SPLIT_TAIL}`;
-    segments.delete(tailId);
-    if (split && item.startMs < split.atMs && item.startMs >= split.fromMs) {
-      if (item.endMs > split.atMs + OVERLAP_LOOKBACK_MS) {
-        const words = tokens(item.text);
-        if (words.length > split.words) {
-          segments.set(event.segmentId, { ...item, text: words.slice(0, split.words).join(' '), endMs: split.atMs });
-          segments.set(tailId, { ...item, text: words.slice(split.words).join(' '), startMs: split.atMs });
-          return;
-        }
-      } else if (item.final) {
-        // The sentence before the split settled on its own: what it took of the heard words is no part of the next.
-        split.words = Math.max(0, split.words - tokens(item.text).length);
-        split.fromMs = item.endMs - OVERLAP_LOOKBACK_MS;
-      }
-    }
-    segments.set(event.segmentId, item);
-  }
-
   // ---- helper events --------------------------------------------------------
+  function storeRecognised(event) {
+    const clamped = speech.store(event, turnStartMs);
+    if (clamped) emit({ type: 'volatile-clamped', ...clamped });
+  }
+
   function onVad(event) {
     noteHelperTime(event.atMs);
     // While the call is paused the candidate's voice starts nothing; the recording still has it.
@@ -3490,14 +3140,13 @@ export function createPracticeCallEngine({
     if (paused && !quiet) {
       // The last words of an answer held open by the pause, recognised a moment late: they belong to it.
       const gap = openHeldPause();
-      if (gap && Number.isFinite(event.startMs) && event.startMs < gap.fromMs && !inHeldPause(event.startMs) && String(event.text ?? '').trim()) { dropSupersededVolatile(event); storeSegment(event); }
+      if (gap && Number.isFinite(event.startMs) && event.startMs < gap.fromMs && !inHeldPause(event.startMs) && String(event.text ?? '').trim()) { storeRecognised(event); }
       return; // anything else is dropped: no caption, no stored words, so nothing from the pause reaches a turn
     }
     if (inHeldPause(event.startMs)) return; // begun inside the pause that held the answer: late words of the pause
-    dropSupersededVolatile(event);
-    storeSegment(event);
+    storeRecognised(event);
     emit({ type: 'caption', speaker: 'candidate', text: String(event.text ?? ''), final: !!event.final });
-    if (String(event.text ?? '').trim()) { silencePrompts = 0; silenceLastCall = false; carriedOn = false; silenceTotalMs = 0; nextGapMs = null; checkInAt = null; } // the candidate actually said something
+    if (String(event.text ?? '').trim()) resetSilence(); // the candidate actually said something
     if (liveCutProtects(current)) syncLiveCut();
     else if (candidateSpoke && speaking) armLiveLook();
     // A cut-in waiting for the end of the sentence on live speech: a final that ends one is that moment.
@@ -3521,48 +3170,6 @@ export function createPracticeCallEngine({
       }
     }
     if (event.final) relookIfRevised();
-  }
-
-  /** Most of a guess's words are in the final (case and punctuation aside): it is the same speech, heard twice. */
-  function mostlySameWords(guess, final) {
-    const norm = value => tokens(String(value ?? '').toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/'s\b/gu, ' is'));
-    const heard = norm(guess);
-    if (!heard.length) return false;
-    const settled = new Set(norm(final));
-    return heard.filter(word => settled.has(word)).length / heard.length >= 0.6;
-  }
-
-  /**
-   * The helper keys a result by the start of its audio range, and a later result for the same speech can start a little
-   * earlier or later. A volatile result that a newer one covers is replaced, not kept beside it: found live on
-   * 2026-11-21, where every sentence reached the interviewer twice ("First, prevention. First, prevention.").
-   * Only volatile results are dropped. A final replaces every volatile result that overlaps its range, even one that
-   * runs wider than the final or does not nest in it (found live again the same day: the real ranges did not nest, so
-   * the 90% cover test below kept both copies); a volatile that begins at or after the final's end is the next
-   * sentence and stays. A volatile event replaces only the volatile results it nearly covers.
-   */
-  function dropSupersededVolatile(event) {
-    const start = Number(event.startMs);
-    const end = Number(event.endMs);
-    if (!Number.isFinite(start) || !Number.isFinite(end)) return;
-    for (const [id, item] of segments) {
-      if (id === event.segmentId || item.final || !Number.isFinite(item.startMs) || !Number.isFinite(item.endMs)) continue;
-      if (event.final) {
-        // A final replaces the guesses it is the settled version of: one that starts inside it, or one it covers at
-        // least half of (a guess may start a little before it or run past its end). A guess for the sentence before,
-        // which only touches the final's start, stays until its own final arrives.
-        const overlap = Math.min(end, item.endMs) - Math.max(start, item.startMs);
-        const inside = item.startMs >= start && item.startMs < end;
-        // Any overlap at all also counts when the guess is mostly the final's own words: a guess that started earlier
-        // and ran past a shorter final ("My day is going well." under "My day's going well.") was kept beside it.
-        if (inside || (overlap > 0 && (overlap >= (item.endMs - item.startMs) / 2 || mostlySameWords(item.text, event.text)))) segments.delete(id);
-        continue;
-      }
-      const covered = Math.min(end, item.endMs) - Math.max(start, item.startMs);
-      const length = item.endMs - item.startMs;
-      const supersedes = length > 0 ? covered >= length * SUPERSEDE_COVER : item.startMs >= start && item.startMs < end;
-      if (supersedes) segments.delete(id);
-    }
   }
 
   function helperEvent(event) {
@@ -3595,7 +3202,7 @@ export function createPracticeCallEngine({
     pendingTyped = [];
     const line = texts.map(entry => entry.text).join(' ');
     const utterance = {
-      utteranceId: newId(), texts, text: line, tries, generated: texts.every(entry => entry.generated), parts: [line], words: [], positionMs: 0, positionAt: null,
+      utteranceId: newId(), texts, text: line, tries, generated: texts.every(entry => entry.generated), words: [], positionMs: 0, positionAt: null,
       playbackStarted: false, audioBytes: 0, sampleRate: null, gotAudio: false, voiceDone: false, startMs: null,
       ctl: new AbortController(), stream: null, startTimer: null, finishTimer: null, cancelWait: null, boundaryTimer: null,
       stopping: false, cutBy: null, nextCheckMs: th.cutInFirstMs, caption: '', pcm: [],
@@ -3842,7 +3449,7 @@ export function createPracticeCallEngine({
       voicedNotes.set(entry, pending);
     }
     emit({ type: 'candidate-voice', state: whole ? 'finished' : 'cut', heardChars: heard.length, ...(whole ? { chatIds: chatIdsOf(utterance.texts) } : { messages: heardByMessage(utterance.texts, heard) }) });
-    if (heard) { silencePrompts = 0; silenceLastCall = false; carriedOn = false; silenceTotalMs = 0; nextGapMs = null; checkInAt = null; }
+    if (heard) resetSilence();
     const reply = utterance.cutBy;
     if (reply && current === reply && !reply.committed) {
       // The interviewer's reply answers everything heard so far; the unspoken rest of the line is dropped.
@@ -4145,9 +3752,7 @@ export function createPracticeCallEngine({
       if ((deferred || hinted) && !injectQueue.length && !paused && phase === 'listening' && !current && !speaking && lastVadEndMs !== null) {
         audioHint = false;
         injectTurn = true;
-        const since = Math.max(0, now() - (toClock(lastVadEndMs) ?? now()));
-        arm('spec', th.speculateMs - since, onSpeculate);
-        arm('commit', th.commitMs - since, onCommitDue);
+        armTurnEnd(lastVadEndMs);
       }
     }
     if (phase === 'ended') return;
@@ -4225,9 +3830,7 @@ export function createPracticeCallEngine({
     // that signal means chat typing and holds the progress messages back). The hold lapses a
     // little after the last edit, and the normal silence wait starts from there.
     disarm('silence');
-    silencePrompts = 0; silenceLastCall = false; carriedOn = false;
-    silenceTotalMs = 0;
-    checkInAt = null; // the candidate is working: the normal silence wait starts after the edits
+    resetSilence(); // the candidate is working: the normal silence wait starts after the edits
     arm('padTyping', th.typingExpireMs, () => { armSilence(); });
     schedulePadProgress();
   }
@@ -4237,10 +3840,7 @@ export function createPracticeCallEngine({
     disarm('silence');
     disarm('typing');
     typingNow = false;
-    silencePrompts = 0; silenceLastCall = false; carriedOn = false;
-    silenceTotalMs = 0;
-    nextGapMs = null;
-    checkInAt = null;
+    resetSilence();
     // The helper can mix the candidate's voice into the microphone: the message is spoken as live speech, and everything
     // that follows (turn end, looks, cut-ins, talking over the interviewer) is the microphone path.
     if (injectMode()) return injectTyped(item);
@@ -4450,13 +4050,10 @@ export function createPracticeCallEngine({
     if (keep && current) discardPending(true, 'paused');
     speaking = false;
     if (overlapWait) { unschedule(overlapWait.timer); overlapWait = null; }
-    const record = overlapRecord;
     overlap = null;
-    if (record) {
-      const wasPaused = record.paused && record.active;
-      endOverlapRecord(record);
-      if (wasPaused && current === record.reply && current?.committed) resumePlayback(record, current);
-    }
+    if (overlapRecord) endOverlapRecord(overlapRecord);
+    // The newest record may not be the one that paused it.
+    if (current?.audioPaused && current.committed) resumePlayback(null, current);
     disarm('spec');
     disarm('commit');
     dropLiveLook(false, 'paused'); // a look at speech from before the pause is never spoken

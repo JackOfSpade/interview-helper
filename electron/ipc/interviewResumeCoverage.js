@@ -1,3 +1,4 @@
+import { boundedMemo } from '../utils/boundedMemo.js';
 import { interviewClaimFailures } from './interviewSpokenClaims.js';
 
 const SENTENCES = new Intl.Segmenter('en', { granularity: 'sentence' });
@@ -8,7 +9,8 @@ const LABEL = /^(?:achievements?|experience|professional experience|work experie
 const spaces = value => value.replace(/\s+/gu, ' ').trim();
 const normalized = value => spaces(value).toLowerCase().replace(/^i /u, '');
 
-function units(value) {
+// The same résumé and evidence texts are split for every card, so keep them.
+const units = boundedMemo(value => {
   const blocks = [];
   let block = '';
   const flush = () => { if (block.trim()) blocks.push(block); block = ''; };
@@ -37,8 +39,8 @@ function units(value) {
       else result.push(next);
     }
   }
-  return result;
-}
+  return Object.freeze(result);
+}, 500);
 
 function contains(haystack, needles) {
   return needles.length > 0 && haystack.some((_, index) => needles.every((needle, offset) => haystack[index + offset] === needle));
@@ -70,7 +72,8 @@ function capturedExcerpts(quoteUnits, resumeUnits) {
   return matched.length ? matched : null;
 }
 
-const words = value => (String(value || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
+const readWords = boundedMemo(value => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' '));
+const words = value => readWords(String(value || ''));
 const ROLE_ACTION = /^(?:(?:I|we)\s+(?:(?:also|only|partially)\s+)*)?(?:built|build|led|lead|maintained|maintain|improved|implemented|tested|created|developed|wrote|evaluated|supported|helped|contributed|assisted|adopted|automated|migrated|coordinated|reviewed|resolved|coached|traced|interviewed|stopped)\b/iu;
 const DATE_HEADING = /^(?:january|february|march|april|may|june|july|august|september|october|november|december|(?:19|20)\d{2})\b/iu;
 
@@ -105,16 +108,24 @@ function scopedResumeUnits(captured, careerEvidence) {
   });
 }
 
+// Whether one captured résumé sentence, read with that role heading if any,
+// supports the claim. Every claim is tried against every sentence.
+const readEntailment = boundedMemo(key => {
+  const [claimText, text, roleContext] = JSON.parse(key);
+  return !interviewClaimFailures({ text: claimText, evidenceIds: ['resume'] },
+    [{ id: 'resume', text, ...(roleContext ? { roleContext } : {}) }]).length;
+}, 20000);
+const resumeSupports = (claim, unit, roleContext) => readEntailment(JSON.stringify([claim.text, unit.text, roleContext || null]));
+
 function coveredClaim(claim, careerEvidence, quoted, included) {
   const originals = careerEvidence.filter(item => claim.evidenceIds.includes(item.id));
   for (const unit of quoted) {
-    const grounded = { ...claim, evidenceIds: ['resume'] };
-    if (!interviewClaimFailures(grounded, [{ id: 'resume', text: unit.text }]).length) return { ...unit, supportingContextIndexes: [] };
+    if (resumeSupports(claim, unit)) return { ...unit, supportingContextIndexes: [] };
     const ownContext = originals.length === 1 && originals[0].roleContext;
     const capturedContext = ownContext && unit.roleContext
       && words(ownContext.title) === words(unit.roleContext.title) && words(ownContext.employer) === words(unit.roleContext.employer)
       && unit.contextIndexes.every(index => included.has(index)) ? unit.roleContext : undefined;
-    if (capturedContext && !interviewClaimFailures(grounded, [{ id: 'resume', text: unit.text, roleContext: capturedContext }]).length) {
+    if (capturedContext && resumeSupports(claim, unit, capturedContext)) {
       return { ...unit, supportingContextIndexes: unit.contextIndexes };
     }
   }

@@ -11,11 +11,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildCareerFileToTextPrompt } from '../ipc/careerFileToText.js';
-import { isWithinDirectory } from '../utils/pathSafety.js';
+import {
+  CAREER_CONVERSION_DIR, CAREER_FILE_TO_TEXT_STAGE, buildCareerFileToTextPrompt, convertCareerFiles,
+} from '../ipc/careerFileToText.js';
+import { isRendererSensitivePath, isWithinDirectory } from '../utils/pathSafety.js';
 
-export const CAREER_CONVERSIONS_DIR = 'interview-helper-career-conversions';
-export const CAREER_FILE_TO_TEXT_STAGE = 'career-file-to-text';
 // The CommonJS preload cannot import this module, so it repeats these two channel names as literals.
 // This file owns the names.
 const CONVERT_CAREER_FILES_CHANNEL = 'convert-interview-career-files';
@@ -54,7 +54,7 @@ async function privateConversionsRoot(dataRoot) {
   const stat = await fs.promises.lstat(userData);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('unsafe career conversion folder');
   const realData = await fs.promises.realpath(userData);
-  const requested = path.join(realData, CAREER_CONVERSIONS_DIR);
+  const requested = path.join(realData, CAREER_CONVERSION_DIR);
   try { await fs.promises.mkdir(requested, { mode: 0o700 }); } catch (error) { if (error?.code !== 'EEXIST') throw error; }
   const dirStat = await fs.promises.lstat(requested);
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw new Error('unsafe career conversion folder');
@@ -96,12 +96,6 @@ export function createCareerFileReader({ transport, stage = CAREER_FILE_TO_TEXT_
   };
 }
 
-async function loadConvert() {
-  const mod = await import('../ipc/careerFileToText.js');
-  if (typeof mod.convertCareerFiles !== 'function') throw new Error('The career file converter is unavailable.');
-  return mod.convertCareerFiles;
-}
-
 // A file below the root; the root itself does not count.
 const insideRoot = (root, target) => {
   const resolved = path.resolve(String(target || ''));
@@ -116,7 +110,7 @@ const insideRoot = (root, target) => {
  * - checkSource: per-file safety check of a renderer path; throws a plain Error to refuse that file only.
  */
 export function createCareerFileConversionService({
-  dataRoot, convert = null, transport = null, readWithAi = null,
+  dataRoot, convert = convertCareerFiles, transport = null, readWithAi = null,
   checkSource = defaultCheckSource, registerInputRoot = () => {}, showItemInFolder = () => {},
   randomToken = () => crypto.randomBytes(16).toString('hex'),
 } = {}) {
@@ -153,10 +147,9 @@ export function createCareerFileConversionService({
       accepted.push({ index, filePath, name });
     }
     if (accepted.length) {
-      const run = convert || await loadConvert();
       let converted;
       try {
-        const reply = await run({ filePaths: accepted.map(({ filePath }) => filePath), userDataPath: dataRoot, readWithAi: reader, signal });
+        const reply = await convert({ filePaths: accepted.map(({ filePath }) => filePath), userDataPath: dataRoot, readWithAi: reader, signal });
         converted = reply?.files;
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -200,7 +193,6 @@ export function createCareerFileConversionService({
 
 /** Default per-file check: not a private/sensitive path, a plain file (no symlink), not a folder. */
 async function defaultCheckSource(filePath) {
-  const { isRendererSensitivePath } = await import('../utils/pathSafety.js');
   const name = path.basename(filePath);
   const resolved = path.resolve(filePath);
   if (isRendererSensitivePath(resolved)) throw new Error(`${name} cannot be used as career data.`);

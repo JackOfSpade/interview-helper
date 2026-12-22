@@ -11,7 +11,7 @@ import { validationFailureCollector } from './validationFailure.js';
 import { wrapUntrustedText } from './promptSafety.js';
 import { normalizeInterviewPublicUrl } from '../../src/utils/interviewUrlPrivacy.js';
 import { deriveInterviewCandorFlags, interviewClaimGuardFailures, isCareerTextEvidence,
-  interviewQuestionFit, interviewEvidenceRank, interviewStandaloneFailures, interviewClaimContent,
+  interviewQuestionFit, interviewEvidenceRank, interviewStandaloneFailures, interviewClaimContent, roleEnd,
   interviewIntroRoleSummary } from './interviewSpokenClaims.js';
 import { deriveInterviewResumeConsistency, resumeCoverage } from './interviewResumeCoverage.js';
 import { interviewInterestFailures, interviewInterestReason, interviewWhyCardFailures } from './interviewInterest.js';
@@ -534,9 +534,8 @@ function checkCards(cards, evidence, { resume, verifyResume = false, selectionEv
       const availableRoles = new Set((selectionEvidence || evidence).map(item => item.roleId).filter(Boolean));
       if (!plainCareer && availableRoles.size >= 2 && new Set(roles).size < 2) add('INTERVIEW_ANSWER_INTRO_ARC', at, 'use the current/last role, then an earlier role in separately cited statements; a single deliverable is not a background arc.');
       if (!plainCareer && new Set(roles).size < 2 && !card.thinEvidence) add('INTERVIEW_ANSWER_QUESTION_FIT', at, 'set thinEvidence:true when a multi-role background arc is unavailable.');
-      const endRank = source => /\b(?:present|current)\b/iu.test(source.roleContext?.endDate || '') ? Infinity : Date.parse(source.roleContext?.endDate || '') || 0;
-      const dated = (selectionEvidence || evidence).filter(item => item.roleId && endRank(item));
-      if (dated.length && roles.length && dated.some(item => item.roleId !== roles[0] && endRank(item) > Math.max(...dated.filter(source => source.roleId === roles[0]).map(endRank), 0))) add('INTERVIEW_ANSWER_INTRO_ORDER', at, 'place the current or last documented role before earlier roles.');
+      const dated = (selectionEvidence || evidence).filter(item => item.roleId && roleEnd(item));
+      if (dated.length && roles.length && dated.some(item => item.roleId !== roles[0] && roleEnd(item) > Math.max(...dated.filter(source => source.roleId === roles[0]).map(roleEnd), 0))) add('INTERVIEW_ANSWER_INTRO_ORDER', at, 'place the current or last documented role before earlier roles.');
       // The why-this-role line is cited to research; with none given (the General set) the intro has none.
       const why = card.bullets.at(-1);
       const whySources = (Array.isArray(why?.evidenceIds) ? why.evidenceIds : []).map(id => byId.get(id));

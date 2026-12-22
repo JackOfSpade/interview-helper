@@ -440,6 +440,20 @@ export default [
     },
   },
   {
+    name: 'typed job: a large broken page is read at once, and its closed blocks are still removed',
+    async run() {
+      const url = 'https://jobs.example.test/o/3';
+      const read = body => composeReadPage({ fetchPage: async () => ({ body, url, contentType: 'text/html' }), renderPage: async () => ({ ok: false }) })(url, {});
+      const role = 'Platform engineer role. '.repeat(20);
+      const out = await read(`<p>${role}</p><style>p{}</style ><!-- note --><script type="application/ld+json">{"a":1}</script><script>evil()</script>`);
+      assert.ok(out.text.startsWith('Platform engineer role.') && out.text.endsWith('{"a":1}') && !/evil|note|p\{\}/.test(out.text), out.text);
+      // Each of these took minutes when every unclosed opening scanned to the end of the page again.
+      const started = Date.now();
+      for (const unit of ['<', '<a ', '<!--', '<script ', '<style>', '<script type="application/ld+json">']) await read(`<p>${role}</p>${unit.repeat(Math.ceil(1_000_000 / unit.length))}`);
+      assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+    },
+  },
+  {
     name: 'typed job: composeReadPage tries the plain fetch, then the rendered page, then the reader',
     async run() {
       const url = 'https://jobs.example.test/o/1';

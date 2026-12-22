@@ -17,7 +17,7 @@ import path from 'node:path';
 export const SAVED_PER_JOB = 5;
 export const SAVED_TOTAL = 40;
 export const SAVED_BYTES = 100 * 1024 * 1024;
-export const SAVED_VERSION = 1;
+const SAVED_VERSION = 1;
 
 const ID_RE = /^iv-[a-z0-9]{4,16}-[a-z0-9]{4,12}$/u;
 const VISUAL_FILE_RE = /^[A-Za-z0-9._-]{1,80}\.(?:svg|png|jpg|webp)$/u;

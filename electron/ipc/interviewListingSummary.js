@@ -9,10 +9,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteFile } from '../utils/atomicWrite.js';
 import { wrapUntrustedText } from './promptSafety.js';
 
 export const LISTING_SUMMARY_STAGE = 'listing-summary';
-export const LISTING_SUMMARY_DIR = 'interview-listing-summaries';
+const LISTING_SUMMARY_DIR = 'interview-listing-summaries';
 const SCHEMA_VERSION = 1;
 const MAX_SUMMARY_CHARS = 600;
 const MAX_POINTS = 5;
@@ -71,7 +72,7 @@ export async function summarizeListing({ job, listingText, callText, signal } = 
   return validateListingSummary(reply);
 }
 
-export const listingSha256 = text => crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+const listingSha256 = text => crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 
 function summaryPath(userDataPath, artifactId) {
   if (typeof userDataPath !== 'string' || !path.isAbsolute(userDataPath) || !ARTIFACT_ID_RE.test(String(artifactId))) return null;
@@ -93,7 +94,5 @@ export async function saveListingSummary({ userDataPath, artifactId, listingText
   const file = summaryPath(userDataPath, artifactId);
   if (!file) return;
   await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  await fs.promises.writeFile(temporary, JSON.stringify({ schemaVersion: SCHEMA_VERSION, listingSha256: listingSha256(listingText), ...summary }), { mode: 0o600 });
-  await fs.promises.rename(temporary, file);
+  await atomicWriteFile(file, JSON.stringify({ schemaVersion: SCHEMA_VERSION, listingSha256: listingSha256(listingText), ...summary }));
 }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describeClaudeSdkMessage } from '../../electron/ipc/claudeTaskActivity.js';
-import { clearClaudeUsageLimit, claudeUsageLimit, claudeUsageWaitMs, drainClaudeCalls, holdClaude, trackClaudeCall, releaseClaude, reportClaudeUsageLimit, waitForClaudeRelease, waitForClaudeUsage } from '../../electron/ipc/claudePause.js';
+import { clearClaudeUsageLimit, claudeUsageLimit, claudeUsageWaitMs, drainClaudeCalls, holdClaude, trackClaudeCall, releaseClaude, reportClaudeUsageLimit, recheckClaudeUsageAfterAccountChange, setClaudeAccountLayerForTest, waitForClaudeRelease, waitForClaudeUsage } from '../../electron/ipc/claudePause.js';
 import { createClaudeTaskActivity } from '../../electron/ipc/claudeTaskActivity.js';
-import { createClaudeTaskWorker } from '../../electron/ipc/claudeTaskWorker.js';
+import { registerClaudePauseHandlers, startClaudeTaskWorker, wakeClaudeTaskWorker } from '../../electron/ipc/claudeTaskWorker.js';
 import { CLAUDE_STALE_AFTER_MS, claudeProgressTimeLines, deriveClaudeTaskProgress } from '../../src/utils/claudeJobProgress.js';
 import { normalizeClaudeTaskActivity } from '../../src/utils/claudeTaskActivityStore.js';
 import { claudeUsageLimitNotice } from '../../src/utils/claudeTaskPause.js';
@@ -11,40 +11,6 @@ import { __resetClaudePauseFlowsForTests, getClaudePauseFlow, resumeClaude, star
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 20; i += 1) await tick(); };
 const stream = event => ({ type: 'stream_event', event });
-const entry = (requestId, extra = {}) => ({ requestId, handoffCode: `code-${requestId}`, task: 'job-official-posting-research', hasAttachments: false, ...extra });
-const answer = { text: 'answer', model: 'claude-opus-5-5', usage: {}, costUsd: 0 };
-
-function workerHarness({ entries, runStage, submit, ...options }) {
-  const state = { pending: new Map(entries.map(row => [row.requestId, row])), timers: [], clock: 1000, notified: [] };
-  const worker = createClaudeTaskWorker({
-    seam: {
-      list: () => ({ handoffs: [...state.pending.values()], settlingRequestIds: [], retryAfterMs: 0 }),
-      read: args => (state.pending.has(args.requestId) ? { ok: true, prompt: 'p' } : { ok: false }),
-      assigned: () => true,
-      attachments: async () => ({ attachments: [] }),
-      submit: async (args) => {
-        const outcome = submit ? submit(args, state) : { outcome: 'accepted' };
-        if (outcome.outcome === 'accepted') state.pending.delete(args.requestId);
-        return outcome;
-      },
-      returnToPerson: () => true,
-      fail: () => true,
-      onEvent: () => () => {},
-    },
-    binding: () => ({ binary: 'claude', env: {}, cwd: '.' }),
-    now: () => state.clock,
-    setTimer: (fn, ms) => { const timer = { fn, ms }; state.timers.push(timer); return timer; },
-    clearTimer: (timer) => { state.timers = state.timers.filter(item => item !== timer); },
-    onActivityChange: snapshot => state.notified.push(snapshot),
-    runStage,
-    // Never the real network in tests: a fake Parallel that is on unless a test turns it off, so web
-    // tasks run on Parallel Search rather than pausing.
-    parallel: { enabled: async () => true, plainLeads: async () => [] },
-    ...options,
-  });
-  return { worker, state };
-}
-
 export default [
   {
     name: 'claude task activity: SDK messages describe each kind of activity',
@@ -95,7 +61,7 @@ export default [
     run() {
       let clock = 100;
       const tracker = createClaudeTaskActivity({ now: () => clock });
-      tracker.begin('a', { task: 't', model: 'opus', effort: 'low', maxTurns: 16 });
+      tracker.begin('a', { task: 't', model: 'opus', effort: 'low' });
       for (let i = 0; i < 5; i += 1) { clock += 1; tracker.event('a', { kind: 'thinking' }); }
       for (let i = 0; i < 5; i += 1) tracker.event('a', { kind: 'writing' });
       let task = tracker.snapshot().tasks.a;
@@ -121,152 +87,6 @@ export default [
       tracker.event('a', null);
       assert.equal(tracker.snapshot().tasks.a.lastActivityAt, 500);
       assert.equal(tracker.snapshot().tasks.a.phase, 'starting');
-    },
-  },
-  {
-    name: 'claude task activity: an accepted answer leaves the snapshot once the correction round ends',
-    async run() {
-      let rounds = 0;
-      const { worker } = workerHarness({
-        entries: [entry('a', { issuedAt: 400 })],
-        runStage: async ({ onActivity }) => { rounds += 1; onActivity({ kind: 'writing' }); return answer; },
-        submit: () => (rounds === 1 ? { outcome: 'rejected' } : { outcome: 'accepted' }),
-      });
-      worker.pump();
-      await settle();
-      assert.equal(rounds, 2, 'the rejected answer was asked again');
-      assert.equal(worker.activity().tasks.a, undefined);
-      worker.stop();
-    },
-  },
-  {
-    name: 'claude task activity: a rejection keeps the same entry and names the step',
-    async run() {
-      let release;
-      const gate = new Promise((resolve) => { release = resolve; });
-      let calls = 0;
-      const { worker } = workerHarness({
-        entries: [entry('a', { issuedAt: 400 })],
-        runStage: async ({ onActivity }) => {
-          calls += 1;
-          onActivity({ kind: 'writing' });
-          if (calls === 2) await gate;
-          return answer;
-        },
-        submit: () => (calls === 1 ? { outcome: 'rejected' } : { outcome: 'accepted' }),
-      });
-      worker.pump();
-      await settle();
-      const task = worker.activity().tasks.a;
-      assert.equal(task.round, 2);
-      assert.equal(task.rejections, 1);
-      assert.equal(task.firstStartedAt, 400);
-      const labels = task.steps.map(step => step.label);
-      assert(labels.includes('App rejected the answer') && labels.includes('Checking the answer'), labels.join());
-      release();
-      await settle();
-      worker.stop();
-    },
-  },
-  {
-    name: 'claude task activity: handoffs past the slot limit read as queued, running ones as running',
-    async run() {
-      const { worker } = workerHarness({
-        concurrency: 1,
-        entries: [entry('a'), entry('b')],
-        runStage: ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'CLAUDE_CANCELLED' })))),
-      });
-      worker.pump();
-      await settle();
-      const snapshot = worker.activity();
-      assert.equal(snapshot.tasks.a.state, 'running');
-      assert.equal(snapshot.tasks.a.model, 'haiku', 'posting research runs on Haiku high since 2026-11-15');
-      assert.equal(snapshot.tasks.a.maxTurns, 16, 'a research task reports its turn limit');
-      assert.equal(snapshot.tasks.b.state, 'queued');
-      assert.equal(snapshot.running, 1);
-      assert.equal(snapshot.waiting, 1);
-      worker.stop();
-      await settle();
-    },
-  },
-  {
-    name: 'claude task activity: a failed attempt shows its reason and next attempt, then a pause shows as paused',
-    async run() {
-      let code = 'CLAUDE_TIMEOUT';
-      const { worker, state } = workerHarness({
-        entries: [entry('a')],
-        runStage: async () => { throw Object.assign(new Error('provider secret text'), { code }); },
-      });
-      worker.pump();
-      await settle();
-      const task = worker.activity().tasks.a;
-      assert.equal(task.state, 'retrying');
-      assert.equal(task.failure.code, 'CLAUDE_TIMEOUT');
-      assert.equal(task.failure.retryAt, 1000 + 30_000);
-      assert(!JSON.stringify(task).includes('provider secret text'), 'provider messages never reach the dock');
-      code = 'CLAUDE_USAGE_LIMIT';
-      state.clock += 31_000;
-      worker.pump();
-      await settle();
-      const paused = worker.activity();
-      assert.equal(paused.paused, true);
-      assert.equal(paused.pauseCode, 'CLAUDE_USAGE_LIMIT');
-      assert.equal(paused.tasks.a.state, 'queued');
-      worker.stop();
-    },
-  },
-  {
-    name: 'claude task activity: a handoff that is gone leaves the snapshot',
-    async run() {
-      const { worker, state } = workerHarness({
-        concurrency: 0,
-        entries: [entry('a')],
-        runStage: async () => answer,
-      });
-      worker.pump();
-      assert.equal(worker.activity().tasks.a.state, 'queued');
-      state.pending.delete('a');
-      worker.pump();
-      assert.equal(worker.activity().tasks.a, undefined);
-      worker.stop();
-    },
-  },
-  {
-    name: 'claude task activity: pushes to the dock are throttled and stop with the worker',
-    async run() {
-      const { worker, state } = workerHarness({
-        entries: [entry('a')],
-        runStage: ({ onActivity, signal }) => new Promise((_, reject) => {
-          for (let i = 0; i < 50; i += 1) onActivity({ kind: 'writing' });
-          signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'CLAUDE_CANCELLED' })));
-        }),
-      });
-      worker.pump();
-      await settle();
-      const pending = state.timers.filter(timer => timer.ms === 500);
-      assert.equal(pending.length, 1, 'fifty deltas schedule one push');
-      assert.equal(state.notified.length, 0);
-      pending[0].fn();
-      assert.equal(state.notified.length, 1);
-      assert.equal(state.notified[0].tasks.a.phase, 'writing');
-      worker.stop();
-      assert.equal(state.timers.filter(timer => timer.ms === 500 && timer !== pending[0]).length, 0, 'stop leaves no push pending');
-      await settle();
-    },
-  },
-  {
-    name: 'claude task activity: a broken subscriber cannot affect a task',
-    async run() {
-      const { worker, state } = workerHarness({
-        entries: [entry('a')],
-        runStage: async () => answer,
-        onActivityChange: () => { throw new Error('window closing'); },
-      });
-      worker.pump();
-      await settle();
-      for (const timer of state.timers.filter(row => row.ms === 500)) assert.doesNotThrow(() => timer.fn());
-      assert.equal(state.pending.size, 0, 'the answer was still accepted');
-      worker.stop();
     },
   },
   {
@@ -387,66 +207,6 @@ export default [
     },
   },
   {
-    name: 'claude clean pause: a held node starts nothing new, its running call finishes and is saved, and drain then resolves',
-    async run() {
-      let held = false;
-      let finish;
-      const submitted = [];
-      const starts = [];
-      const { worker } = workerHarness({
-        concurrency: 2,
-        isHeld: () => held,
-        entries: [entry('a', { nodeId: 'hub' })],
-        runStage: ({ signal }) => new Promise((resolve, reject) => {
-          starts.push('call');
-          finish = () => resolve(answer);
-          signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'CLAUDE_CANCELLED' })));
-        }),
-        submit: (args) => { submitted.push(args.requestId); return { outcome: 'accepted' }; },
-      });
-      worker.pump();
-      await settle();
-      assert.equal(starts.length, 1);
-      held = true;
-      let drained = false;
-      const draining = worker.drain('hub').then(() => { drained = true; });
-      await settle();
-      assert.equal(drained, false, 'a running call is never cut off by a pause');
-      finish();
-      await draining;
-      assert.deepEqual(submitted, ['a'], 'its answer was submitted before the drain ended');
-      worker.stop();
-    },
-  },
-  {
-    name: 'claude clean pause: a held handoff stays queued and starts after release; stop-now ends only that node',
-    async run() {
-      let held = true;
-      const started = [];
-      const { worker } = workerHarness({
-        isHeld: nodeId => held && nodeId === 'hub',
-        entries: [entry('a', { nodeId: 'hub' }), entry('b', { nodeId: 'other' })],
-        runStage: ({ signal }) => new Promise((_, reject) => {
-          started.push('call');
-          signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'CLAUDE_CANCELLED' })));
-        }),
-      });
-      worker.pump();
-      await settle();
-      assert.equal(worker.activity().tasks.a.state, 'queued', 'the held node waits');
-      assert.equal(worker.activity().tasks.b.state, 'running', 'another node is untouched');
-      held = false;
-      worker.pump();
-      await settle();
-      assert.equal(worker.activity().tasks.a.state, 'running');
-      worker.stopRunning('hub');
-      await settle();
-      assert.equal(worker.activity().tasks.b.state, 'running', 'stop-now leaves other nodes running');
-      worker.stop();
-      await settle();
-    },
-  },
-  {
     name: 'claude clean pause: waiting for release ends on release or on an abort, so a discard still works',
     async run() {
       holdClaude('application:job');
@@ -485,33 +245,6 @@ export default [
         await waiting;
         assert.equal(claudeUsageLimit(), null);
       } finally { clearClaudeUsageLimit(); }
-    },
-  },
-  {
-    name: 'claude usage limit: the worker waits for the reported reset and Resume now starts it again',
-    async run() {
-      const reports = [];
-      let limited = true;
-      const { worker, state } = workerHarness({
-        entries: [entry('a')],
-        onUsageLimit: report => reports.push(report),
-        runStage: async () => {
-          if (limited) throw Object.assign(new Error('limit'), { code: 'CLAUDE_USAGE_LIMIT', detail: { resetsAt: state.clock + 3_600_000 } });
-          return answer;
-        },
-      });
-      worker.pump();
-      await settle();
-      assert.equal(reports[0].resetsAt, 1000 + 3_600_000);
-      assert.equal(worker.status().pauseCode, 'CLAUDE_USAGE_LIMIT');
-      assert.equal(worker.activity().tasks.a.state, 'queued', 'the work stays pending');
-      assert.equal(state.timers.at(-1).ms, 3_660_000, 'it wakes at the reset');
-      limited = false;
-      worker.resumeNow();
-      await settle();
-      assert.equal(state.pending.size, 0, 'Resume now finished the work');
-      assert.equal(worker.status().pauseCode, null);
-      worker.stop();
     },
   },
   {
@@ -555,7 +288,7 @@ export default [
     },
   },
   {
-    name: 'claude clean pause: only a confirmed save releases the hold',
+    name: 'claude clean pause: a pause drains the running calls and keeps the hold until Resume',
     async run() {
       const calls = [];
       const previous = globalThis.window;
@@ -563,38 +296,14 @@ export default [
         holdClaude: async key => calls.push(`hold ${key}`), releaseClaude: async key => calls.push(`release ${key}`), drainClaude: async key => calls.push(`drain ${key}`),
       } };
       try {
-        for (const [result, error] of [[undefined, 'The save could not be confirmed.'], [{ success: false, error: 'Busy.' }, 'Busy.'], [{ success: 'yes' }, 'The save could not be confirmed.']]) {
-          __resetClaudePauseFlowsForTests();
-          calls.length = 0;
-          await startClaudePause(['node:n'], async () => result);
-          assert.deepEqual({ ...getClaudePauseFlow('node:n') }, { phase: 'paused', error });
-          assert.equal(calls.some(call => call.startsWith('release')), false, 'an unconfirmed save keeps the hold');
-        }
         __resetClaudePauseFlowsForTests();
-        calls.length = 0;
-        await startClaudePause(['node:n'], async () => ({ success: true }));
-        assert.deepEqual(calls, ['hold node:n', 'drain node:n', 'release node:n'], 'order: hold, drain, save, release');
-        assert.equal(getClaudePauseFlow('node:n').phase, 'idle');
-        await startClaudePause(['node:m']);
-        assert.equal(getClaudePauseFlow('node:m').phase, 'paused', 'work with no checkpoint stays held until Resume');
+        await startClaudePause(['interview:m']);
+        assert.deepEqual(calls, ['hold interview:m', 'drain interview:m']);
+        assert.equal(getClaudePauseFlow('interview:m').phase, 'paused');
+        await resumeClaude(['interview:m']);
+        assert.equal(calls.at(-1), 'release interview:m');
+        assert.equal(getClaudePauseFlow('interview:m').phase, 'idle');
       } finally { globalThis.window = previous; __resetClaudePauseFlowsForTests(); }
-    },
-  },
-  {
-    name: 'claude usage limit: a replaced wake timer cannot strand the worker past the reset',
-    async run() {
-      const { worker, state } = workerHarness({
-        entries: [entry('a')],
-        runStage: async () => { throw Object.assign(new Error('limit'), { code: 'CLAUDE_USAGE_LIMIT', detail: { resetsAt: state.clock + 3_600_000 } }); },
-      });
-      worker.pump();
-      await settle();
-      state.timers.length = 0;
-      state.clock += 1000;
-      worker.pump();
-      assert.equal(state.timers.length, 1, 'any later pump re-arms the wake');
-      assert.equal(state.timers[0].ms, 3_659_000);
-      worker.stop();
     },
   },
   {
@@ -607,6 +316,75 @@ export default [
         await resumeClaude(['node:r']);
         assert.deepEqual({ ...getClaudePauseFlow('node:r') }, { phase: 'paused', error: 'Release failed.' });
       } finally { globalThis.window = previous; __resetClaudePauseFlowsForTests(); }
+    },
+  },
+  {
+    name: 'claude usage limit: an account added during a pause ends it, and waiting calls go on',
+    async run() {
+      let eligible = [];
+      setClaudeAccountLayerForTest({
+        markClaudeAccountLimited: () => ({ accountId: 'default', limitType: null }),
+        claudeAccountLimitState: () => ({ accountCount: 1 + eligible.length, activeId: 'default', accounts: [], limited: [], eligible }),
+        clearClaudeAccountLimits: () => { throw new Error('the other limits stay'); },
+      });
+      try {
+        reportClaudeUsageLimit({ resetsAt: null });
+        let woke = false;
+        const waiting = waitForClaudeUsage().then(() => { woke = true; });
+        assert.equal(recheckClaudeUsageAfterAccountChange(), false);
+        await settle();
+        assert.equal(woke, false);
+        eligible = [{ id: 'acct-0000000b' }];
+        assert.equal(recheckClaudeUsageAfterAccountChange(), true);
+        await waiting;
+        assert.equal(claudeUsageLimit(), null);
+      } finally {
+        eligible = [{}];
+        recheckClaudeUsageAfterAccountChange();
+        setClaudeAccountLayerForTest();
+      }
+    },
+  },
+  {
+    name: 'claude activity: a new call does not inherit the reset an earlier one reported',
+    run() {
+      const activity = createClaudeTaskActivity();
+      activity.begin('a', { model: 'opus' });
+      activity.event('a', { kind: 'rate-limited', resetsAt: 5 });
+      activity.begin('a', { model: 'opus' });
+      assert.equal(activity.view('a').rateLimitResetsAt, null);
+    },
+  },
+  {
+    name: 'claude pause handlers: hold, drain and release act on the calls interview work tracks, and windows hear of it',
+    async run() {
+      const handlers = new Map();
+      registerClaudePauseHandlers({ ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) } });
+      const invoke = (channel, args) => handlers.get(channel)({}, args);
+      const sent = [];
+      const contents = { isDestroyed: () => false, send: (channel, snapshot) => sent.push({ channel, snapshot }) };
+      const broken = { isDestroyed: () => { throw new Error('closing'); } };
+      const worker = startClaudeTaskWorker({ getAllWindows: () => [broken, { isDestroyed: () => false, webContents: contents }] });
+      try {
+        const key = 'interview:run-1';
+        const ended = trackClaudeCall(key);
+        assert.deepEqual(await invoke('claude-pause:hold', { key }), { held: true });
+        let drained = null;
+        const draining = invoke('claude-pause:drain', { key }).then(reply => { drained = reply; });
+        await settle();
+        assert.equal(drained, null, 'the running call is waited for');
+        ended();
+        await draining;
+        assert.deepEqual(drained, { drained: true });
+        assert.deepEqual(await invoke('claude-pause:hold', { key: 'nonsense' }), { error: 'Unknown pause key.' });
+        wakeClaudeTaskWorker();
+        assert.equal(sent.at(-1).channel, 'claude-task:activity');
+        assert.deepEqual(sent.at(-1).snapshot.held, [key]);
+        assert.deepEqual(await invoke('claude-pause:release', { key }), { held: false });
+      } finally { worker.stop(); }
+      const count = sent.length;
+      wakeClaudeTaskWorker();
+      assert.equal(sent.length, count, 'a stopped worker sends nothing');
     },
   },
 ];

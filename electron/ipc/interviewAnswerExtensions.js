@@ -9,7 +9,7 @@ import { interviewInterestFailures, interviewInterestReason } from './interviewI
 
 export const INTERVIEW_EXTENSION_MAX_CHARACTERS = 220;
 export const INTERVIEW_EXTENSION_MAX_WORDS = 18;
-export const INTERVIEW_EXTENSION_MAX_POINTS = 4;
+const INTERVIEW_EXTENSION_MAX_POINTS = 4;
 const EVIDENCE_ID = /^(?:career|research)-[a-f0-9]{64}$/u;
 const POINT_ID = /^[A-Za-z0-9_-]{1,96}$/u;
 const POINT_KEYS = ['id', 'text', 'evidenceIds', 'quotes'];

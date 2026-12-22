@@ -22,11 +22,6 @@ function voiceBlock(voice) {
   return parts.join(', ');
 }
 
-// A stability the planner writes is trusted only inside this range: below it the voice rambles and
-// above it the voice is flat. The fallback when it writes none is VOICE_STABILITY in dialogueVoice.js.
-export const VOICE_STABILITY_MIN = 0.15;
-export const VOICE_STABILITY_MAX = 0.75;
-
 const strings = value => (Array.isArray(value) ? value : []).map(text).filter(Boolean);
 
 function briefBlock(brief = {}) {
@@ -888,7 +883,9 @@ export function createReplyStreamParser() {
       const head = pending.trimStart();
       if (!head) return { sentences, chats, items };
       // "[listen/]" (seen live from the acknowledgement model) is the control too, never a delivery tag.
-      const tag = head.replace(/^\[(listen|pass)\s*\/?\]/u, '<$1/>').replace(/^\[(?=[^\]]*$)/u, '<');
+      // So are "<listen />" and "<listen>": the spaces are taken out before the text is compared.
+      const tag = head.replace(/^\[(listen|pass)\s*\/?\]/u, '<$1/>').replace(/^\[(?=[^\]]*$)/u, '<')
+        .replace(/^<(listen|pass)\s+(?=\/|>|$)/u, '<$1').replace(/^<(listen|pass)>/u, '<$1/>');
       if (!final && ((tag.length < LISTEN.length && LISTEN.startsWith(tag)) || (tag.length < PASS.length && PASS.startsWith(tag)))) return { sentences, chats, items };
       decided = true;
       if (tag.startsWith(LISTEN)) { control = 'listen'; stopped = true; pending = ''; return { sentences, chats, items }; }

@@ -8,8 +8,10 @@ import {
   publishTypedJobBundle, registerInterviewPreparationHandlers, validateInterviewBriefAssessment,
 } from '../../electron/ipc/interviewPreparation.js';
 import { answerBankRecordId, buildInterviewAnswerEvidence, inspectInterviewAnswerCards, isInterviewAnswerBank } from '../../electron/ipc/interviewAnswerBank.js';
-import { canonicalizeGeneratedUntrustedBoundaryNonces } from '../../electron/ipc/nonApiAi.js';
 import { deriveInterviewResumeConsistency, resumeCoverage } from '../../electron/ipc/interviewResumeCoverage.js';
+
+// Untrusted-text boundaries carry a random nonce (promptSafety.js); two prompts for the same input differ only there.
+const withoutBoundaryNonces = prompt => String(prompt).replace(/(<\/?untrusted-[a-z0-9-]+)-[a-f0-9]{8}>/gu, '$1-<nonce>>');
 
 // No model is reachable from this suite: later pipeline steps degrade to their warnings.
 const syntheticAiTransport = { callText: async () => { throw new Error('Synthetic transport has no reply queued.'); }, callRaw: async () => { throw new Error('Synthetic transport has no reply queued.'); } };
@@ -835,7 +837,7 @@ export default [
           callText: async (prompt, opts) => { prompts.push(prompt); return answerReply(value, prompt, opts); } });
         await run(brief);
         await run({ ...brief, createdAt: '2026-01-01T00:00:00.000Z' });
-        assert(canonicalizeGeneratedUntrustedBoundaryNonces(prompts[0]) === canonicalizeGeneratedUntrustedBoundaryNonces(prompts[1]), 'wall-clock brief publication must not change the durable answer-step identity on resume');
+        assert(withoutBoundaryNonces(prompts[0]) === withoutBoundaryNonces(prompts[1]), 'wall-clock brief publication must not change the durable answer-step identity on resume');
         await publishInterviewPreparedBrief({ brief, userDataPath: root });
         assert(await loadInterviewPreparedAnswerBank({ brief, userDataPath: root, snapshot }) === null, 'a research-only legacy brief must never gain unsealed candidate answers');
         assert(!fs.existsSync(path.join(root, 'interview-helper-answer-banks')) && !fs.existsSync(path.join(root, 'interview-helper-answer-bindings')), 'legacy lookup creates no answer store');

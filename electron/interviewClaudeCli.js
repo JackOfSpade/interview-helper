@@ -1,7 +1,8 @@
 /** Process plumbing shared by the warm, tool-free Claude CLI sessions of the Interview Helper. */
 import { randomUUID } from 'node:crypto';
 import { applyClaudeAccountEnv } from './ipc/claudeAccounts.js';
-import { claudeChildEnv } from './ipc/claudeApplicationRunner.js';
+import { claudeChildEnv, claudeRateLimit, classifyClaudeFailure } from './ipc/claudeApplicationRunner.js';
+import { reportClaudeUsageLimit } from './ipc/claudePause.js';
 
 const owned = new Set();
 export const transportError = code => Object.assign(new Error(code), { code });
@@ -18,7 +19,7 @@ process.once('exit', () => { for (const child of owned) signalProcess(child, 'SI
 /** Spawn the CLI in its own process group; `done` settles on exit or on a failed spawn. */
 export function managedSpawn(binary, args, cwd, spawn) {
   // The raw CLI runs as whichever account is active now, not the desktop session's.
-  const env = applyClaudeAccountEnv(claudeChildEnv(process.env)).env;
+  const { env, accountId } = applyClaudeAccountEnv(claudeChildEnv(process.env));
   delete env.CLAUDECODE; delete env.CLAUDE_CODE_ENTRYPOINT;
   const child = spawn(binary, args, { cwd, env, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
   owned.add(child);
@@ -41,7 +42,7 @@ export function managedSpawn(binary, args, cwd, spawn) {
     });
     return stopping;
   }
-  return { child, done, stop };
+  return { child, done, stop, accountId };
 }
 
 /** Run the CLI to completion with no input and return its stdout. */
@@ -94,6 +95,7 @@ export function createWarmProcess(handle, outputLimit) {
   const queued = [];
   let dead = false;
   let sessionId;
+  let rateLimit = null;
   const idleWaiters = [];
   function notifyIdle() {
     if (dead || !pending && !queued.length) for (const resolve of idleWaiters.splice(0)) resolve();
@@ -123,6 +125,7 @@ export function createWarmProcess(handle, outputLimit) {
       try { event = JSON.parse(line); } catch { fail('TRANSPORT_INVALID_RESPONSE'); return; }
       if (!event || typeof event !== 'object' || Array.isArray(event)) { fail('TRANSPORT_INVALID_RESPONSE'); return; }
       if (event.session_id) sessionId = event.session_id;
+      rateLimit = claudeRateLimit(event) ?? rateLimit;
       if (event.type === 'stream_event') {
         // A throwing consumer must not escape this data handler (an uncaught exception in the main process).
         try { pending?.onEvent?.(event.event); } catch { /* the consumer's fault, not the transport's */ }
@@ -139,7 +142,13 @@ export function createWarmProcess(handle, outputLimit) {
         const text = cliResultText(event);
         const current = pending; pending = null; current.cleanup(); current.resolve({ text, event, model: current.model });
         sendNext();
-      } catch { fail('TRANSPORT_INVALID_RESPONSE'); }
+      } catch {
+        // The account that hit its limit is noted, so the next session starts on one that has usage.
+        if (event.is_error && classifyClaudeFailure({ parsed: { result: event.result, apiErrorStatus: event.api_error_status } }).code === 'CLAUDE_USAGE_LIMIT') {
+          reportClaudeUsageLimit({ accountId: handle.accountId ?? null, ...rateLimit });
+        }
+        fail('TRANSPORT_INVALID_RESPONSE');
+      }
     }
   });
   handle.done.then(() => fail('TRANSPORT_UNAVAILABLE'));

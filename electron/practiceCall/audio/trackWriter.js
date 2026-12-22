@@ -17,18 +17,20 @@ function toSamples(pcm16le) {
 
 const msToFrames = (ms, rate) => Math.round((ms * rate) / 1000);
 
-export function writePcm16Wav(filePath, samples, sampleRate, { fs }) {
+// Writes `frames` samples as a PCM16 mono WAV, asking `render` for one block at a time, so an
+// hour-long track is never held in memory whole.
+function writeRenderedWav(filePath, frames, sampleRate, render, fs) {
   const fd = fs.openSync(filePath, 'w');
   try {
-    const frames = samples.length;
     fs.writeSync(fd, wavHeader(frames * 2, sampleRate), 0, HEADER_BYTES, 0);
     const blockFrames = sampleRate;
     let position = HEADER_BYTES;
     for (let start = 0; start < frames; start += blockFrames) {
       const count = Math.min(blockFrames, frames - start);
+      const block = render(start, count);
       const chunk = Buffer.alloc(count * 2);
       for (let i = 0; i < count; i += 1) {
-        const value = Math.max(-1, Math.min(1, samples[start + i]));
+        const value = Math.max(-1, Math.min(1, block[i]));
         chunk.writeInt16LE(Math.round(value * 32767), i * 2);
       }
       fs.writeSync(fd, chunk, 0, chunk.length, position);
@@ -114,12 +116,21 @@ export function createInterviewerTrack({ sampleRate = 24000 } = {}) {
       if (!fs) throw new Error('trackWriter: finalize requires fs');
       const duration = Math.max(0, Math.round(durationMs ?? 0));
       const frames = msToFrames(duration, sampleRate);
-      const mix = new Float32Array(frames);
+      const spans = [];
       for (const utterance of utterances.values()) {
         if (utterance.open) closeSegment(utterance, utterance.durationMs);
-        for (const segment of utterance.segments) renderSegment(mix, utterance, segment, sampleRate);
+        for (const segment of utterance.segments) spans.push({ utterance, segment, ...targetSpan(utterance, segment, sampleRate) });
       }
-      writePcm16Wav(path, mix, sampleRate, { fs });
+      writeRenderedWav(path, frames, sampleRate, (blockStart, count) => {
+        const block = new Float32Array(count);
+        for (const span of spans) {
+          if (span.start >= blockStart + count || span.start + span.length <= blockStart) continue;
+          renderSegment(block, blockStart, span, sampleRate);
+          // Converted audio of appended chunks is dropped once its span is written; the bytes remain.
+          if (span.start + span.length <= blockStart + count && span.utterance.parts.length) span.utterance.samples = null;
+        }
+        return block;
+      }, fs);
       return { durationMs: duration, sampleRate, frames, silence: SILENCE };
     },
   };
@@ -139,24 +150,26 @@ function samplesOf(utterance) {
   return utterance.samples;
 }
 
-// Place one played span of one utterance into the output timeline, summing.
-function renderSegment(mix, utterance, segment, targetRate) {
+// Where one played span falls in the output timeline, in frames.
+function targetSpan({ sampleRate: sourceRate }, segment, targetRate) {
+  const spanSource = ((segment.audioEndMs - segment.audioStartMs) * sourceRate) / 1000;
+  return { start: msToFrames(segment.wallStartMs, targetRate), length: Math.round((spanSource * targetRate) / sourceRate) };
+}
+
+// Sum the part of one played span that falls inside this block of the output.
+function renderSegment(block, blockStart, { utterance, segment, start, length }, targetRate) {
   const { sampleRate: sourceRate } = utterance;
   const samples = samplesOf(utterance);
   const startSource = (segment.audioStartMs * sourceRate) / 1000;
-  const spanSource = ((segment.audioEndMs - segment.audioStartMs) * sourceRate) / 1000;
-  const spanTarget = Math.round((spanSource * targetRate) / sourceRate);
-  const targetStart = msToFrames(segment.wallStartMs, targetRate);
   const step = sourceRate / targetRate;
-  for (let k = 0; k < spanTarget; k += 1) {
-    const out = targetStart + k;
-    if (out < 0 || out >= mix.length) continue;
+  const last = Math.min(length, blockStart + block.length - start);
+  for (let k = Math.max(0, blockStart - start); k < last; k += 1) {
     const position = startSource + k * step;
     const index = Math.floor(position);
     if (index >= samples.length) break;
     const next = Math.min(index + 1, samples.length - 1);
     const fraction = position - index;
-    mix[out] += samples[index] * (1 - fraction) + samples[next] * fraction;
+    block[start + k - blockStart] += samples[index] * (1 - fraction) + samples[next] * fraction;
   }
 }
 

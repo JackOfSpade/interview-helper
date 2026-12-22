@@ -2,10 +2,8 @@ import crypto from 'node:crypto';
 import { assert } from './testHelpers.js';
 import {
   deriveInterviewCandorFlags,
-  interviewBulletFailures,
   interviewClaimFailures,
   interviewClaimContent,
-  interviewHeadlineFailures,
   interviewStandaloneFailures,
   interviewQuestionFit,
   interviewIntroRoleSummary,
@@ -100,7 +98,6 @@ export default [
       const text = INTERVIEW_INTRO_ALLOWANCE_EXAMPLES.positive.claim;
       assert(interviewIntroRoleSummary(claim(text, sources), sources), 'the explicit summary pairs each role title with its own employer');
       assert(interviewClaimFailures(claim(text, sources), sources, { intro: true }).length === 0, 'employment metadata must not inherit unrelated project ownership claims');
-      assert(interviewHeadlineFailures(text).length === 0, 'the synthetic role summary is a speakable headline');
       const swapped = INTERVIEW_INTRO_ALLOWANCE_EXAMPLES.negative.claim;
       assert(!interviewIntroRoleSummary(claim(swapped, sources), sources), 'metadata pairs cannot be swapped');
       assert(interviewClaimFailures(claim(swapped, sources), sources, { intro: true }).some(item => item.rule === 'INTERVIEW_ANSWER_INTRO_ROLE_SUMMARY'), 'pooled metadata vocabulary cannot approve changed employment relationships');
@@ -236,13 +233,12 @@ export default [
         'It provided controlled access to the local database through APIs.',
         'The data went through OCR and loaded into a database.',
       ]) {
-        assert(interviewBulletFailures(text).some(item => item.rule === 'INTERVIEW_ANSWER_UNRESOLVED_REFERENCE'), 'unresolved-start bullets must fail');
         assert(interviewStandaloneFailures(text).length > 0, 'examples use the same standalone speech boundary');
       }
       assert(interviewStandaloneFailures('The data from digitized documents went through OCR before database loading.').length === 0, 'a same-sentence source resolves data');
       assert(JSON.stringify(interviewClaimContent('I had implemented the APIs.')) === JSON.stringify(interviewClaimContent('I implemented APIs.')), 'grammar inflections cannot supply a novel detail');
       assert(JSON.stringify(interviewClaimContent('We migrated for approximately three months.')) === JSON.stringify(interviewClaimContent('We migrated for three months.')), 'an approximation marker alone cannot supply a novel detail');
-      assert(interviewBulletFailures('The integrations consumed data from the core platform on a schedule.').length === 0, 'naming the actual subject makes a bullet standalone');
+      assert(interviewStandaloneFailures('The integrations consumed data from the core platform on a schedule.').length === 0, 'naming the actual subject makes a bullet standalone');
     },
   },
 
@@ -264,10 +260,6 @@ export default [
       assert(inherited.includes('"built"'), 'inherited diagnostic must name the construction verb');
       const shipment = rejected('I shipped cron jobs.', [cron], 'shipment wording').find(item => item.rule === 'INTERVIEW_ANSWER_SHIPPED').instruction;
       assert(shipment.includes('"shipped"'), 'shipment diagnostic must name the shipment verb');
-      const headline = interviewHeadlineFailures('I maintained cron jobs.').find(item => item.rule === 'INTERVIEW_ANSWER_HEADLINE_LENGTH').instruction;
-      assert(headline.includes('4 whitespace-separated words') && headline.includes('"I maintained cron jobs."'), 'length diagnostic must report the count and returned text');
-      const bullet = interviewBulletFailures('We added access.')[0].instruction;
-      assert(bullet.includes('3 whitespace-separated words') && bullet.includes('"We added access."'), 'bullet repair must identify the actual short sentence');
       const missingLimitation = source('missing-limitation', 'I maintained the system and did not frobnicate it.');
       const limitation = rejected('I maintained the system.', [missingLimitation], 'omitted limitation').find(item => item.rule === 'INTERVIEW_ANSWER_NEGATION').instruction;
       assert(limitation.includes('"I maintained the system."') && !limitation.includes('frobnicate'), 'diagnostics may quote the returned claim but must not introduce expected career-source wording');
@@ -320,9 +312,7 @@ export default [
     run() {
       for (const example of examples) {
         rejected(example.before, example.headlineSources, `${example.name} before`);
-        assert(interviewHeadlineFailures(example.before).length > 0, `${example.name} transcript cannot be a headline`);
         supported(example.headline, example.headlineSources, `${example.name} headline`);
-        assert(interviewHeadlineFailures(example.headline).length === 0, `${example.name} after headline is short and speakable`);
         for (const [text, sources] of example.bullets) supported(text, sources, `${example.name} bullet`);
         const speech = [example.headline, ...example.bullets.map(([text]) => text)].join(' ');
         const evidence = [...example.headlineSources, ...example.bullets.flatMap(([, sources]) => sources)];
@@ -331,8 +321,6 @@ export default [
       // A second phrasing retains the team's choice and candidate implementation.
       const shortTeamChoice = 'The team chose the algorithm before I joined, and I implemented and tested it.';
       supported(shortTeamChoice, [routing], 'short team-choice bullet');
-      assert(interviewBulletFailures(shortTeamChoice).length === 0, 'short team-choice bullet must fit live limits');
-      assert(interviewBulletFailures(examples[2].bullets[0][0]).length === 0, 'the evaluator sentence fits the seventeen-word bullet limit');
       return { fixtures: examples.length, claims: examples.reduce((count, item) => count + 1 + item.bullets.length, 0) };
     },
   },
@@ -375,21 +363,6 @@ export default [
       rejected('We migrated the systems over about six months with archived history.', [migration], 'different duration');
       rejected('We migrated six systems with archived history over about four months.', [migration], 'unbound quantity');
       rejected('We migrated the systems and increased daily operations by four percent.', [migration], 'matching number in a new percentage');
-    },
-  },
-  {
-    name: 'interview spoken claims: headline and bullet limits reject long or unspeakable layouts',
-    run() {
-      const long = 'I maintained the inventory system with another engineer and added access for internal staff members while keeping the system available for everyone across all of the daily operations and scheduled work.';
-      assert(long.split(/\s+/u).length > 29 && interviewHeadlineFailures(long).length > 0, 'a 30-word headline must reject');
-      for (const text of [
-        'I maintained the inventory system with another engineer: we added role-restricted staff access.',
-        'I maintained the inventory system with another engineer; we added role-restricted staff access.',
-        'I maintained the inventory system with another engineer (we added role-restricted access).',
-        'The inventory system was maintained with another engineer and role-restricted access was added.',
-      ]) assert(interviewHeadlineFailures(text).length > 0, 'headline punctuation and first-person active voice must be enforced');
-      assert(interviewBulletFailures('We added access.').length > 0, 'bullet below eight words must reject');
-      assert(interviewBulletFailures('We maintained the inventory system with another engineer while adding role-restricted staff access for internal staff members across the cooperative.').length > 0, 'bullet above eighteen words must reject');
     },
   },
   {

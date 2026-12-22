@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  APPLIED_JOBS_DIRECTORY, appliedJobsRootForCanvas, applicationFolderJobUrl,
+  APPLIED_JOBS_DIRECTORY, applicationFolderJobUrl, chosenAppliedJobsRoot,
   createApplicationFolderRegistry, enumerateApplicationFolders, listApplicationFolders,
 } from '../../electron/ipc/interviewApplicationFolders.js';
 
@@ -47,33 +47,30 @@ export default [
   } },
   { name: 'interview application folders: IPC listing returns tokens and labels only; tokens resolve per helper', async run() {
     await workspace(async base => {
-      const canvas = path.join(base, 'jobs.canvas.json');
-      await fs.promises.writeFile(canvas, '{}');
       const folder = await application(path.join(base, APPLIED_JOBS_DIRECTORY), 'Discord', 'San Francisco, CA', 'Software Engineer');
       const registry = createApplicationFolderRegistry();
-      const reply = await listApplicationFolders({ nodeId: 'helper-a', canvasFilePath: canvas, registry });
+      const reply = await listApplicationFolders({ nodeId: 'helper-a', appliedJobsFolder: path.join(base, APPLIED_JOBS_DIRECTORY), registry });
       assert.equal(reply.root, APPLIED_JOBS_DIRECTORY);
       assert.equal(reply.folders.length, 1);
       const [item] = reply.folders;
       assert.deepEqual(Object.keys(item).sort(), ['company', 'label', 'location', 'modifiedAt', 'role', 'token']);
       assert.equal(item.label, 'Discord · Software Engineer');
       assert(!JSON.stringify(reply).includes(base), 'no filesystem path may reach the renderer');
-      assert.equal(registry.resolve('helper-a', item.token), path.join(await fs.promises.realpath(base), APPLIED_JOBS_DIRECTORY, 'Discord', 'San Francisco, CA', 'Software Engineer'));
+      assert.equal(registry.resolve('helper-a', item.token), path.join(base, APPLIED_JOBS_DIRECTORY, 'Discord', 'San Francisco, CA', 'Software Engineer'));
       assert.equal(registry.resolve('helper-b', item.token), null, 'a token issued to one helper must not resolve for another');
       assert.equal(registry.resolve('helper-a', 'not-a-real-token-value'), null);
       assert.ok(folder);
     });
   } },
-  { name: 'interview application folders: unsaved canvas, missing root and private canvas locations fail closed', async run() {
+  { name: 'interview application folders: no chosen folder, a missing one and a link all fail closed', async run() {
     await workspace(async base => {
-      assert.deepEqual(await appliedJobsRootForCanvas(null), { root: null, reason: 'canvas-unsaved' });
-      assert.deepEqual(await appliedJobsRootForCanvas('relative/canvas.json'), { root: null, reason: 'canvas-unsaved' });
-      assert.deepEqual(await appliedJobsRootForCanvas(path.join(base, 'missing.json')), { root: null, reason: 'canvas-unsaved' });
-      const canvas = path.join(base, 'c.json'); await fs.promises.writeFile(canvas, '{}');
-      assert.deepEqual(await appliedJobsRootForCanvas(canvas), { root: null, reason: 'missing-root' });
-      await assert.rejects(appliedJobsRootForCanvas(canvas, { assertCanvasPathAllowed: () => { throw new Error('private'); } }), /private/);
-      const reply = await listApplicationFolders({ nodeId: 'h', canvasFilePath: null, registry: createApplicationFolderRegistry() });
-      assert.deepEqual(reply, { root: null, folders: [], reason: 'canvas-unsaved' });
+      assert.deepEqual(await chosenAppliedJobsRoot(undefined), { root: null, reason: 'folder-unset' });
+      assert.deepEqual(await chosenAppliedJobsRoot('relative/folder'), { root: null, reason: 'folder-unset' });
+      assert.deepEqual(await chosenAppliedJobsRoot(path.join(base, 'missing')), { root: null, reason: 'missing-root' });
+      const link = path.join(base, 'link'); await fs.promises.symlink(base, link);
+      assert.deepEqual(await chosenAppliedJobsRoot(link), { root: null, reason: 'missing-root' });
+      const reply = await listApplicationFolders({ nodeId: 'h', registry: createApplicationFolderRegistry() });
+      assert.deepEqual(reply, { root: null, folders: [], reason: 'folder-unset' });
     });
   } },
   { name: 'interview application folders: job URL comes from the listing header only', async run() {

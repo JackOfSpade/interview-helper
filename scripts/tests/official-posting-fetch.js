@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { fetchOfficialPosting, isPublicOfficialAddress, OfficialPostingFetchError, OFFICIAL_FETCH_MAX_BYTES, OFFICIAL_FETCH_SCRIPT_MAX_BYTES, OFFICIAL_FETCH_FAILURE_REASONS } from '../../electron/ipc/officialPostingFetch.js';
-import { normalizeApplyOptions, normalizeOfficialLocation, normalizeOfficialPosting, OFFICIAL_POSTING_ROW_FIELDS } from '../../electron/ipc/officialPostingFields.js';
+import { fetchOfficialPosting, isPublicOfficialAddress, OFFICIAL_FETCH_MAX_BYTES } from '../../electron/ipc/officialPostingFetch.js';
 
 const publicLookup = async () => [{ address: '1.1.1.1', family: 4 }];
 function transport(pages, requests = []) {
@@ -26,108 +25,40 @@ function transport(pages, requests = []) {
 
 export default [
   {
-    name: 'Official trusted sessions recover same-host legacy redirects using HTTPS only and retain every redirect safety check',
+    name: 'Official posting fetch never follows a redirect to plain HTTP',
     async run() {
-      const requests = [];
-      const options = { lookup: publicLookup, upgradeSameHostRedirects: true,
-        request: transport([{ status: 302, headers: { location: 'http://careers.northwind.test/us/en/' } }, { body: 'Regional homepage' }], requests) };
-      const result = await fetchOfficialPosting('https://careers.northwind.test/', options);
-      assert.equal(result.url, 'https://careers.northwind.test/us/en/');
-      assert.equal(result.requestedUrl, 'https://careers.northwind.test/');
-      assert.ok(requests.every(row => row.url.startsWith('https://careers.northwind.test/')));
-      for (const destination of ['http://another.test/us/', 'http://careers.northwind.test:8080/us/',
-        'http://user:secret@careers.northwind.test/us/', 'http://127.0.0.1/us/']) {
-        await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/', { ...options,
-          request: transport([{ status: 302, headers: { location: destination } }]) }), { code: 'unsafe-url' });
-      }
       await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/', { lookup: publicLookup,
         request: transport([{ status: 302, headers: { location: 'http://careers.northwind.test/us/' } }]) }), { code: 'unsafe-url' });
     },
   },
   {
-    name: 'Official render resources keep DNS pinning and text bounds without widening posting document formats',
+    name: 'Official posting fetch reads documents only: scripts, stylesheets, images and binaries are refused',
     async run() {
-      const url = 'https://careers.northwind.test/assets/careers.js';
-      const pages = () => [{ body: 'window.careers = true;', headers: { 'content-type': 'application/javascript' } }];
-      await assert.rejects(fetchOfficialPosting(url, { lookup: publicLookup, request: transport(pages()) }), { code: 'unsupported-content-type' });
-      const requests = [];
-      const result = await fetchOfficialPosting(url, { resource: true, lookup: publicLookup, request: transport(pages(), requests) });
-      assert.equal(result.body, 'window.careers = true;'); assert.equal(requests[0].address, '1.1.1.1');
-      const script = `const literal = '${String.fromCharCode(127)}';`;
-      assert.equal((await fetchOfficialPosting(url, { resource: true, lookup: publicLookup,
-        request: transport([{ body: script, headers: { 'content-type': 'text/javascript' } }]) })).body, script);
-      await assert.rejects(fetchOfficialPosting(url, { resource: true, lookup: publicLookup,
-        request: transport([{ body: script, headers: { 'content-type': 'application/json' } }]) }), { code: 'invalid-text' });
-      const bundle = 'x'.repeat(OFFICIAL_FETCH_MAX_BYTES + 1);
-      assert.equal((await fetchOfficialPosting(url, { resource: true, lookup: publicLookup,
-        request: transport([{ body: bundle, headers: { 'content-type': 'application/javascript' } }]) })).body.length, bundle.length);
-      await assert.rejects(fetchOfficialPosting(url, { resource: true, lookup: publicLookup,
-        request: transport([{ body: bundle, headers: { 'content-type': 'application/json' } }]) }), { code: 'oversize' });
-      await assert.rejects(fetchOfficialPosting(url, { resource: true, lookup: publicLookup,
-        request: transport([{ body: '', headers: { 'content-type': 'application/javascript', 'content-length': OFFICIAL_FETCH_SCRIPT_MAX_BYTES + 1 } }]) }), { code: 'oversize' });
-      await assert.rejects(fetchOfficialPosting(url, { resource: true,
-        lookup: async () => [{ address: '127.0.0.1', family: 4 }], request: transport(pages()) }), { code: 'unsafe-address' });
-      await assert.rejects(fetchOfficialPosting(url, { resource: true, lookup: publicLookup,
-        request: transport([{ body: 'binary', headers: { 'content-type': 'application/octet-stream' } }]) }), { code: 'unsupported-content-type' });
-    },
-  },
-  {
-    name: 'Bounded UTF-8 SVG boot assets remain resource-only and retain strict text DNS and document-size limits',
-    async run() {
-      const url = 'https://careers.northwind.test/assets/sprite.svg';
-      const svg = '<svg xmlns="http://www.w3.org/2000/svg"><symbol id="careers"><path d="M0 0h1v1z"/></symbol></svg>';
-      const page = (body = svg, headers = {}) => ({ body, headers: { 'content-type': 'image/svg+xml; charset=utf-8', ...headers } });
-      const options = { lookup: publicLookup, resource: true };
-      const requests = [];
-      const result = await fetchOfficialPosting(url, { ...options, request: transport([page()], requests) });
-      assert.equal(result.body, svg); assert.equal(result.contentType, 'image/svg+xml');
-      assert.equal(requests[0].address, '1.1.1.1'); assert.equal(requests[0].options.method, 'GET');
-      await assert.rejects(fetchOfficialPosting(url, { lookup: publicLookup, request: transport([page()]) }), { code: 'unsupported-content-type' });
-      for (const invalid of [svg + '\0', svg + String.fromCharCode(127), Buffer.from([0xc3, 0x28])]) {
-        await assert.rejects(fetchOfficialPosting(url, { ...options, request: transport([page(invalid)]) }), { code: 'invalid-text' });
+      for (const type of ['application/javascript', 'text/javascript', 'text/css', 'text/plain', 'image/svg+xml', 'application/octet-stream']) {
+        await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/asset', { lookup: publicLookup,
+          request: transport([{ body: 'x', headers: { 'content-type': type } }]) }), { code: 'unsupported-content-type' }, type);
       }
-      await assert.rejects(fetchOfficialPosting(url, { ...options, request: transport([page('x'.repeat(OFFICIAL_FETCH_MAX_BYTES + 1))]) }), { code: 'oversize' });
-      await assert.rejects(fetchOfficialPosting(url, { ...options, request: transport([page(svg, { 'content-length': OFFICIAL_FETCH_MAX_BYTES + 1 })]) }), { code: 'oversize' });
-      await assert.rejects(fetchOfficialPosting(url, { ...options, request: transport([page(svg, { 'content-encoding': 'gzip' })]) }), { code: 'unsupported-content-type' });
-      await assert.rejects(fetchOfficialPosting(url, { ...options, request: transport([page(svg, { 'content-type': 'image/png' })]) }), { code: 'unsupported-content-type' });
-      await assert.rejects(fetchOfficialPosting(url, { ...options, lookup: async () => [{ address: '127.0.0.1', family: 4 }],
-        request: transport([page()]) }), { code: 'unsafe-address' });
     },
   },
   {
-    name: 'Official posting HTTP failures distinguish blocked access, rate limits and server failures while retaining status and retry headers',
+    name: 'Official posting HTTP failures report a gone posting apart from every other status',
     async run() {
-      for (const [statusCode, reason, code = 'fetch-failed'] of [
-        [401, 'access-denied'], [403, 'access-denied'], [429, 'rate-limited'],
-        [500, 'server-error'], [503, 'server-error'], [599, 'server-error'],
-        [400, undefined], [451, undefined], [404, undefined, 'closed'], [410, undefined, 'closed'],
-      ]) {
+      for (const [status, code] of [[401, 'fetch-failed'], [403, 'fetch-failed'], [429, 'fetch-failed'], [503, 'fetch-failed'], [404, 'closed'], [410, 'closed']]) {
         await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/job', {
-          lookup: publicLookup, request: transport([{ status: statusCode, headers: { 'retry-after': '120' } }]),
-        }), error => {
-          assert.equal(error.code, code); assert.equal(error.statusCode, statusCode);
-          assert.equal(error.reason, reason); assert.equal(error.retryAfter, '120');
-          assert.equal(error.url, 'https://careers.northwind.test/job');
-          return true;
-        });
+          lookup: publicLookup, request: transport([{ status }]),
+        }), { code });
       }
-      const bounded = new OfficialPostingFetchError('fetch-failed', { statusCode: 429, retryAfter: 'x'.repeat(500), reason: 'raw provider text' });
-      assert.equal(bounded.reason, 'rate-limited'); assert.equal(bounded.retryAfter.length, 160);
-      assert.equal(new OfficialPostingFetchError('fetch-failed', { reason: 'raw provider text' }).reason, undefined);
-      assert.equal(new OfficialPostingFetchError('fetch-timeout', { reason: 'network-error' }).reason, undefined);
-      assert.equal(Object.isFrozen(OFFICIAL_FETCH_FAILURE_REASONS), true);
     },
   },
   {
-    name: 'Official posting DNS and transport failures retain bounded causes without exposing raw errors or changing cancellation',
+    name: 'Official posting DNS and transport failures expose no raw errors and keep cancellation distinct',
     async run() {
       let requests = 0;
       await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/job', {
         lookup: async () => { throw Object.assign(new Error('private resolver details'), { code: 'ENOTFOUND' }); },
         request: () => { requests += 1; throw new Error('must not request after failed DNS'); },
       }), error => {
-        assert.equal(error.code, 'fetch-failed'); assert.equal(error.reason, 'dns-error');
-        assert.equal(error.url, 'https://careers.northwind.test/job');
+        assert.equal(error.code, 'fetch-failed');
         assert.doesNotMatch(error.message, /private resolver details/u); return true;
       });
       assert.equal(requests, 0);
@@ -146,8 +77,7 @@ export default [
           return req;
         };
         await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/job', { lookup: publicLookup, request }), error => {
-          assert.equal(error.code, 'fetch-failed', failure); assert.equal(error.reason, 'network-error', failure);
-          assert.equal(error.url, 'https://careers.northwind.test/job', failure);
+          assert.equal(error.code, 'fetch-failed', failure);
           assert.doesNotMatch(error.message, /private transport details/u); return true;
         });
       }
@@ -157,38 +87,9 @@ export default [
       });
       controller.abort();
       await assert.rejects(pending, error => {
-        assert.equal(error.code, 'worker-aborted'); assert.equal(error.reason, undefined); return true;
+        assert.equal(error.code, 'worker-aborted'); return true;
       });
       assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
-    },
-  },
-  {
-    name: 'Official posting failures identify the final rejected hop and bound diagnostic URLs without changing safe URL validation',
-    async run() {
-      await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/job', {
-        lookup: publicLookup,
-        request: transport([{ status: 302, headers: { location: 'https://jobs.northwind.test/role' } }, { status: 403 }]),
-      }), error => {
-        assert.equal(error.reason, 'access-denied'); assert.equal(error.url, 'https://jobs.northwind.test/role'); return true;
-      });
-      const upstream = new OfficialPostingFetchError('fetch-failed', { statusCode: 503 });
-      upstream.url = 'https://ats.northwind.test/failed-hop';
-      await assert.rejects(fetchOfficialPosting('https://careers.northwind.test/job', {
-        lookup: publicLookup, hopHooks: { beforeRequest: async () => ({ reuse: Promise.reject(upstream) }) },
-        request: () => { throw new Error('a reused hop must not request'); },
-      }), error => {
-        assert.equal(error, upstream); assert.equal(error.url, 'https://ats.northwind.test/failed-hop'); return true;
-      });
-      await assert.rejects(fetchOfficialPosting(`https://careers.northwind.test/${'x'.repeat(2000)}`, {
-        lookup: publicLookup, request: transport([{ status: 429 }]),
-      }), error => {
-        assert.equal(error.code, 'fetch-failed'); assert.equal(error.reason, 'rate-limited'); assert.equal(error.url, undefined); return true;
-      });
-      await assert.rejects(fetchOfficialPosting('https://user:pass@careers.northwind.test/job', {
-        lookup: publicLookup, request: () => { throw new Error('must not request credentials'); },
-      }), error => {
-        assert.equal(error.code, 'unsafe-url'); assert.equal(error.url, undefined); assert.equal(error.reason, undefined); return true;
-      });
     },
   },
   {
@@ -231,6 +132,9 @@ export default [
   {
     name: 'Official posting fetch aborts oversize streams, bad MIME and encoding, expired deadlines, loops and cancellation',
     async run() {
+      await assert.rejects(fetchOfficialPosting('https://user:pass@careers.northwind.test/job', {
+        lookup: publicLookup, request: () => { throw new Error('must not request credentials'); },
+      }), { code: 'unsafe-url' });
       const fetchPage = page => fetchOfficialPosting('https://careers.northwind.test/job', { lookup: publicLookup, request: transport([page]) });
       await assert.rejects(fetchPage({ chunks: [Buffer.alloc(OFFICIAL_FETCH_MAX_BYTES), Buffer.from('x')] }), /oversize/u);
       await assert.rejects(fetchPage({ headers: { 'content-length': OFFICIAL_FETCH_MAX_BYTES + 1 } }), /oversize/u);
@@ -284,57 +188,6 @@ export default [
         request: transport([...Array.from({ length: 5 }, () => ({ status: 302, headers: { location: '/next' } })), { body: 'At the redirect cap.' }], requestsAtCap),
       });
       assert.equal(atCap.body, 'At the redirect cap.'); assert.equal(requestsAtCap.length, 6);
-    },
-  },
-  {
-    name: 'Official posting fetch gives a reused hop transfer this request\'s own requestedUrl while keeping the reused bytes and final URL',
-    async run() {
-      const shared = { body: '<main>Shared</main>', url: 'https://www.northwind.test/', sourceUrl: 'https://www.northwind.test/',
-        contentType: 'text/html', statusCode: 200, requestedUrl: 'https://northwind.test/' };
-      const result = await fetchOfficialPosting('https://www.northwind.test/', { lookup: publicLookup,
-        request: () => { throw new Error('a reused hop must not request'); },
-        hopHooks: { beforeRequest: async () => ({ reuse: Promise.resolve(shared) }) } });
-      assert.equal(result.requestedUrl, 'https://www.northwind.test/'); assert.equal(result.url, shared.url); assert.equal(result.body, shared.body);
-      assert.equal(shared.requestedUrl, 'https://northwind.test/', 'the shared transfer is not mutated for its other subscribers');
-    },
-  },
-  {
-    name: 'Official posting remote schema requires a stated restriction and consistent remote flags without inferring a location',
-    run() {
-      assert.deepEqual(normalizeOfficialLocation({ display: '', workMode: 'remote', remoteCountry: 'Canada' }), {
-        display: '', workMode: 'remote', remote: true, remoteCountry: 'Canada', remoteRegion: '',
-      });
-      assert.deepEqual(normalizeOfficialLocation({ display: '', remote: true, remoteRegion: 'North America' }), {
-        display: '', workMode: 'remote', remote: true, remoteCountry: '', remoteRegion: 'North America',
-      });
-      for (const location of [
-        { display: '', workMode: 'remote', remote: false, remoteCountry: 'Canada' },
-        { display: '', workMode: 'onsite', remote: true, remoteCountry: 'Canada' },
-        { display: '', workMode: 'remote' },
-        { display: '', workMode: 'remote', remoteCountry: 'unknown' },
-        { display: '', workMode: 'hybrid', remoteCountry: 'Canada' },
-      ]) assert.equal(normalizeOfficialLocation(location), null);
-    },
-  },
-  {
-    name: 'Official posting shared wire schema is exact and bounded and never carries a row applyUrl',
-    run() {
-      assert.deepEqual(OFFICIAL_POSTING_ROW_FIELDS, ['postedBy', 'applyOptions', 'salaryProvenance', 'officialPosting', 'boardClosed', 'listingLiveness', 'alternateListings']);
-      const valid = { level: 'L2', outcome: 'found', employer: 'Northwind Labs', title: 'Engineer',
-        location: { display: 'Lakeview', remote: false, workMode: 'onsite' }, salary: { text: '$50/hr', provenance: 'posted' },
-        sourceUrl: 'https://jobs.northwind.test/1', officialApplyUrl: 'https://jobs.northwind.test/1/apply', trail: ['careers-page', 'salary-anchor'],
-        contentHash: 'a'.repeat(64), fetchedAt: '2026-10-24T00:00:00.000Z' };
-      assert.equal(normalizeOfficialPosting(valid).level, 'L2');
-      for (const row of [{ ...valid, untrusted: true }, { ...valid, level: 'L7' }, { ...valid, trail: ['page text'] },
-        { ...valid, officialApplyUrl: 'javascript:alert(1)' }, { ...valid, contentHash: '../outside' },
-        { ...valid, location: { display: 'Lakeview', injected: true } }, { ...valid, salary: { text: 'estimate', provenance: 'guessed' } }]) {
-        assert.equal(normalizeOfficialPosting(row), null);
-      }
-      const options = normalizeApplyOptions([{ label: 'Apply', href: 'https://jobs.northwind.test/1?utm_source=board' },
-        { label: 'Duplicate', href: 'https://jobs.northwind.test/1' }, { label: 'Bad', href: 'http://jobs.northwind.test/2' },
-        ...Array.from({ length: 20 }, (_, i) => ({ label: 'x'.repeat(200), href: `https://jobs.northwind.test/${i + 2}` }))]);
-      assert.equal(options.length, 8); assert.equal(options[0].href, 'https://jobs.northwind.test/1');
-      assert.equal(options[1].label.length, 120);
     },
   },
 ];

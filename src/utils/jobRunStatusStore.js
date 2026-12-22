@@ -1,16 +1,13 @@
 import { formatProgressDuration } from './claudeJobProgress.js';
 
-// What each running module wants the side panel to say. Nodes publish here and
-// show only that they are processing; the panel owns the status and Pause & save.
+// What each running piece of work wants the status cards to say. A panel publishes
+// here and shows only that it is busy; the card owns the status and Pause & save.
 const entries = new Map();
 const listeners = new Set();
 let snapshot = Object.freeze([]);
 
-const pausable = entry => Boolean(entry?.onPause || entry?.pauseWithoutSave);
-
 const statusKey = entry => JSON.stringify([
-  entry.label, entry.headline, entry.lines, entry.pauseKeys, entry.pauseDisabledReason,
-  entry.claudeRequestId, entry.pauseWithoutSave, entry.relatedNodeIds,
+  entry.label, entry.headline, entry.lines, entry.pauseKeys, entry.claudeRequestId,
 ]);
 
 function publishSnapshot() {
@@ -22,17 +19,12 @@ export function publishJobRunStatus(nodeId, entry, now = Date.now()) {
   const previous = entries.get(nodeId);
   const next = {
     nodeId, label: entry.label || 'Job Search', headline: entry.headline || 'Processing',
-    lines: (entry.lines || []).filter(Boolean), pauseKeys: entry.pauseKeys || [], onPause: entry.onPause || null,
-    pauseDisabledReason: entry.pauseDisabledReason || '',
+    // Keys the card's Pause & save holds; none means the run cannot be paused.
+    lines: (entry.lines || []).filter(Boolean), pauseKeys: entry.pauseKeys || [],
     // A run the person may end from its card: the button calls this.
     onCancel: typeof entry.onCancel === 'function' ? entry.onCancel : null,
-    // A live Claude request the panel draws with the full worker activity card.
+    // A live Claude request the card draws with the full worker activity card.
     claudeRequestId: entry.claudeRequestId || null,
-    // The run pauses in place with no save step, so the card still holds a button.
-    pauseWithoutSave: entry.pauseWithoutSave === true,
-    // Other nodes whose handoffs this run is part of: a job card's generation
-    // works through prompts its Board owns, and belongs in that Board's tab.
-    relatedNodeIds: (entry.relatedNodeIds || []).filter(value => typeof value === 'string' && value),
   };
   // Card clocks are bookkeeping, not status: both stay out of statusKey, so a
   // fresh timestamp on its own never re-renders the panel. startedAt survives
@@ -44,7 +36,7 @@ export function publishJobRunStatus(nodeId, entry, now = Date.now()) {
     : Number.isFinite(previous.changedAt) ? previous.changedAt : now;
   entries.set(nodeId, next);
   // A new handler alone changes nothing on screen, so it does not re-render.
-  if (!previous || statusKey(previous) !== statusKey(next) || Boolean(previous.onPause) !== Boolean(next.onPause) || Boolean(previous.onCancel) !== Boolean(next.onCancel)) publishSnapshot();
+  if (!previous || statusKey(previous) !== statusKey(next) || Boolean(previous.onCancel) !== Boolean(next.onCancel)) publishSnapshot();
   else snapshot = Object.freeze([...entries.values()]);
 }
 
@@ -71,56 +63,6 @@ export function runStatusTimeLines(entry, now = Date.now()) {
   const unchanged = stale ? formatProgressDuration(quiet) : null;
   if (unchanged) lines.push(`No change for ${unchanged}`);
   return { lines, stale: stale && Boolean(unchanged) };
-}
-
-/** Whose Pause & save covers this module: a Board running it, otherwise the module itself. */
-function pauseOwnerStatus(nodeId, statuses = snapshot) {
-  const key = `node:${nodeId}`;
-  return statuses.find(entry => entry.nodeId !== nodeId && pausable(entry) && entry.pauseKeys.includes(key))
-    || statuses.find(entry => entry.nodeId === nodeId)
-    || null;
-}
-
-/**
- * Fold each shown run into the shown card whose Pause & save covers it — a
- * Board draws the searches it runs instead of the panel drawing them twice.
- * Only an owner that is itself shown adopts children, so a narrowed panel never
- * loses a run; order follows the store.
- */
-export function groupRunStatusesByOwner(shown, statuses = snapshot) {
-  const list = Array.isArray(shown) ? shown : [];
-  const shownNodeIds = new Set(list.map(entry => entry?.nodeId));
-  const ownerOf = new Map();
-  for (const entry of list) {
-    if (!entry?.nodeId) continue;
-    const owner = pauseOwnerStatus(entry.nodeId, statuses);
-    if (!owner || owner.nodeId === entry.nodeId || !shownNodeIds.has(owner.nodeId)) continue;
-    ownerOf.set(entry.nodeId, owner.nodeId);
-  }
-  // An owner that is itself folded into another card draws no group of its
-  // own, so its runs stay top level rather than vanish.
-  for (const [nodeId, ownerNodeId] of [...ownerOf]) {
-    if (ownerOf.has(ownerNodeId)) ownerOf.delete(nodeId);
-  }
-  const groups = [];
-  const groupByOwner = new Map();
-  for (const entry of list) {
-    if (ownerOf.has(entry?.nodeId)) continue;
-    const group = { entry, children: [] };
-    groups.push(group);
-    groupByOwner.set(entry.nodeId, group);
-  }
-  for (const entry of list) {
-    const ownerNodeId = ownerOf.get(entry?.nodeId);
-    if (ownerNodeId) groupByOwner.get(ownerNodeId)?.children.push(entry);
-  }
-  return groups;
-}
-
-/** One button per pausable run. The handoff row holds its owner's button, so that card shows none. */
-export function showsOwnPauseButton(entry, handoffNodeId = null, statuses = snapshot) {
-  if (!pausable(entry) || pauseOwnerStatus(entry.nodeId, statuses)?.nodeId !== entry.nodeId) return false;
-  return !handoffNodeId || pauseOwnerStatus(handoffNodeId, statuses)?.nodeId !== entry.nodeId;
 }
 
 export function subscribeJobRunStatuses(listener) {

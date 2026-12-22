@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,16 @@ const PRACTICE = path.join(ROOT, 'src/practice-call');
 
 // One esbuild graph for every practice-call module plus react-dom/server, so a
 // plain renderToStaticMarkup sees the same React the components import.
+let serverBuild;
+let serverImports = 0;
 async function loadServerBundle() {
+  serverBuild ??= buildServerBundle();
+  // A new query gives each test its own module state.
+  const loaded = await import(`${pathToFileURL(await serverBuild).href}?run=${serverImports += 1}`);
+  return { module: loaded, dispose: async () => {} };
+}
+
+async function buildServerBundle() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'practice-call-render-'));
   const outfile = path.join(directory, 'bundle.mjs');
   const require = createRequire(import.meta.url);
@@ -54,8 +64,8 @@ async function loadServerBundle() {
     nodePaths: [path.dirname(path.dirname(react))],
     logLevel: 'silent',
   });
-  const loaded = await import(`${pathToFileURL(outfile).href}?t=${Date.now()}`);
-  return { module: loaded, dispose: () => fs.rm(directory, { recursive: true, force: true }) };
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  return outfile;
 }
 
 const PERSONA = { name: 'Dana Whitfield', role: 'Hiring manager', team: 'Growth' };
@@ -937,50 +947,16 @@ export default [
     },
   },
   {
-    name: 'practice call render: replay positioning helpers pick turns and format times',
+    name: 'practice call render: replay times are formatted',
     async run() {
       const model = await import(pathToFileURL(path.join(PRACTICE, 'replayModel.js')).href);
-      const { turnAt, formatTime } = model;
-      assert(turnAt(REPLAY.transcript, 120_000) === 0, 'the interviewer turn owns its start time');
-      assert(turnAt(REPLAY.transcript, 140_000) === 1, 'the candidate turn owns its window');
-      assert(turnAt(REPLAY.transcript, 10_000) === -1, 'a position before the transcript has no turn');
-      assert(turnAt([], 10) === -1, 'an empty transcript has no turn');
+      const { formatTime } = model;
       assert(formatTime(0) === '0:00', 'zero formats as 0:00');
       assert(formatTime(72_000) === '1:12', 'milliseconds format as m:ss');
       assert(formatTime(-5) === '0:00', 'negative times clamp at zero');
     },
   },
-  // Replay: paused time, transcript highlight, follow playback, typed-only calls, unasked cards.
-  {
-    name: 'practice call render: replay highlight skips zero-length overlay turns and follows typed answers',
-    async run() {
-      const { turnAt } = await import(pathToFileURL(path.join(PRACTICE, 'replayModel.js')).href);
-      const transcript = [
-        { speaker: 'interviewer', speakerId: 'A', text: 'Intro.', startMs: 2000, endMs: 25_000 },
-        { speaker: 'interviewer', speakerId: 'B', text: 'Hey.', overlay: true, startMs: 10_000, endMs: 10_000 },
-        { speaker: 'candidate', channel: 'chat', text: 'Typed one.', startMs: 46_000, endMs: 46_000 },
-        { speaker: 'interviewer', speakerId: 'A', text: 'Next.', startMs: 47_500, endMs: 57_000 },
-        { speaker: 'candidate', channel: 'chat', text: 'Typed two.', startMs: 160_000, endMs: 160_000 },
-        { speaker: 'interviewer', speakerId: 'A', text: 'Last.', startMs: 161_000, endMs: 170_000 },
-      ];
-      assert(turnAt(transcript, 9_999) === 0 && turnAt(transcript, 10_500) === 1, 'an overlay turn is current just after it starts');
-      assert(turnAt(transcript, 11_600) === 0 && turnAt(transcript, 20_000) === 0, 'once its moment passes the highlight returns to the turn it was said over');
-      assert(turnAt(transcript, 24_000) === 0, 'the interviewer turn is current until its end');
-      assert(turnAt(transcript, 25_000) === 2 && turnAt(transcript, 46_500) === 2 && turnAt(transcript, 47_400) === 2, 'a typed answer is current from the end of the turn before it until the next turn starts');
-      assert(turnAt(transcript, 47_500) === 3, 'the next turn takes over');
-      assert(turnAt(transcript, 100_000) === 3 || turnAt(transcript, 100_000) === 4, 'between turns something stays current');
-      assert(turnAt(transcript, 170_000) === 5, 'the last turn stays current to the end');
-      assert(turnAt([{ speaker: 'interviewer', overlay: true, startMs: 5000, endMs: 5000 }], 20_000) === -1, 'an overlay alone is never current outside its window');
-      // A chat line the voice spoke has a real span: it is current for that span only, not stretched back like a typed one.
-      const voiced = [
-        { speaker: 'interviewer', text: 'Q.', startMs: 0, endMs: 10_000 },
-        { speaker: 'candidate', channel: 'chat', voiced: true, text: 'Spoken.', startMs: 14_000, endMs: 20_000 },
-        { speaker: 'interviewer', text: 'Next.', startMs: 21_000, endMs: 25_000 },
-      ];
-      assert(turnAt(voiced, 11_000) === 0, 'the gap before a voiced line still belongs to the interviewer turn before it');
-      assert(turnAt(voiced, 15_000) === 1 && turnAt(voiced, 20_500) === 1, 'the voiced line is current from its own start');
-    },
-  },
+  // Replay: paused time, typed-only calls, unasked cards.
   {
     name: 'practice call render: paused time helpers merge spans, find them, skip them and take them out of the clock',
     async run() {
@@ -2211,7 +2187,6 @@ export default [
         const { React, renderToStaticMarkup, Replay, callModel } = bundle.module;
         assert(callModel.formatBytes(100 * 1024 * 1024) === '100 MB', 'formatBytes rounds whole megabytes');
         assert(callModel.downloadPercent({ receivedBytes: 25 * 1024 * 1024, totalBytes: 100 * 1024 * 1024 }) === 25, 'downloadPercent reports the received fraction');
-        assert(callModel.levelPercent(0.426) === 43, 'levelPercent rounds the meter level');
         assert(callModel.meterPercent(0.2) === 100 && callModel.meterPercent(0.05) === 50 && callModel.meterPercent(0) === 0, 'meterPercent lifts ordinary speech');
         assert(!callModel.microphoneOn({ step: 'audio' }) && callModel.microphoneOn({ step: 'screens' }) && callModel.microphoneOn({ step: 'ready' }), 'the microphone is on once its step is done');
         assert(callModel.humanizeKey('pauseCount') === 'pause count', 'humanizeKey splits camelCase keys');
@@ -2232,11 +2207,10 @@ export default [
     },
   },
   {
-    name: 'practice call render: scrubber helpers clamp positions, chapters, fills, bubbles, markers and keys',
+    name: 'practice call render: scrubber helpers clamp positions, bubbles and markers',
     async run() {
       const model = await import(pathToFileURL(path.join(PRACTICE, 'replayModel.js')).href);
-      const { positionToMs, chapterIndexAt, segmentLayout, segmentFill, bubbleLeftPx, nearestMarker, prevChapterStart, nextChapterStart, scrubberKeyTarget } = model;
-      const chapters = REPLAY.chapters;
+      const { positionToMs, bubbleLeftPx, nearestMarker } = model;
 
       assert(positionToMs(0, 300, 600_000) === 0, 'the left edge of the bar is time zero');
       assert(positionToMs(150, 300, 600_000) === 300_000, 'the middle of the bar is half the duration');
@@ -2245,34 +2219,6 @@ export default [
       assert(positionToMs(900, 300, 600_000) === 600_000, 'x right of the bar clamps to the duration');
       assert(positionToMs(150, 0, 600_000) === 0, 'a bar with no width has no position');
       assert(positionToMs(150, 300, 0) === 0, 'a recording with no duration has no position');
-
-      assert(chapterIndexAt(chapters, 0) === 0, 'time zero is in the first chapter');
-      assert(chapterIndexAt(chapters, 119_999) === 0, 'the last millisecond before a boundary stays in the earlier chapter');
-      assert(chapterIndexAt(chapters, 120_000) === 1, 'a chapter start belongs to the new chapter');
-      assert(chapterIndexAt(chapters, 419_999) === 1, 'the middle chapter owns its tail');
-      assert(chapterIndexAt(chapters, 420_000) === 2, 'the final chapter starts at its own start');
-      assert(chapterIndexAt(chapters, 599_999) === 2, 'the final millisecond of the call is in the last chapter');
-      assert(chapterIndexAt(chapters, -1) === -1, 'nothing before the call has a chapter');
-      assert(chapterIndexAt(chapters, 620_000) === -1, 'a position past the last chapter end has no chapter');
-      assert(chapterIndexAt([], 10) === -1, 'an empty chapter list has no chapter');
-      assert(chapterIndexAt([{ startMs: 0 }, { startMs: 100_000 }], 50_000) === 0, 'a chapter without an endMs runs to the next start');
-
-      const layout = segmentLayout(chapters, 600_000);
-      assert(layout.length === 3, 'every chapter becomes a segment');
-      assert(layout[0].startMs === 0 && layout[0].endMs === 120_000 && layout[0].leftPct === 0 && layout[0].widthPct === 20, 'the first segment spans 0-20%');
-      assert(layout[1].startMs === 120_000 && layout[1].endMs === 420_000 && layout[1].leftPct === 20 && layout[1].widthPct === 50, 'the middle segment spans 20-70%');
-      assert(layout[2].startMs === 420_000 && layout[2].endMs === 600_000 && layout[2].leftPct === 70 && layout[2].widthPct === 30, 'the last segment spans 70-100%');
-      assert(layout[1].title === 'Onboarding story', 'a segment keeps its chapter title');
-      assert(segmentLayout([{ title: 'Solo', startMs: 0 }], 100_000)[0].endMs === 100_000, 'a chapter without an endMs fills to the end of the recording');
-      assert(segmentLayout([], 600_000).length === 0, 'no chapters means no segments');
-      assert(segmentLayout(chapters, 0).length === 0, 'no duration means no segments');
-
-      assert(segmentFill({ startMs: 120_000, endMs: 420_000 }, 120_000) === 0, 'a segment is empty at its start');
-      assert(segmentFill({ startMs: 120_000, endMs: 420_000 }, 270_000) === 0.5, 'a segment is half filled at its midpoint');
-      assert(segmentFill({ startMs: 120_000, endMs: 420_000 }, 420_000) === 1, 'a segment is full at its end');
-      assert(segmentFill({ startMs: 120_000, endMs: 420_000 }, 600_000) === 1, 'a segment stays full past its end');
-      assert(segmentFill({ startMs: 120_000, endMs: 420_000 }, 0) === 0, 'a segment is empty before it starts');
-      assert(segmentFill({ startMs: 5_000, endMs: 5_000 }, 5_000) === 0, 'a zero-width segment never fills');
 
       assert(bubbleLeftPx(0, 300, 80) === 0, 'a bubble at the left edge is clamped to zero');
       assert(bubbleLeftPx(150, 300, 80) === 110, 'a centred bubble is offset by half its width');
@@ -2291,39 +2237,6 @@ export default [
       assert(nearestMarker([], 30_000, 600_000, 600) === null, 'no markers means no hint');
       assert(nearestMarker([pause], 0, 0, 600) === null, 'a recording with no duration has no marker hint');
       assert(nearestMarker([pause], 30_000, 600_000, 0) === null, 'a bar with no width has no marker hint');
-
-      assert(prevChapterStart(chapters, 122_000) === 120_000, 'past the first second a previous jump restarts the chapter');
-      assert(prevChapterStart(chapters, 120_500) === 0, 'inside the first second of a chapter a previous jump goes back one');
-      assert(prevChapterStart(chapters, 0) === 0, 'the first chapter cannot go back further than zero');
-      assert(prevChapterStart(chapters, 300_000) === 120_000, 'the middle of a chapter restarts at its own start');
-      assert(prevChapterStart([], 50_000) === 0, 'no chapters means the previous jump is zero');
-      assert(prevChapterStart(chapters, 1_000, 2_000) === 0, 'a longer grace still keeps the first chapter at zero');
-
-      assert(nextChapterStart(chapters, 0, 600_000) === 120_000, 'the next chapter starts at 2:00');
-      assert(nextChapterStart(chapters, 120_000, 600_000) === 420_000, 'the next jump from a chapter start is the following chapter');
-      assert(nextChapterStart(chapters, 420_000, 600_000) === 600_000, 'past the last chapter the next jump is the end of the call');
-      assert(nextChapterStart(chapters, 590_000, 600_000) === 600_000, 'the tail of the last chapter jumps to the end');
-      assert(nextChapterStart([], 590_000, 600_000) === 600_000, 'no chapters means the next jump is the end of the call');
-
-      assert(scrubberKeyTarget('ArrowRight', {}, 100_000, 600_000, chapters) === 105_000, 'ArrowRight moves five seconds');
-      assert(scrubberKeyTarget('ArrowLeft', {}, 100_000, 600_000, chapters) === 95_000, 'ArrowLeft moves five seconds back');
-      assert(scrubberKeyTarget('ArrowLeft', {}, 1_000, 600_000, chapters) === 0, 'ArrowLeft clamps at zero');
-      assert(scrubberKeyTarget('ArrowRight', {}, 598_000, 600_000, chapters) === 600_000, 'ArrowRight clamps at the end');
-      assert(scrubberKeyTarget('l', {}, 100_000, 600_000, chapters) === 110_000, 'L moves ten seconds forward');
-      assert(scrubberKeyTarget('L', {}, 100_000, 600_000, chapters) === 110_000, 'shift+L moves ten seconds forward');
-      assert(scrubberKeyTarget('j', {}, 100_000, 600_000, chapters) === 90_000, 'J moves ten seconds back');
-      assert(scrubberKeyTarget('J', {}, 100_000, 600_000, chapters) === 90_000, 'shift+J moves ten seconds back');
-      assert(scrubberKeyTarget('Home', {}, 300_000, 600_000, chapters) === 0, 'Home jumps to the start');
-      assert(scrubberKeyTarget('End', {}, 300_000, 600_000, chapters) === 600_000, 'End jumps to the end');
-      assert(scrubberKeyTarget('PageUp', {}, 300_000, 600_000, chapters) === 120_000, 'PageUp restarts the current chapter');
-      assert(scrubberKeyTarget('PageUp', {}, 120_800, 600_000, chapters) === 0, 'PageUp inside the first second goes back one chapter');
-      assert(scrubberKeyTarget('PageDown', {}, 120_000, 600_000, chapters) === 420_000, 'PageDown jumps to the next chapter');
-      assert(scrubberKeyTarget('PageDown', {}, 420_000, 600_000, chapters) === 600_000, 'PageDown past the last chapter jumps to the end');
-      assert(scrubberKeyTarget('ArrowRight', { altKey: true }, 300_000, 600_000, chapters) === 420_000, 'Alt+ArrowRight jumps to the next chapter');
-      assert(scrubberKeyTarget('ArrowLeft', { altKey: true }, 300_000, 600_000, chapters) === 120_000, 'Alt+ArrowLeft restarts the current chapter');
-      assert(scrubberKeyTarget('ArrowRight', {}, 0, 600_000, []) === 5_000, 'keys still work without chapters');
-      assert(scrubberKeyTarget('Enter', {}, 300_000, 600_000, chapters) === null, 'unhandled keys return null');
-      assert(scrubberKeyTarget(' ', { altKey: true }, 300_000, 600_000, chapters) === null, 'unhandled keys with Alt return null');
     },
   },
   {

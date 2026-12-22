@@ -8,10 +8,6 @@ import { createReplayHandler } from './replayProtocol.js';
 // Imported as a whole: works in the CommonJS main bundle (no import.meta) and under the test stub.
 const electron = () => electronPkg;
 const WINDOW_PREFIX = 'practice-call-window:';
-const WINDOW_CHANNELS = Object.freeze([
-  'get-state', 'agree-model-download', 'ready', 'answer', 'decline', 'call-back', 'cancel-call-back', 'hang-up', 'leave', 'choose-feedback', 'set-muted', 'send-chat',
-  'set-typing', 'set-paused', 'update-pad', 'draft-answer', 'get-prepared-cards', 'get-replay', 'retry-analysis', 'delete-recording', 'open-microphone-settings', 'reconnect-microphone', 'close', 'log-event',
-]);
 // The call window's own event lines kept for bug reports (newest last), in memory only.
 // Enough for a whole run, for bug reports.
 const WINDOW_EVENTS_KEPT = 20_000;
@@ -46,7 +42,7 @@ function trustedOwner(event, owner, authorized, nodeId) {
 }
 
 /**
- * One practice-call window per call plus the canvas- and window-facing IPC.
+ * One practice-call window per call plus the IPC of the main window and of that one.
  * The window is sandboxed with the practice-call preload and loads
  * the app's renderer at `?view=practice-call`.
  */
@@ -79,8 +75,8 @@ export function createPracticeCallController(deps = {}) {
   // R10: the mode is read when the window closes, so it must follow window reuse.
   let winMode = null;
   // service.start() awaits several things before its first setup phase; until then there is no window
-  // and the phase is not a running one, so this flag is what tells open-replay a call is on its way.
-  let starting = false;
+  // and the phase is not a running one, so this count is what tells open-replay a call is on its way.
+  let starting = 0;
   const windowAlive = () => !!win && !win.isDestroyed?.();
   let callMenuShown = false;
   const showCallMenu = shown => {
@@ -161,7 +157,7 @@ export function createPracticeCallController(deps = {}) {
     return created;
   }
 
-  const guardCanvas = handler => async (event, args) => {
+  const guardMain = handler => async (event, args) => {
     if (!trustedOwner(event, getOwner(), deps.isAuthorizedOwner, args?.nodeId)) throw new Error('Practice call request was not authorized.');
     return handler(args);
   };
@@ -235,7 +231,7 @@ export function createPracticeCallController(deps = {}) {
     },
   };
   if (registerIpc) {
-    ipcMain.handle('practice-call:start', guardCanvas(async args => {
+    ipcMain.handle('practice-call:start', guardMain(async args => {
       // A window whose call is still going wins with the already-running state. A replay window,
       // or an old call window that has already failed or finished, is replaced by a fresh one.
       if (windowAlive() && winMode === 'call' && isRunning(service.getState?.())) {
@@ -257,12 +253,12 @@ export function createPracticeCallController(deps = {}) {
         if (state?.callId && SETUP_PHASES.has(state.phase)) openFor(state.callId);
       });
       let state;
-      starting = true;
-      try { state = await service.start(args); } finally { starting = false; if (typeof stopWatching === 'function') stopWatching(); }
+      starting += 1;
+      try { state = await service.start(args); } finally { starting -= 1; if (typeof stopWatching === 'function') stopWatching(); }
       if (state?.phase !== 'error') openFor(state?.callId);
       return state;
     }));
-    ipcMain.handle('practice-call:open-replay', guardCanvas(async args => {
+    ipcMain.handle('practice-call:open-replay', guardMain(async args => {
       if (!args || !isPracticeCallId(args.callId) || typeof args.nodeId !== 'string') throw new TypeError('Practice call replay requires a valid call.');
       const record = await store.readRecord(args.callId);
       if (!record || record.nodeId !== args.nodeId) throw new Error('That practice call is not available.');
@@ -279,19 +275,19 @@ export function createPracticeCallController(deps = {}) {
       openWindow({ replay: true, callId: args.callId });
       return { callId: args.callId };
     }));
-    ipcMain.handle('practice-call:list', guardCanvas(async args => {
+    ipcMain.handle('practice-call:list', guardMain(async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Practice calls require a node id.');
       return service.list(args.nodeId);
     }));
-    ipcMain.handle('practice-call:list-saved', guardCanvas(async args => {
+    ipcMain.handle('practice-call:list-saved', guardMain(async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Saved interviews require a node id.');
       return typeof service.listSaved === 'function' ? service.listSaved(args.nodeId) : [];
     }));
-    ipcMain.handle('practice-call:interview-running', guardCanvas(async args => {
+    ipcMain.handle('practice-call:interview-running', guardMain(async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Practice calls require a node id.');
       return service.interviewRunning(args.nodeId);
     }));
-    ipcMain.handle('practice-call:remove-saved', guardCanvas(async args => {
+    ipcMain.handle('practice-call:remove-saved', guardMain(async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId || typeof args.id !== 'string') throw new TypeError('Removing a saved interview requires a node id and its id.');
       return typeof service.removeSaved === 'function' ? service.removeSaved(args.nodeId, args.id) : false;
     }));
@@ -333,4 +329,4 @@ export function createPracticeCallController(deps = {}) {
   });
 }
 
-export { WINDOW_CHANNELS, WINDOW_PREFIX, childUrl, createReplayHandler };
+export { createReplayHandler };

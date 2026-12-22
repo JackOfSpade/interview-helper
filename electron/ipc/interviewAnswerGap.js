@@ -30,8 +30,8 @@
 import { glanceWordCount } from '../../src/utils/wordCount.js';
 import { APPROACH_MAX_CHARS, APPROACH_MAX_REMINDERS, APPROACH_MAX_WORDS, approachReminderFailure } from './interviewAnswerApproach.js';
 
-export const INTERVIEW_GAP_STAGE = 'qa-gap-answers';
-export const GAP_LINE_MAX_CHARS = 220;
+const INTERVIEW_GAP_STAGE = 'qa-gap-answers';
+const GAP_LINE_MAX_CHARS = 220;
 const GAP_LINE_MAX_WORDS = 30;
 const QUESTIONS_PER_CALL = 40;
 // The career text sent with one request. Pieces past this are left out, and a
@@ -39,7 +39,7 @@ const QUESTIONS_PER_CALL = 40;
 // person reads and edits; it never produces a claim.
 const CAREER_MAX_CHARS = 60000;
 const MAX_PIECES = 400;
-export const GAP_MAX_ROLE_QUESTIONS = 5;
+const GAP_MAX_ROLE_QUESTIONS = 5;
 const ROLE_QUESTION_MIN_CHARS = 15;
 const ROLE_QUESTION_MAX_CHARS = 200;
 const LISTING_MAX_CHARS = 12000;
@@ -50,7 +50,7 @@ const ANSWER_PROPERTIES = Object.freeze({
     properties: { text: { type: 'string', maxLength: GAP_LINE_MAX_CHARS }, piece: { type: 'string', maxLength: 12 } } },
   reminders: { type: 'array', maxItems: APPROACH_MAX_REMINDERS, items: { type: 'string', maxLength: APPROACH_MAX_CHARS } },
 });
-export const INTERVIEW_GAP_SCHEMA = Object.freeze({
+const INTERVIEW_GAP_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['cards', 'roleQuestions'],
   properties: {
     cards: { type: 'array', maxItems: QUESTIONS_PER_CALL, items: {

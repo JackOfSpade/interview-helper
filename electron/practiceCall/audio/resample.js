@@ -56,5 +56,3 @@ export function resample(samples, fromRate, toRate = EAR_SAMPLE_RATE) {
 export function pcm16To16k(pcm, sampleRate) {
   return resample(pcm16ToFloat(pcm), sampleRate, EAR_SAMPLE_RATE);
 }
-
-export default pcm16To16k;

@@ -16,6 +16,13 @@ export function PractisedCount({ count }) {
   const n = Number.isInteger(count) && count > 0 ? count : 0;
   return <span data-practised={n} title={n ? `Asked in ${n} practice call${n === 1 ? '' : 's'}` : 'Not asked in a practice call yet'} className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${n ? 'bg-emerald-500/20 text-emerald-100' : 'bg-white/10 text-white/50'}`}>Practised ×{n}</span>;
 }
+/** A small modal question: Escape or a click outside it calls `onClose`. */
+export function ConfirmDialog({ label, onClose, children }) {
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
+    <div role="alertdialog" aria-modal="true" aria-label={label} className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">{children}</div>
+  </div>;
+}
+
 /** A Clear all button and the popup that asks before it empties a tab. `onClear` rejects with the reason when it fails. */
 export function ClearAll({ label, count, consequence, onClear, disabled, open, onClosed }) {
   // Given `open`, the caller owns the dialog and draws no button of its own (a menu item opens it).
@@ -34,17 +41,15 @@ export function ClearAll({ label, count, consequence, onClear, disabled, open, o
   };
   return <>
     {!controlled && <button type="button" className={buttonClass} disabled={disabled || !count} onClick={() => setAsking(true)}>Clear all</button>}
-    {asking && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) close(); }} onKeyDown={event => { if (event.key === 'Escape') close(); }}>
-      <div role="alertdialog" aria-modal="true" aria-label={`Clear all ${label}`} className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">
-        <p className="text-sm font-semibold">Clear all {label}?</p>
-        <p className="text-white/70">This deletes {count === 1 ? 'the 1 item' : `all ${count} items`} in this tab. You can undo this while the tab stays empty. {consequence}</p>
-        {error && <p role="alert" className="text-amber-500">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <button type="button" autoFocus className={buttonClass} disabled={working} onClick={close}>Cancel</button>
-          <button type="button" className="rounded-md border border-red-400/40 bg-red-500/25 px-2 py-1 text-xs text-red-50 hover:bg-red-500/35 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-red-300" disabled={working} onClick={() => { void confirm(); }}>{working ? 'Clearing…' : 'Clear all'}</button>
-        </div>
+    {asking && <ConfirmDialog label={`Clear all ${label}`} onClose={close}>
+      <p className="text-sm font-semibold">Clear all {label}?</p>
+      <p className="text-white/70">This deletes {count === 1 ? 'the 1 item' : `all ${count} items`} in this tab. You can undo this while the tab stays empty. {consequence}</p>
+      {error && <p role="alert" className="text-amber-500">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" autoFocus className={buttonClass} disabled={working} onClick={close}>Cancel</button>
+        <button type="button" className="rounded-md border border-red-400/40 bg-red-500/25 px-2 py-1 text-xs text-red-50 hover:bg-red-500/35 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-red-300" disabled={working} onClick={() => { void confirm(); }}>{working ? 'Clearing…' : 'Clear all'}</button>
       </div>
-    </div>}
+    </ConfirmDialog>}
   </>;
 }
 
@@ -189,6 +194,9 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
       if (mountedRef.current) setSaveStatus(previous => (previous === 'unsaved' ? 'saved' : previous));
       return true;
     }
+    // The next text to arrive answers this save, not an earlier Regenerate that changed nothing.
+    justRewroteRef.current = false;
+    justMadeKeyPointsRef.current = false;
     if (answerDirty) lastSavedByUsRef.current = textToSave;
     if (cuesDirty) lastSavedCuesByUsRef.current = cuesToSave;
     if (mountedRef.current) { setSaveStatus('saving'); setError(''); }
@@ -230,17 +238,13 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-      const answerDirty = savedAnswer(draftRef.current) !== savedAnswer(lastPropAnswerRef.current);
-      const cuesDirty = savedCues(keyPointsDraftRef.current) !== savedCues(lastPropCuesRef.current);
-      if (!readOnlyRef.current && (answerDirty || cuesDirty) && !inFlightSaveRef.current) {
-        const { keyPoints: _ignored, ...rest } = cardRef.current;
-        const payload = { ...rest, answer: draftRef.current, ...(cuesDirty ? { keyPoints: keyPointsDraftRef.current } : {}), scope: scopeRef.current, author: 'user' };
-        void Promise.resolve(mutateRef.current('save', scopeRef.current, payload)).catch(() => {});
-      }
+      // Saves what is still unsaved, after any save already under way.
+      void flushSaveRef.current?.();
     };
   }, []);
+
+  // Text typed just before the card turned read only was not saved: save it once editing is back.
+  useEffect(() => { if (!readOnly) void flushSaveRef.current?.(); }, [readOnly]);
 
   const onAnswerChange = nextText => {
     draftRef.current = nextText;
@@ -273,8 +277,11 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   };
   const [rewriting, setRewriting] = useState(false);
   const rewrite = async () => {
-    await flushSave();
-    setError(''); setRewriting(true);
+    // The box is locked first, so nothing typed during the save is overwritten by the new answer.
+    setRewriting(true);
+    // A new answer would replace text that could not be saved.
+    if (!await flushSave()) { setRewriting(false); return; }
+    setError('');
     justRewroteRef.current = true;
     try {
       await mutate('rewrite', scope, cardRef.current);

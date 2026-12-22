@@ -29,11 +29,12 @@ export default [
       const slowStore = { listInterviewPracticeSessions: async options => { reads += 1; const sessions = await listInterviewPracticeSessions(options); if (reads === 1) await gate; return sessions; },
         loadInterviewPractice, recordInterviewPracticeFeedback, saveInterviewPracticeSession, updateInterviewPracticeSession };
       const registry = createInterviewPracticeRegistry({ userDataPath: dir, store: slowStore });
-      const checking = registry.check('PRACTICE-23456789ABCDEFGHJKLM');
+      const early = registry.finish('PRACTICE-23456789ABCDEFGHJKLM', {});
       setTimeout(release, 250);
       const code = await registry.arm({ nodeId: 'node-race', company: 'Acme', role: 'Engineer', questionCount: 2 });
-      await checking;
-      assert.equal((await registry.check(code)).status, 'armed', 'the shared index holds the code armed during the first read');
+      await early;
+      // 'rejected' (an empty payload) means the code was found; a lost one would be 'unknown_session'.
+      assert.equal((await registry.finish(code, {})).status, 'rejected', 'the shared index holds the code armed during the first read');
     });
   } },
   { name: 'practice feedback: bounded, typed, and rejected with a reason the chat can fix', async run() {
@@ -98,33 +99,27 @@ export default [
       let scans = 0;
       const counted = { listInterviewPracticeSessions: async args => { scans += 1; return listInterviewPracticeSessions(args); }, loadInterviewPractice, recordInterviewPracticeFeedback, saveInterviewPracticeSession, updateInterviewPracticeSession: (await import('../../electron/ipc/interviewQaStore.js')).updateInterviewPracticeSession };
       const registry = createInterviewPracticeRegistry({ userDataPath: dir, now: () => clock, store: counted });
-      const events = []; registry.subscribe(event => events.push(event));
+      const stored = () => loadInterviewPractice({ userDataPath: dir, nodeId: 'h' });
       const code = await registry.arm({ nodeId: 'h', company: 'Discord', role: 'PE', questionCount: 2 });
       assert.match(code, PRACTICE_CODE_RE);
-      assert.equal((await registry.check(code)).status, 'armed');
-      assert.equal((await registry.check('PRACTICE-ZZZZZZZZZZZZZZZZZZZZ')).status, 'unknown');
-      for (let index = 0; index < 20; index += 1) await registry.check(`PRACTICE-${'Q'.repeat(19)}${'ABCDEFGHJKLMNPQRSTUV'[index]}`);
+      for (let index = 0; index < 20; index += 1) await registry.finish(`PRACTICE-${'Q'.repeat(19)}${'ABCDEFGHJKLMNPQRSTUV'[index]}`, {});
       assert.equal(scans, 1, 'unknown codes never make the store rescan the disk');
       await assert.rejects(registry.arm({ nodeId: 'h' }), /already in progress/u);
-      assert.equal((await registry.status('h')).session.status, 'armed');
-      assert.equal((await registry.status('h')).session.codeHash, undefined, 'the renderer view never carries the code hash');
+      assert.equal((await stored()).session.status, 'armed');
       const rejected = await registry.finish(code, { overall: {} });
       assert.equal(rejected.status, 'rejected'); assert.match(rejected.note, /overall/u);
       assert.equal((await registry.finish('PRACTICE-ZZZZZZZZZZZZZZZZZZZZ', { overall: {} })).status, 'unknown_session', 'an unknown code is reported before the payload is judged');
       const race = await Promise.all([registry.finish(code, feedbackPayload(code)), registry.finish(code, feedbackPayload(code))]);
       assert.deepEqual(race.map(item => item.status).sort(), ['accepted', 'duplicate'], 'two racing finishes store exactly once');
-      assert.match(race.find(item => item.status === 'accepted').note, /Stay in character/u, 'the accepted note keeps the interviewer in character');
       assert.equal((await registry.finish(code, feedbackPayload(code))).status, 'duplicate');
-      assert.deepEqual(events.map(event => event.kind), ['armed', 'feedback']);
-      assert.equal((await registry.status('h')).history.length, 0);
-      const view = await registry.status('h');
+      const view = await stored();
+      assert.equal(view.history.length, 0);
       assert.equal(view.session.status, 'finished'); assert.equal(view.feedback.overall.score, 7);
       // A second registry (app restart) still resolves a persisted session from disk.
       const other = createInterviewPracticeRegistry({ userDataPath: dir, now: () => clock });
       const code2 = await registry.arm({ nodeId: 'h', company: 'Discord' });
-      assert.equal((await other.check(code2)).status, 'armed');
+      assert.equal((await other.finish(code2, {})).status, 'rejected', 'the restarted registry finds the code armed');
       clock += 4 * 60 * 60_000;
-      assert.equal((await other.check(code2)).status, 'expired');
       assert.equal((await other.finish(code2, feedbackPayload(code2))).status, 'expired');
       const code3 = await registry.arm({ nodeId: 'h' });
       await registry.cancel('h');
@@ -132,10 +127,8 @@ export default [
       // A late cancel (stale UI) never overwrites a finished session.
       const code4 = await registry.arm({ nodeId: 'h' });
       assert.equal((await registry.finish(code4, feedbackPayload(code4))).status, 'accepted');
-      const late = events.length;
       await registry.cancel('h');
-      assert.equal((await registry.status('h')).session.status, 'finished', 'cancel after finish keeps the finished session');
-      assert.equal(events.length, late, 'no cancelled notification for a finished session');
+      assert.equal((await stored()).session.status, 'finished', 'cancel after finish keeps the finished session');
       assert.equal((await registry.finish(code4, feedbackPayload(code4))).status, 'duplicate');
     });
   } },

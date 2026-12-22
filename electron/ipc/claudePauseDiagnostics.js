@@ -5,7 +5,7 @@ import { CLAUDE_LIMIT_TYPES } from './claudeLimitConstants.js';
 
 const MAX_ROWS = 40;
 const KINDS = new Set(['usage-limit', 'account-switch', 'resumed', 'system-suspend', 'system-resume', 'wake-recheck']);
-const RESUME_REASONS = new Set(['reset-timer', 'resume-now', 'wake-recheck', 'answer']);
+const RESUME_REASONS = new Set(['reset-timer', 'resume-now', 'wake-recheck', 'answer', 'account-ready']);
 const RECHECK_OUTCOMES = new Set(['cleared', 'rearmed', 'not-limited']);
 const TASK_RE = /^[a-z0-9-]{1,80}$/u;
 const CODE_RE = /^[A-Z][A-Z0-9_]{0,59}$/u;
@@ -57,8 +57,6 @@ export function recordClaudePauseEvent(event) {
   rows.push(row);
   if (rows.length > MAX_ROWS) rows = rows.slice(rows.length - MAX_ROWS);
 }
-
-export function resetClaudePauseDiagnosticsForTest() { rows = []; }
 
 const countText = row => (Number.isInteger(row.accountCount) ? String(row.accountCount) : 'unknown');
 

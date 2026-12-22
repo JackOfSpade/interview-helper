@@ -10,12 +10,12 @@
 // The FFT is Bluestein over a radix-2 core so the non-power-of-two n_fft=400
 // costs about two 1024-point FFTs per frame.
 
-export const SAMPLE_RATE = 16000;
+const SAMPLE_RATE = 16000;
 export const SAMPLE_COUNT = 128000;
-export const N_FFT = 400;
-export const HOP_LENGTH = 160;
+const N_FFT = 400;
+const HOP_LENGTH = 160;
 export const N_MELS = 80;
-export const N_FREQUENCY_BINS = N_FFT / 2 + 1;
+const N_FREQUENCY_BINS = N_FFT / 2 + 1;
 export const N_FRAMES = 800;
 
 // --- mel scale (Slaney / librosa) ------------------------------------------
@@ -25,17 +25,17 @@ const MIN_LOG_MEL = 15;
 // librosa / transformers slaney scale: logstep = log(6.4) / 27.
 const LOG_STEP = Math.log(6.4) / 27;
 
-export function hertzToMelSlaney(hz) {
+function hertzToMelSlaney(hz) {
   if (hz >= MIN_LOG_HZ) return MIN_LOG_MEL + Math.log(hz / MIN_LOG_HZ) / LOG_STEP;
   return (3 * hz) / 200;
 }
 
-export function melToHertzSlaney(mel) {
+function melToHertzSlaney(mel) {
   if (mel >= MIN_LOG_MEL) return MIN_LOG_HZ * Math.exp(LOG_STEP * (mel - MIN_LOG_MEL));
   return (200 * mel) / 3;
 }
 
-export function melFrequencies(count, minHz, maxHz) {
+function melFrequencies(count, minHz, maxHz) {
   const low = hertzToMelSlaney(minHz);
   const high = hertzToMelSlaney(maxHz);
   const out = new Float64Array(count);
@@ -48,7 +48,7 @@ export function melFrequencies(count, minHz, maxHz) {
 // mel_filter_bank(num_frequency_bins=201, num_mel_filters=80, min_frequency=0,
 // max_frequency=8000, sampling_rate=16000, norm='slaney', mel_scale='slaney').
 let cachedFilters = null;
-export function melFilterBank() {
+function melFilterBank() {
   if (cachedFilters) return cachedFilters;
   const melHz = melFrequencies(N_MELS + 2, 0, SAMPLE_RATE / 2);
   const fftFreqs = new Float64Array(N_FREQUENCY_BINS);
@@ -67,8 +67,13 @@ export function melFilterBank() {
       filters[m * N_FREQUENCY_BINS + k] = value * enorm;
     }
   }
-  cachedFilters = filters;
-  return filters;
+  // Each triangle covers only a few bins; the range of its non-zero ones is kept beside the weights.
+  const ranges = Array.from({ length: N_MELS }, (_, m) => {
+    const row = filters.subarray(m * N_FREQUENCY_BINS, (m + 1) * N_FREQUENCY_BINS);
+    return [Math.max(0, row.findIndex(value => value > 0)), row.findLastIndex(value => value > 0) + 1];
+  });
+  cachedFilters = { filters, ranges };
+  return cachedFilters;
 }
 
 // --- radix-2 FFT with a Bluestein wrapper for arbitrary lengths -------------
@@ -95,7 +100,7 @@ function fftPlan(size) {
   return plan;
 }
 
-export function fftInPlace(re, im, inverse = false) {
+function fftInPlace(re, im, inverse = false) {
   const { size, rev, cos, sin } = fftPlan(re.length);
   for (let i = 0; i < size; i += 1) {
     const j = rev[i];
@@ -132,7 +137,7 @@ export function fftInPlace(re, im, inverse = false) {
 
 // Bluestein: exact DFT of length n using a power-of-two circular convolution.
 // W^(nk) = exp(-i*pi*n^2/n) * exp(-i*pi*k^2/n) * exp(i*pi*(n-k)^2/n).
-export function createBluestein(n) {
+function createBluestein(n) {
   let size = 1;
   while (size < 2 * n - 1) size <<= 1;
   const chirpRe = new Float64Array(n);
@@ -195,14 +200,14 @@ function bluestein(n) {
   return plan;
 }
 
-export function periodicHannWindow(n) {
+function periodicHannWindow(n) {
   const out = new Float64Array(n);
   for (let i = 0; i < n; i += 1) out[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n);
   return out;
 }
 
 // torch.stft(center=True, pad_mode='reflect') pads n_fft/2 on both sides.
-export function reflectPad(samples, pad) {
+function reflectPad(samples, pad) {
   const n = samples.length;
   const out = new Float64Array(n + 2 * pad);
   for (let i = 0; i < n; i += 1) out[pad + i] = samples[i];
@@ -221,7 +226,7 @@ function lastSamples(samples, count) {
 }
 
 // Power spectrum rows [bin][frame] for the 800 kept frames.
-export function powerSpectrogram(waveform) {
+function powerSpectrogram(waveform) {
   const window = periodicHannWindow(N_FFT);
   const padded = reflectPad(waveform, N_FFT / 2);
   const plan = bluestein(N_FFT);
@@ -244,15 +249,16 @@ export function powerSpectrogram(waveform) {
   return power;
 }
 
-export function logMelSpectrogram(power) {
-  const filters = melFilterBank();
+function logMelSpectrogram(power) {
+  const { filters, ranges } = melFilterBank();
   const mel = new Float64Array(N_MELS * N_FRAMES);
   for (let m = 0; m < N_MELS; m += 1) {
     const filterOffset = m * N_FREQUENCY_BINS;
     const melOffset = m * N_FRAMES;
+    const [first, end] = ranges[m];
     for (let frame = 0; frame < N_FRAMES; frame += 1) {
       let sum = 0;
-      for (let k = 0; k < N_FREQUENCY_BINS; k += 1) {
+      for (let k = first; k < end; k += 1) {
         sum += filters[filterOffset + k] * power[k * N_FRAMES + frame];
       }
       mel[melOffset + frame] = sum;
@@ -272,7 +278,7 @@ export function logMelSpectrogram(power) {
   return log;
 }
 
-export function normalizeWaveform(waveform) {
+function normalizeWaveform(waveform) {
   const n = waveform.length;
   let sum = 0;
   for (let i = 0; i < n; i += 1) sum += waveform[i];

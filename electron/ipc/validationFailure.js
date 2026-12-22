@@ -1,10 +1,9 @@
 /**
- * One way to build a validator rejection that tells the answering chat exactly
- * which rule failed.
+ * One way to build a validator rejection that says exactly which rule failed.
  *
- * A thrown error may carry `correctionDetails` (short numbered lines shown to
- * the AI) and a parallel `correctionRuleIds` array (code-authored constants the
- * bridge transport uses to count how often the same rule failed). Lines may
+ * A thrown error may carry `correctionDetails` (short lines) and a parallel
+ * `correctionRuleIds` array (code-authored constants that name the rules). The
+ * transports send only the error's message back to the model. Lines may
  * name only rule ids, unit/entity/segment ids, indices, measured numbers and
  * the AI's own offending value. They must never name an expected string drawn
  * from a career source, posting or listing.
@@ -12,10 +11,10 @@
  * This module deliberately has no imports.
  */
 
-export const VALIDATION_DETAIL_LIMIT = 12;
-export const VALIDATION_RULE_ID_RE = /^[A-Z][A-Z0-9_]{2,63}$/u;
+const VALIDATION_DETAIL_LIMIT = 12;
+const VALIDATION_RULE_ID_RE = /^[A-Z][A-Z0-9_]{2,63}$/u;
 // The trailing "more problems" line. Never counted as a cause.
-export const VALIDATION_SUMMARY_RULE_ID = 'VALIDATION_MORE_PROBLEMS';
+const VALIDATION_SUMMARY_RULE_ID = 'VALIDATION_MORE_PROBLEMS';
 
 function cleanEntries(entries) {
   const cleaned = [];
@@ -33,7 +32,7 @@ function cleanEntries(entries) {
  * of each distinct rule first, then fill in order, and end with a summary line
  * so the AI knows more problems of the listed kinds exist.
  */
-export function selectCorrectionDetails(entries, limit = VALIDATION_DETAIL_LIMIT) {
+function selectCorrectionDetails(entries, limit = VALIDATION_DETAIL_LIMIT) {
   const cleaned = cleanEntries(entries);
   const max = Number.isInteger(limit) && limit > 0 ? limit : VALIDATION_DETAIL_LIMIT;
   let taken = cleaned;

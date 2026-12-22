@@ -2,6 +2,11 @@
  * Equivalences below normalize grammar, not new achievements. Exact sources
  * remain the authority; a fluent sentence alone never establishes entailment.
  */
+// The checks below tokenize the same claims and sources many times over (every
+// card against every cited source, again on each load), so the string readers
+// keep their results; see boundedMemo for why the arrays are frozen.
+import { boundedMemo } from '../utils/boundedMemo.js';
+
 const SENTENCES = new Intl.Segmenter('en', { granularity: 'sentence' });
 const WORDS = /[\p{L}]+(?:\+\+|#|\*)?|\d+(?:[.,]\d+)*|[%$£€]/gu;
 export const FUNCTION_WORDS = new Set(('a an the i we my our me us it its they their them he she his her this that these those and or but so as at by for from in into of on to with without through between against than until while which who whom what when where how each all some others another other one both also then there had has have having be been being am is are was were do did does can could would should will may might not no never only already about over under up out before after more most such per very own together solo co closely correctly example work job approach strength strengths experience taking').split(' '));
@@ -41,11 +46,10 @@ for (const group of [
   'preserve preserved preserves preserving',
 ]) for (const form of group.split(' ')) ROOTS.set(form, group.split(' ')[0]);
 
-export function rawTokens(value) {
-  // Possessive punctuation does not introduce an extra content noun "s".
-  return String(value || '').normalize('NFKC').replace(/(?<=\p{L})['’]s\b/gu, '').match(WORDS) || [];
-}
-export function root(value) {
+// Possessive punctuation does not introduce an extra content noun "s".
+const readRawTokens = boundedMemo(value => Object.freeze(value.normalize('NFKC').replace(/(?<=\p{L})['’]s\b/gu, '').match(WORDS) || []));
+const rawTokens = value => readRawTokens(String(value || ''));
+const readRoot = boundedMemo(value => {
   const word = value.toLowerCase();
   if (ROOTS.has(word)) return ROOTS.get(word);
   if (NUMBER_WORDS.has(word)) return NUMBER_WORDS.get(word);
@@ -58,8 +62,9 @@ export function root(value) {
   if (stem.endsWith('ing') && stem.length > 5) return stem.slice(0, -3).replace(/(.)\1$/u, '$1');
   if (stem.endsWith('ed') && stem.length > 4) return stem.slice(0, -2).replace(/(.)\1$/u, '$1');
   return stem;
-}
-function tokens(value) {
+});
+export const root = value => readRoot(value);
+const tokens = boundedMemo(value => {
   const result = [];
   const raw = rawTokens(value);
   for (let index = 0; index < raw.length; index++) {
@@ -79,9 +84,9 @@ function tokens(value) {
     }
     index--; result.push(String(total + part));
   }
-  return result;
-}
-function quantities(value) {
+  return Object.freeze(result);
+});
+const quantities = boundedMemo(value => {
   const result = [];
   for (const { segment } of SENTENCES.segment(value)) {
     const words = tokens(segment);
@@ -93,11 +98,12 @@ function quantities(value) {
       result.push(`${word}:${currency || unit}`);
     }
   }
-  return result;
-}
+  return Object.freeze(result);
+});
 // "didn't" / "wasn’t" carry the same limitation as "did not" / "was not".
-export const decontract = value => String(value || '').normalize('NFKC')
-  .replace(/\b(can)['’]t\b/giu, '$1 not').replace(/\bwon['’]t\b/giu, 'will not').replace(/(?<=\p{L})n['’]t\b/giu, ' not');
+const readDecontracted = boundedMemo(value => value.normalize('NFKC')
+  .replace(/\b(can)['’]t\b/giu, '$1 not').replace(/\bwon['’]t\b/giu, 'will not').replace(/(?<=\p{L})n['’]t\b/giu, ' not'));
+const decontract = value => readDecontracted(String(value || ''));
 function negativePredicates(value) {
   return [...decontract(value).matchAll(/\b(?:did not|does not|do not|never|not|failed to)\s+(?:\w+ly\s+)?([\p{L}]+)/giu)].map(match => root(match[1]));
 }
@@ -112,7 +118,7 @@ export function interviewClaimContent(value) {
 }
 const oneSentence = value => sentenceCount(value) === 1;
 
-export function deriveInterviewCandorFlags(value) {
+const readCandorFlags = boundedMemo(value => {
   const flags = new Set();
   if (/\binherit\w*\b|not (?:originally )?built by me|(?:built|designed|created) by (?:another|other|external)/iu.test(value)) flags.add('inherited');
   if (/co[- ]built|(?:with|together with) (?:the |an? )?(?:other|another) engineer/iu.test(value)) flags.add('co-built');
@@ -127,13 +133,15 @@ export function deriveInterviewCandorFlags(value) {
   if (/\b(?:partial(?:ly)?|partly|subset|portion)\b|\bsome but not all\b/iu.test(value)) flags.add('partial');
   if (/\bsuch as\b|\bfor example\b|\be\.g\./iu.test(value)) flags.add('example-only');
   if (/\bpersonal projects?\b|\bself[- ]funded\b/iu.test(value)) flags.add('personal-project');
-  return [...flags].sort();
-}
+  return Object.freeze([...flags].sort());
+});
+/** The candor flags of a source, as a new array the caller may keep. */
+export const deriveInterviewCandorFlags = value => [...readCandorFlags(String(value))];
 
 // Qualifiers stay attached to their own quantity/example, even when another
 // citation happens to contain an unqualified number or a stronger action.
-function approximateQuantities(value) {
-  const words = tokens(String(value).replace(/[~≈]\s*(?=\d)/gu, 'approximately '));
+const approximateQuantities = boundedMemo(value => {
+  const words = tokens(value.replace(/[~≈]\s*(?=\d)/gu, 'approximately '));
   const result = [];
   for (const [index, word] of words.entries()) {
     if (!/^\d/u.test(word) || !['about', 'approximately', 'roughly', 'around', 'nearly'].includes(words[index - 1])) continue;
@@ -141,8 +149,8 @@ function approximateQuantities(value) {
     const unit = next && !FUNCTION_WORDS.has(next) && !/^\d/u.test(next) ? next : '';
     result.push(`${word}:${unit}`);
   }
-  return result;
-}
+  return Object.freeze(result);
+});
 function exampleOnlyTerms(value) {
   const marker = /\bsuch as\b|\bfor example\b|\be\.g\.,?/giu;
   const terms = new Set();
@@ -222,7 +230,7 @@ function quoted(values) { return [...new Set(values)].map(value => JSON.stringif
 function matches(value, pattern) { return [...value.matchAll(pattern)].map(match => match[0]); }
 function agencyWords(value) { return matches(value, /\b(?:I|we|my|our)\b/giu); }
 function numericWords(value) { return rawTokens(value).filter(token => NUMBER_WORDS.has(token.toLowerCase()) || /^\d|^[%$£€]$/u.test(token)); }
-function sentenceCount(value) { return [...SENTENCES.segment(value)].filter(item => item.segment.trim()).length; }
+const sentenceCount = boundedMemo(value => [...SENTENCES.segment(value)].filter(item => item.segment.trim()).length);
 
 const literalPattern = value => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 export const roleEnd = item => /\b(?:present|current)\b/iu.test(item.roleContext?.endDate || '')
@@ -408,24 +416,9 @@ export function interviewClaimFailures(claim, sources, { intro = false, roleEvid
   return failures;
 }
 
-export function interviewHeadlineFailures(value) {
-  const failures = [];
-  const add = (rule, instruction) => failures.push({ rule: `INTERVIEW_ANSWER_${rule}`, instruction });
-  const count = interviewSpokenWordCount(value);
-  if (count < 10 || count > 16) add('HEADLINE_LENGTH', `returned ${count} whitespace-separated words in ${JSON.stringify(value)}; shorten or expand this headline to 10–16 words while preserving its cited qualifications.`);
-  const punctuation = matches(value, /[():;]/gu);
-  if (!oneSentence(value) || punctuation.length) add('HEADLINE_SENTENCE', `returned ${sentenceCount(value)} sentences${punctuation.length ? ` and prohibited punctuation ${quoted(punctuation)}` : ''} in ${JSON.stringify(value)}; use one sentence without parentheses, colons or semicolons.`);
-  if (!/\b(?:I|we|my|our)\b/iu.test(value) || /\b(?:I|we)\s+(?:was|were|am|are)\s+\w+ed\b/iu.test(value)) add('HEADLINE_ACTIVE', `the headline ${JSON.stringify(value)} ${/\b(?:I|we|my|our)\b/iu.test(value) ? 'uses a passive candidate construction' : 'has no first-person subject'}; use an active first-person action supported by the citation.`);
-  if (!tokens(value).some(token => ['build', 'implement', 'test', 'maintain', 'improve', 'migrate', 'deliver', 'evaluate', 'automate', 'lead', 'create', 'develop', 'write', 'learn', 'adopt', 'keep', 'work', 'ship', 'present', 'analyze', 'support', 'help', 'contribute', 'turn', 'add', 'integrate', 'use', 'coordinate', 'review', 'resolv', 'coach', 'trac', 'choose', 'interview', 'stop'].includes(token))) add('HEADLINE_ACTIVE', `the headline ${JSON.stringify(value)} has no recognized supported action verb; state an active first-person action explicitly supported by the cited evidence.`);
-  return failures;
-}
 export function interviewStandaloneFailures(value) {
   const unresolved = /^\s*(?:they|those|it)\b|^\s*(?:these|this)\s+(?:is|are|was|were|have|had|has|do|did|does|can|could|would|will|also|then)\b|^\s*the data\s+(?!from\b|in\b|for\b|about\b|on\b|that\b|which\b)/iu.test(value);
   return unresolved ? [{ rule: 'INTERVIEW_ANSWER_UNRESOLVED_REFERENCE', instruction: `the standalone claim ${JSON.stringify(value)} begins with an unresolved reference. Name the actual cited subject in this same sentence so it can be read aloud independently.` }] : [];
-}
-export function interviewBulletFailures(value) {
-  const count = interviewSpokenWordCount(value);
-  return [...(count < 8 || count > 18 ? [{ rule: 'INTERVIEW_ANSWER_BULLET_LENGTH', instruction: `returned ${count} whitespace-separated words in ${JSON.stringify(value)}; shorten or expand this bullet to 8–18 words while preserving its cited qualifications.` }] : []), ...interviewStandaloneFailures(value)];
 }
 
 export { interviewQuestionFit, interviewEvidenceRank } from './interviewQuestionFit.js';

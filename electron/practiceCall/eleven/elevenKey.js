@@ -63,5 +63,3 @@ export function readElevenLabsKey({ execFile = nodeExecFile, user, signal } = {}
     }
   });
 }
-
-export default readElevenLabsKey;

@@ -138,9 +138,9 @@ const indexAt = (value, length) => {
 };
 
 /**
- * The voice library's own failure code. dialogueVoice's voiceError keeps only its socket
- * codes, so the error is built through it — message, status and cause plumbing stay
- * shared — and the library code is restored on the way out.
+ * The voice library's own failure code. voiceError keeps only the four socket codes, so the
+ * error is built through it (message, status and cause plumbing stay shared) and the
+ * library code is set afterwards.
  */
 function libraryUnavailable(message, options = {}) {
   const error = voiceError('voice-protocol', message, options);

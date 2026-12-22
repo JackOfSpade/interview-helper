@@ -11,7 +11,7 @@
 import crypto from 'node:crypto';
 import { normalizeQuestion } from './interviewQaStore.js';
 
-export const PRACTICE_MAX_QUESTIONS = 40;
+const PRACTICE_MAX_QUESTIONS = 40;
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const CODE_LENGTH = 20;
 export const PRACTICE_CODE_RE = new RegExp(`^PRACTICE-[${CODE_ALPHABET}]{${CODE_LENGTH}}$`, 'u');
@@ -22,7 +22,7 @@ const LIMITS = Object.freeze({
 });
 /** The limits the review prompt states to the model, from the same numbers the validator enforces. */
 export const PRACTICE_FEEDBACK_LIMITS = LIMITS;
-export const PRACTICE_MOMENT_KINDS = Object.freeze(['small-talk', 'curveball', 'off-topic', 'follow-up', 'questions-for-interviewer', 'closing', 'other']);
+const PRACTICE_MOMENT_KINDS = Object.freeze(['small-talk', 'curveball', 'off-topic', 'follow-up', 'questions-for-interviewer', 'closing', 'other']);
 
 export function newPracticeCode(randomBytes = crypto.randomBytes) {
   const bytes = randomBytes(CODE_LENGTH);
@@ -34,7 +34,7 @@ export const practiceCodeHash = code => crypto.createHash('sha256').update(Strin
 
 // ------------------------------------------------------------------ order --
 
-export const INTERVIEW_PRACTICE_ORDER_SCHEMA = Object.freeze({
+const INTERVIEW_PRACTICE_ORDER_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['order'],
   properties: { order: { type: 'array', maxItems: PRACTICE_MAX_QUESTIONS, items: { type: 'integer', minimum: 0, maximum: PRACTICE_MAX_QUESTIONS - 1 } } },
 });
@@ -50,15 +50,14 @@ function introductionIndices(questions, opening) {
  * `opening` lists the questions that are the introduction (the cards the
  * answer writer marked as kind intro). The interviewer starts with it.
  */
-export function interviewPracticeOrderPrompt({ questions, company, opening }) {
+function interviewPracticeOrderPrompt({ questions, company, opening }) {
   const openers = introductionIndices(questions, opening);
   return `Plan the order an interviewer at ${JSON.stringify(company || 'this company')} would most plausibly ask these questions in one practice interview. Use every question exactly once. Follow a natural interview arc: an introduction first, motivation (why this role/company) early, experience, projects and behavioral questions in the middle, technical or role-specific questions after rapport is built, and closing or reflective questions last. Within each phase, vary the order the way a real interviewer would rather than listing questions in their given order. ${openers.length ? `The introduction is index ${openers[0]}: it must come first. ` : ''}Return {"order":[index,...]} using the indices below.\nQUESTIONS:\n${JSON.stringify(questions.map((question, index) => ({ index, question })))}`;
 }
 
 /**
  * The order must use every index once and never leave the introduction late.
- * `opening` names the introduction questions; when it is not given, a question
- * saved in the introduction's old wording is still recognised as one.
+ * `opening` names the introduction questions; without it none is held first.
  */
 export function validatePracticeOrder(value, questions, { opening } = {}) {
   const order = Array.isArray(value?.order) ? value.order : null;
@@ -101,7 +100,7 @@ const str = max => ({ type: 'string', maxLength: max });
 // A post-call analysis names the recording it came from by its call id.
 export const PRACTICE_CALL_ID_RE = /^[A-Za-z0-9_-]{1,64}$/u;
 /** Delivery notes from a post-call review; every number cites the call metrics. */
-export const INTERVIEW_PRACTICE_DELIVERY_SCHEMA = Object.freeze({
+const INTERVIEW_PRACTICE_DELIVERY_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['summary'],
   properties: {
     summary: { ...str(LIMITS.long), description: 'How the call was delivered: pace, pauses, fillers, confidence, interruptions and typed answers, citing the measured numbers.' },

@@ -229,7 +229,8 @@ export function safeSvg(value) {
 export async function makeVisuals({ parts = [], fetch: fetchImpl, searchImages = null, pickText, diagramText, signal, onEvent = () => {}, clock = globalThis, budgetMs = VISUALS_BUDGET_MS } = {}) {
   const made = new Map();
   const wanted = (Array.isArray(parts) ? parts : []).slice(0, MAX_VISUALS);
-  if (!wanted.length) return made;
+  // A signal already aborted never fires again: nothing is started for it.
+  if (!wanted.length || signal?.aborted) return made;
   const controller = new AbortController();
   const stop = () => { try { controller.abort(); } catch { /* stopped */ } };
   signal?.addEventListener?.('abort', stop, { once: true });

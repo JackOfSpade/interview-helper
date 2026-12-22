@@ -12,13 +12,13 @@ export const TYPED_JOB_TEXT_MAX_CHARS = 2000;
 export const TYPED_JOB_PAGE_MAX_CHARS = 120_000;
 // Same ceiling as a captured bundle's listing text (interviewPreparation MAX_PROJECTION_CHARS).
 export const TYPED_JOB_LISTING_MAX_CHARS = 24_000;
-export const TYPED_JOB_RESEARCH_MAX_CHARS = 60_000;
-export const TYPED_JOB_MIN_LISTING_CHARS = 120;
-export const TYPED_JOB_MIN_PAGE_CHARS = 300;
+const TYPED_JOB_RESEARCH_MAX_CHARS = 60_000;
+const TYPED_JOB_MIN_LISTING_CHARS = 120;
+const TYPED_JOB_MIN_PAGE_CHARS = 300;
 const FIELD_MAX_CHARS = 300;
 const URL_MAX_CHARS = 2000;
 
-export const TYPED_JOB_STAGES = Object.freeze({
+const TYPED_JOB_STAGES = Object.freeze({
   intake: 'typed-job-intake',
   posting: 'typed-job-posting',
   research: 'typed-job-research',
@@ -116,7 +116,7 @@ const LISTING_SCHEMA = Object.freeze({
   additionalProperties: false,
 });
 
-export function intakePrompt(text) {
+function intakePrompt(text) {
   return `A person typed the text below into a box that accepts either a link to a job posting, or a description of a job: usually a company and a role, but it may be vague. Decide which it is.
 - kind "link": the text is, or is mainly, a web link. Assume it is a job posting link. Put the full link in "url" exactly as typed, keeping its query string.
 - kind "target": the text describes a job, however loosely. Put the company in "company", the role (a job title) in "role", and any location the text gives in "location" (empty when none; "anywhere" is none).
@@ -400,12 +400,65 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
 
 // ---- reading a page: plain fetch, then rendered page, then the reader ----
 
+// The three removals below walk the page once. As single regular expressions each unclosed
+// "<" scanned to the end of the page again, so a broken or hostile page froze the app.
+
+/** Script blocks that hold JSON-LD: their text is kept, at the end. */
+function takeStructuredData(source, structured) {
+  const opening = /<script\b/gi;
+  const closing = /<\/script>/gi;
+  let kept = ''; let from = 0;
+  while (opening.exec(source)) {
+    const start = opening.lastIndex - '<script'.length;
+    const tagEnd = source.indexOf('>', start);
+    if (tagEnd < 0) break;
+    if (!/type\s*=\s*["']?application\/ld\+json/i.test(source.slice(start, tagEnd))) { opening.lastIndex = tagEnd + 1; continue; }
+    closing.lastIndex = tagEnd + 1;
+    const end = closing.exec(source);
+    if (!end) break;
+    structured.push(source.slice(tagEnd + 1, end.index).trim());
+    kept += `${source.slice(from, start)} `;
+    from = closing.lastIndex; opening.lastIndex = from;
+  }
+  return kept + source.slice(from);
+}
+
+/** Script, style, noscript and template blocks, each with its closing tag. */
+function dropCodeBlocks(source) {
+  const opening = /<(script|style|noscript|template)\b/gi;
+  const unclosed = new Set();
+  let kept = ''; let from = 0;
+  for (let match = opening.exec(source); match; match = opening.exec(source)) {
+    const name = match[1].toLowerCase();
+    if (unclosed.has(name)) continue;
+    const closing = new RegExp(`</${name}\\s*>`, 'gi');
+    closing.lastIndex = opening.lastIndex;
+    if (!closing.exec(source)) { unclosed.add(name); continue; }
+    kept += `${source.slice(from, match.index)} `;
+    from = closing.lastIndex; opening.lastIndex = from;
+  }
+  return kept + source.slice(from);
+}
+
+/** Replaces each `start ... end` span, `between` characters at least, with a space. */
+function dropSpans(source, start, end, between) {
+  let kept = ''; let from = 0; let search = 0;
+  for (;;) {
+    const open = source.indexOf(start, search);
+    if (open < 0) break;
+    const close = source.indexOf(end, open + start.length);
+    if (close < 0) break;
+    if (close - open - start.length < between) { search = open + 1; continue; }
+    kept += `${source.slice(from, open)} `;
+    from = close + end.length; search = from;
+  }
+  return kept + source.slice(from);
+}
+
 function htmlToText(html) {
-  let source = String(html);
   const structured = [];
-  source = source.replace(/<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi, (_m, body) => { structured.push(body.trim()); return ' '; });
-  source = source.replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
-  const body = source.replace(/<\/(p|div|li|ul|ol|h[1-6]|tr|br|section|article)\s*>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')
+  const source = dropSpans(dropCodeBlocks(takeStructuredData(String(html), structured)), '<!--', '-->', 0);
+  const body = dropSpans(source.replace(/<\/(p|div|li|ul|ol|h[1-6]|tr|br|section|article)\s*>|<br\s*\/?>/gi, '\n'), '<', '>', 1)
     .replace(/&nbsp;/gi, ' ').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&amp;/gi, '&')
     .replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return structured.length ? `${body}\n\n${structured.join('\n')}`.trim() : body;

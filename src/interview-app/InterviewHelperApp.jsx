@@ -11,7 +11,7 @@ import { ClaudePauseNotice } from '../components/ClaudePauseNotice';
 import { JobRunStatusSection } from '../components/ClaudeRunStatus';
 import { generateId } from '../utils/idGenerator';
 import { GeneralQaView } from './GeneralQaView';
-import { GENERAL_QA_VIEW, addInterview, interviewRunIds, interviewTitle, patchInterview, removeInterview, renameInterview } from './sessions';
+import { GENERAL_QA_VIEW, addInterview, interviewTitle, patchInterview, removeInterview, renameInterview } from './sessions';
 
 const EMPTY_STATE = Object.freeze({ version: 1, sessions: [], selectedId: null, appliedJobsFolder: null, generalCareer: null });
 // Every interview stays mounted (hidden when not selected) so one that is still
@@ -115,20 +115,6 @@ export default function InterviewHelperApp() {
   useEffect(() => { fileCommands.current = { save: saveToFile, load: loadFromFile }; });
   useEffect(() => window.interviewAppAPI?.onFileCommand?.((command) => { if (status === 'ready') void fileCommands.current[command]?.(); }), [status]);
 
-  // A step that Claude could not finish on its own would wait here for a
-  // pasted answer; this app has no paste box, so end it and let Retry restart it.
-  useEffect(() => {
-    const api = window.electronAPI;
-    if (typeof api?.onNonApiAiRequest !== 'function') return undefined;
-    const unsubscribe = api.onNonApiAiRequest((request) => {
-      if (!request?.requestId || (request.workerOwned && !request.workerEscalation)) return;
-      void api.cancelNonApiAiRequest?.(request.requestId);
-      setNotice('Claude could not finish that step after several tries, so it was stopped. Use Retry in the interview to run it again.');
-    });
-    void api.replayPendingNonApiAiRequests?.();
-    return unsubscribe;
-  }, []);
-
   const selected = state.sessions.find(session => session.id === state.selectedId) || null;
   const selectedId = selected?.id || null;
   // With no interview to show (a first launch, or the last one deleted) the General Q&A page is what is on screen.
@@ -161,10 +147,8 @@ export default function InterviewHelperApp() {
         return;
       }
       // Stop anything still running for it before it leaves the list.
-      const runIds = interviewRunIds(session.data);
-      await window.electronAPI?.cancelNodeTaskAndWait?.(session.id, 'node-deleted', runIds);
-      window.electronAPI?.cancelNodeTask?.(session.id, 'node-deleted', runIds);
-      if (runIds.length) await window.electronAPI?.completeNonApiAiRuns?.(runIds);
+      await window.electronAPI?.cancelNodeTaskAndWait?.(session.id, 'node-deleted');
+      window.electronAPI?.cancelNodeTask?.(session.id, 'node-deleted');
       commit(current => removeInterview(current, session.id));
       await deleteInterviewFiles(session);
     } catch { setNotice('That interview is still finishing a task. Try deleting it again in a moment.'); }

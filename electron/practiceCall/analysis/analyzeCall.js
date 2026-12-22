@@ -1,31 +1,26 @@
 import { promises as nodeFs } from 'node:fs';
 import path from 'node:path';
+import { INTERVIEW_QA_STAGE_PROFILES } from '../../ipc/careerWritingCore.js';
 import { trimPracticeFeedback, trimPracticeText, validatePracticeFeedback } from '../../ipc/interviewQaPractice.js';
 import { buildReviewPrompt, candidateAnswerKinds, pickedCards, REVIEW_LIMITS, REVIEW_MOMENT_KINDS, REVIEW_SCHEMA } from './reviewPrompt.js';
 import { prosodyByEntry } from '../audio/callMetrics.js';
 import { buildChapters } from './chapters.js';
 
-// For the call log only: the stage's own setting is `qa-practice-review` in careerWritingCore.js, and the two must match.
-const REVIEW_PROFILE = Object.freeze({ model: 'sonnet', effort: 'medium' });
+// For the call log only; the call itself takes its setting from the same stage.
+const REVIEW_PROFILE = INTERVIEW_QA_STAGE_PROFILES['qa-practice-review'];
 const MAX_FEEDBACK_RETRIES = 1;
 const list = value => (Array.isArray(value) ? value : []);
 const clockMs = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const reason = error => (typeof error?.message === 'string' && error.message.trim() ? error.message.trim() : String(error));
 
-/** Lazy defaults: the parallel audio, Scribe and Claude modules need not exist for tests. */
+/** The clients not passed in; each module is loaded only when it is needed. */
 async function resolveClients(deps) {
   // `audioAvailable: false` (a re-run after the recording's raw tracks were deleted) has nothing to transcribe, so nothing is loaded for it.
   const transcribe = deps.transcribe ?? (deps.audioAvailable === false ? null : await (async () => {
-    const [scribe, keys] = await Promise.all([import('../eleven/scribe.js'), import('../eleven/elevenKey.js')]);
-    const verbatim = scribe.transcribeVerbatim ?? scribe.default;
-    const readKey = keys.readElevenLabsKey ?? keys.default;
-    return async request => verbatim({ ...request, key: await readKey({ execFile: deps.execFile }) });
+    const [{ transcribeVerbatim }, { readElevenLabsKey }] = await Promise.all([import('../eleven/scribe.js'), import('../eleven/elevenKey.js')]);
+    return async request => transcribeVerbatim({ ...request, key: await readElevenLabsKey({ execFile: deps.execFile }) });
   })());
-  const metrics = deps.metrics ?? await (async () => {
-    const audio = await import('../audio/callMetrics.js');
-    const compute = audio.callMetrics ?? audio.default;
-    return request => compute(request);
-  })();
+  const metrics = deps.metrics ?? (await import('../audio/callMetrics.js')).callMetrics;
   const callText = deps.callText ?? await (async () => {
     const { createInterviewClaudeTransport } = await import('../../ipc/interviewClaudeTransport.js');
     const transport = createInterviewClaudeTransport();

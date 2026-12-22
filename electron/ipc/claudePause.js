@@ -1,7 +1,7 @@
 // Clean pause for every Claude call. A held key starts no new call; a call
 // already running finishes and saves its answer, because an answer cut off or
-// rushed mid-reply is worth nothing. Keys: node:<id> for handoff tasks,
-// application:<jobId> for bundles, interview:<runId> for interview preparation.
+// rushed mid-reply is worth nothing. Keys: interview:<runId> for
+// interview preparation; node:<id> is still accepted from the panel.
 import { claudeAccountLimitState, clearClaudeAccountLimits, markClaudeAccountLimited } from './claudeAccounts.js';
 import { recordClaudePauseEvent } from './claudePauseDiagnostics.js';
 import { CLAUDE_LIMIT_PROBE_MS, CLAUDE_LIMIT_RESET_GRACE_MS } from './claudeLimitConstants.js';
@@ -63,7 +63,7 @@ export function waitForClaudeRelease(key, signal) {
   });
 }
 
-// Calls outside the task worker report here, so a drain can wait for them too.
+// Running calls report here, so a drain can wait for them.
 const runningCalls = new Map();
 const callDrains = new Map();
 
@@ -114,6 +114,13 @@ export function clearClaudeUsageLimit(reason = 'reset-timer') {
   usageLimit = null;
   recordClaudePauseEvent({ kind: 'resumed', reason, pausedMs });
   wakeUsageWaiters();
+}
+
+/** Ends a pause at once when an account with usage appears, such as one added from the pause notice. */
+export function recheckClaudeUsageAfterAccountChange() {
+  if (!usageLimit || !accountLayer.claudeAccountLimitState().eligible.length) return false;
+  clearClaudeUsageLimit('account-ready');
+  return true;
 }
 
 /** The wait for a limit: until its reset when Claude said when, else one probe interval. */

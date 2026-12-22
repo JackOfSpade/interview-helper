@@ -6,11 +6,12 @@ import path from 'node:path';
 import {
   addInterviewQaCard, cardAnswerText, cardCueText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
   makeInterviewQaKeyPoints, loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
-  rewriteInterviewQaAnswer, undoInterviewQa, redoInterviewQa,
+  rewriteInterviewQaAnswer, undoInterviewQa, redoInterviewQa, bindInterviewQaPosting, fillInterviewQaTopics,
 } from '../../electron/ipc/interviewQaStore.js';
 import { answerOverlap, generateInterviewAnswerRewrite, interviewAnswerRewritePrompt, validateInterviewAnswerRewrite } from '../../electron/ipc/interviewAnswerRewrite.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport, firstJsonObject, interviewClaudeStage, interviewStageMayOffload, INTERVIEW_RESEARCH_MAX_TURNS } from '../../electron/ipc/interviewClaudeTransport.js';
+import { clearClaudeUsageLimit, setClaudeAccountLayerForTest } from '../../electron/ipc/claudePause.js';
 import { routedCall } from '../../electron/ipc/aiCallProviders.js';
 import { PARALLEL_RESEARCH_TOOLS, PARALLEL_EXHAUSTED_CODE, parallelBlocked, parallelExhaustedError, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
 import { planInterviewPracticeOrder, validatePracticeOrder } from '../../electron/ipc/interviewQaPractice.js';
@@ -929,4 +930,147 @@ export default [
       await assert.rejects(redoInterviewQa(base), /Nothing to redo/);
     });
   } },
+  { name: 'interview Q&A: a Prepare that writes a tab is an undo step, so an earlier step cannot silently replace the set', async run() {
+    await userData(async dir => {
+      const base = { userDataPath: dir, nodeId: 'history', scope: 'company' };
+      const added = await addInterviewQaCard({ ...base, card: { question: 'Mine before Prepare?', answer: 'Mine.' } });
+      await deleteInterviewQaCard({ ...base, cardId: added.cards[0].id });
+      await undoInterviewQa(base);
+      await undoInterviewQa(base); // empty again, with a redo waiting
+      await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'history', bank: bank(card('why', 'Why this company?', 'Prepared.')) });
+      const after = (await loadInterviewQa(base)).company;
+      assert.equal(after.canRedo, false, 'the redo from before Prepare would have overwritten the prepared set');
+      assert.equal(after.undoLabel, 'Prepare');
+      const undone = await undoInterviewQa(base);
+      assert.equal(undone.cards.length, 0);
+      assert.deepEqual((await redoInterviewQa(base)).cards.map(item => item.question), ['Why this company?']);
+      // With no history a first Prepare adds no undo step.
+      const fresh = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'fresh', bank: bank(card('why', 'Why this company?', 'Prepared.')) });
+      assert(!fresh.company.canUndo);
+    });
+  } },
+  { name: 'interview Q&A: undoing a step from before the topic list was written does not take the list first', async run() {
+    await userData(async dir => {
+      const base = { userDataPath: dir, nodeId: 'topics', scope: 'company' };
+      await addInterviewQaCard({ ...base, card: { question: 'Mine?', answer: 'Mine.' } });
+      await fillInterviewQaTopics({ userDataPath: dir, nodeId: 'topics', generate: async () => ['Event loops'] });
+      const undone = await undoInterviewQa(base);
+      assert.equal(undone.undoLabel, 'Add card');
+      assert.equal(undone.cards.length, 1, 'the first undo takes back what Prepare added, not the card');
+    });
+  } },
+  { name: 'interview Q&A: a failed write leaves the undo history as it was', async run() {
+    await userData(async dir => {
+      const base = { userDataPath: dir, nodeId: 'history', scope: 'foundation' };
+      await addInterviewQaCard({ ...base, card: { question: 'First?', answer: 'One.' } });
+      await addInterviewQaCard({ ...base, card: { question: 'Second?', answer: 'Two.' } });
+      const root = path.join(dir, 'interview-helper-qa');
+      await fs.promises.chmod(root, 0o500);
+      try { await assert.rejects(undoInterviewQa(base)); } finally { await fs.promises.chmod(root, 0o700); }
+      const state = await undoInterviewQa(base);
+      assert.deepEqual(state.cards.map(item => item.question), ['First?']);
+      assert.equal(state.redoLabel, 'Add card');
+    });
+  } },
+  { name: 'interview Q&A: a failed edit adds no undo step and keeps the redo', async run() {
+    await userData(async dir => {
+      const base = { userDataPath: dir, nodeId: 'history', scope: 'foundation' };
+      await addInterviewQaCard({ ...base, card: { question: 'First?', answer: 'One.' } });
+      await addInterviewQaCard({ ...base, card: { question: 'Second?', answer: 'Two.' } });
+      await undoInterviewQa(base);
+      const root = path.join(dir, 'interview-helper-qa');
+      await fs.promises.chmod(root, 0o500);
+      try { await assert.rejects(addInterviewQaCard({ ...base, card: { question: 'Third?', answer: 'Three.' } })); } finally { await fs.promises.chmod(root, 0o700); }
+      const redone = await redoInterviewQa(base);
+      assert.deepEqual(redone.cards.map(item => item.question).sort(), ['First?', 'Second?']);
+      await undoInterviewQa(base);
+      const empty = await undoInterviewQa(base);
+      assert.equal(empty.cards.length, 0, 'the failed edit left no step of its own between the two real ones');
+    });
+  } },
+  { name: 'interview Q&A: a store that cannot be read is an error, never an empty set to write over', async run() {
+    await userData(async dir => {
+      const base = { userDataPath: dir, nodeId: 'locked', scope: 'company' };
+      await addInterviewQaCard({ ...base, card: { question: 'Kept?', answer: 'Yes.' } });
+      const company = path.join(dir, 'interview-helper-qa', 'company');
+      await fs.promises.chmod(company, 0o600); // listable, but no file in it can be reached
+      try { await assert.rejects(loadInterviewQa(base)); } finally { await fs.promises.chmod(company, 0o700); }
+      assert.equal((await loadInterviewQa(base)).company.cards.length, 1);
+    });
+  } },
+  { name: 'interview Q&A: an alias file that cannot be read is not remembered as empty', async run() {
+    await userData(async dir => {
+      const company = path.join(dir, 'interview-helper-qa', 'company');
+      await fs.promises.mkdir(company, { recursive: true, mode: 0o700 });
+      const file = path.join(company, 'aliases.json');
+      await fs.promises.writeFile(file, JSON.stringify({ version: 1, aliases: { other: 'a'.repeat(64) } }), { mode: 0o000 });
+      await assert.rejects(bindInterviewQaPosting({ userDataPath: dir, nodeId: 'mine', postingKey: 'b'.repeat(64) }));
+      await fs.promises.chmod(file, 0o600);
+      await bindInterviewQaPosting({ userDataPath: dir, nodeId: 'mine', postingKey: 'b'.repeat(64) });
+      assert.deepEqual(JSON.parse(await fs.promises.readFile(file, 'utf8')).aliases, { other: 'a'.repeat(64), mine: 'b'.repeat(64) });
+    });
+  } },
+  { name: 'interview Q&A: an edit running while its interview joins a posting never overwrites the shared set', async run() {
+    await userData(async dir => {
+      const postingKey = 'c'.repeat(64);
+      const at = nodeId => ({ userDataPath: dir, nodeId, scope: 'company' });
+      // Which step of the edit the join lands on is timing, so both orders and many offsets are tried.
+      for (let round = 0; round < 160; round += 1) {
+        const key = crypto.createHash('sha256').update(`${postingKey}${round}`).digest('hex');
+        await bindInterviewQaPosting({ userDataPath: dir, nodeId: `first-${round}`, postingKey: key });
+        await addInterviewQaCard({ ...at(`first-${round}`), card: { question: 'Shared?', answer: 'Shared.' } });
+        await addInterviewQaCard({ ...at(`second-${round}`), card: { question: 'Own?', answer: 'Own.' } });
+        const join = () => bindInterviewQaPosting({ userDataPath: dir, nodeId: `second-${round}`, postingKey: key });
+        const edit = () => addInterviewQaCard({ ...at(`second-${round}`), card: { question: 'Late?', answer: 'Late.' } });
+        const [first, second] = round % 2 ? [join, edit] : [edit, join];
+        const running = first();
+        for (let tick = 0; tick < round % 40; tick += 1) await new Promise(resolve => setImmediate(resolve));
+        await Promise.all([running, second()]);
+        const shared = (await loadInterviewQa(at(`first-${round}`))).company.cards.map(item => item.question);
+        assert(shared.includes('Shared?'), `round ${round}: ${JSON.stringify(shared)}`);
+      }
+    });
+  } },
+  { name: 'interview Q&A: two sections saved at once both reach the answer edit log', async run() {
+    await userData(async dir => {
+      const qa = await fillInterviewQaFromPreparation({ userDataPath: dir, nodeId: 'log', bank: bank(card('a', 'Tell me about yourself.', 'I build.'), card('b', 'Why this company?', 'Because.')) });
+      await Promise.all([['foundation', qa.foundation.cards[0]], ['company', qa.company.cards[0]]].map(([scope, item]) =>
+        saveInterviewQaCard({ userDataPath: dir, nodeId: 'log', scope, card: { ...item, answer: `Edited ${scope}.` } })));
+      const log = JSON.parse(await fs.promises.readFile(path.join(dir, 'interview-helper-qa', 'answer-edits.json'), 'utf8'));
+      assert.deepEqual(log.entries.map(entry => entry.scope).sort(), ['company', 'foundation']);
+    });
+  } },
+  {
+    name: 'interview transport: a call with no panel still notes a usage limit, and goes on only when another account is ready',
+    async run() {
+      let eligible = [{ id: 'acct-0000000b' }];
+      const marks = [];
+      setClaudeAccountLayerForTest({
+        markClaudeAccountLimited: accountId => { marks.push(accountId); return { accountId, limitType: null }; },
+        claudeAccountLimitState: () => ({ accountCount: 2, activeId: 'acct-0000000b', accounts: [], limited: [], eligible }),
+        clearClaudeAccountLimits: () => {},
+      });
+      let runs = 0;
+      let limited = 1;
+      const transport = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, routeFor: () => null,
+        recordSample: () => {}, recordUsage: () => {}, shadow: { enabled: false },
+        runStage: async () => {
+          runs += 1;
+          if (runs <= limited) throw Object.assign(new Error('limit'), { code: 'CLAUDE_USAGE_LIMIT', detail: { accountId: 'default' } });
+          return { text: '{"ok":true}', model: 'claude-x' };
+        } });
+      try {
+        assert.deepEqual(await transport.callText('P', { claudeStage: 'qa-write' }), { ok: true });
+        assert.deepEqual([runs, marks], [2, ['default']]);
+        eligible = [];
+        runs = 0;
+        await assert.rejects(transport.callText('P', { claudeStage: 'qa-write' }), { code: 'CLAUDE_USAGE_LIMIT' });
+        assert.equal(runs, 1);
+        assert.deepEqual(marks, ['default', 'default']);
+      } finally {
+        clearClaudeUsageLimit();
+        setClaudeAccountLayerForTest();
+      }
+    },
+  },
 ];

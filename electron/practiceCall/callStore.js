@@ -1,12 +1,14 @@
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { DEBUG_LOG_FILE } from './callDebugLog.js';
 
 const CALL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-const AUDIO_FILES = Object.freeze(['call.m4a', 'candidate.wav', 'interviewer.wav']);
-const DEBUG_FILE = 'debug.jsonl';
+// call.m4a while it is being encoded; renamed to it once whole.
+export const PARTIAL_RECORDING_FILE = 'call.partial.m4a';
+const AUDIO_FILES = Object.freeze(['call.m4a', PARTIAL_RECORDING_FILE, 'candidate.wav', 'interviewer.wav']);
 // Recorded during the call (the two tracks) and made after it (the mix), before call.m4a is encoded from the mix.
 const RAW_AUDIO_FILES = Object.freeze(['candidate.wav', 'interviewer.wav', 'call.wav']);
-export const DEBUG_LOGS_KEPT = 10;
+const DEBUG_LOGS_KEPT = 10;
 // Only this many calls keep their recording (the owner's call, 2026-11-19); older ones keep the record and review.
 export const RECORDINGS_KEPT = 10;
 
@@ -95,6 +97,13 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     return dir;
   }
 
+  /** The folder of a call that still exists: an example answer finished after its interview was deleted must not bring the folder back. */
+  async function existingDirOf(callId) {
+    const dir = await dirOf(callId);
+    if (!dir) throw storeError('MISSING', 'the call no longer exists');
+    return dir;
+  }
+
   async function dirOf(callId) {
     const id = checkId(callId);
     const dir = path.join(rootDir, id);
@@ -134,13 +143,13 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
   async function remove(callId) {
     const dir = await dirOf(callId);
     if (!dir) return { removed: false };
-    const kept = await lstatOrNull(fs, path.join(dir, DEBUG_FILE));
+    const kept = await lstatOrNull(fs, path.join(dir, DEBUG_LOG_FILE));
     if (!kept || !kept.isFile() || kept.isSymbolicLink()) {
       await fs.rm(dir, { recursive: true, force: true });
       return { removed: true };
     }
     for (const name of await fs.readdir(dir)) {
-      if (name !== DEBUG_FILE) await fs.rm(path.join(dir, name), { recursive: true, force: true });
+      if (name !== DEBUG_LOG_FILE) await fs.rm(path.join(dir, name), { recursive: true, force: true });
     }
     return { removed: true, keptDebugLog: true };
   }
@@ -163,7 +172,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     const deleted = [];
     for (const item of calls.slice(Math.max(0, keep))) {
       if (item.callId === protect) continue;
-      const file = path.join(item.dir, DEBUG_FILE);
+      const file = path.join(item.dir, DEBUG_LOG_FILE);
       const entry = await lstatOrNull(fs, file);
       if (!entry || entry.isSymbolicLink() || !entry.isFile()) continue;
       try { await fs.unlink(file); deleted.push(item.callId); } catch { /* left for the next prune */ }
@@ -245,7 +254,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     let count = 0;
     let bytes = 0;
     for (const callId of await api.knownCallIds()) {
-      const entry = await lstatOrNull(fs, path.join(rootDir, callId, DEBUG_FILE));
+      const entry = await lstatOrNull(fs, path.join(rootDir, callId, DEBUG_LOG_FILE));
       if (entry?.isFile() && !entry.isSymbolicLink()) { count += 1; bytes += entry.size || 0; }
     }
     return { count, bytes };
@@ -259,7 +268,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
   async function recentDiagnostics({ since = null, limit = Infinity } = {}) {
     const calls = [];
     for (const callId of await api.knownCallIds()) {
-      const file = path.join(rootDir, callId, DEBUG_FILE);
+      const file = path.join(rootDir, callId, DEBUG_LOG_FILE);
       const entry = await lstatOrNull(fs, file);
       if (!entry?.isFile() || entry.isSymbolicLink()) continue;
       const record = await readJson(callId, 'call.json');
@@ -379,7 +388,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     /** Saves a spoken example answer (a whole WAV file) under examples/, through a temp file renamed into place. */
     async writeExampleAudio(callId, name, bytes) {
       if (typeof name !== 'string' || !EXAMPLE_NAME.test(name)) throw storeError('INVALID_NAME', 'invalid example name');
-      const dir = await ensure(callId);
+      const dir = await existingDirOf(callId);
       const folder = path.join(dir, 'examples');
       if (!(await assertRealDirectory(fs, folder))) {
         try { await fs.mkdir(folder, { mode: 0o700 }); } catch (error) { if (error?.code !== 'EEXIST') throw error; }
@@ -405,6 +414,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
       return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     },
     async writeExamples(callId, examples) {
+      await existingDirOf(callId);
       return writeJson(callId, 'examples.json', examples);
     },
     /** The fallback voice kept for the call's example answers ({ gender, voiceId, name }), or null. */
@@ -415,11 +425,12 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
       return { gender: value.gender, voiceId: value.voiceId, name: typeof value.name === 'string' ? value.name : '' };
     },
     async writeExampleVoice(callId, voice) {
+      await existingDirOf(callId);
       return writeJson(callId, 'example-voice.json', voice);
     },
     /** The gender of the last candidate voice the call's debug log heard ('female' | 'male'), or null. */
     async readVoicedGender(callId) {
-      const file = await fileOf(callId, DEBUG_FILE);
+      const file = await fileOf(callId, DEBUG_LOG_FILE);
       const entry = file ? await lstatOrNull(fs, file) : null;
       if (!entry || !entry.isFile() || entry.isSymbolicLink()) return null;
       let text;
@@ -436,7 +447,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     },
     /** The first `start` event of the call's debug log (its args), for a call recorded before call.json kept them. */
     async readStartEvent(callId) {
-      const file = await fileOf(callId, DEBUG_FILE);
+      const file = await fileOf(callId, DEBUG_LOG_FILE);
       const entry = file ? await lstatOrNull(fs, file) : null;
       if (!entry || !entry.isFile() || entry.isSymbolicLink()) return null;
       let text;
@@ -505,5 +516,4 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
   return api;
 }
 
-export const PRACTICE_CALL_AUDIO_FILES = AUDIO_FILES;
 export const isPracticeCallId = value => typeof value === 'string' && CALL_ID_RE.test(value);

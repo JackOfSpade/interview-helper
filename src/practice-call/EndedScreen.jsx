@@ -3,7 +3,7 @@ import { AudioLines, Check, Clock, Loader2, PhoneOff } from 'lucide-react';
 import { ANALYSIS_STAGES, analysisStageIndex } from './callModel.js';
 import { formatTime } from './replayModel.js';
 
-export const ANALYSING_MESSAGE = 'Analysing the recording. Your feedback opens in this window as soon as it is ready.';
+const ANALYSING_MESSAGE = 'Analysing the recording. Your feedback opens in this window as soon as it is ready.';
 
 // Shown from hang-up until the review is written: the call UI is gone and the
 // steps of the post-call processing tick off in place. The interviewer is gone, so the screen is

@@ -776,7 +776,6 @@ export async function runHarness(args) {
     const career = await import('../electron/ipc/careerText.js');
     const transportModule = await import('../electron/ipc/interviewClaudeTransport.js');
     const runner = await import('../electron/ipc/claudeApplicationRunner.js');
-    const { __runWithIpcRequestContextForTests: withContext } = await import('../electron/ipc/ipcUtils.js');
     const { logger } = await import('../electron/logger.js');
     const logMethods = { ...logger };
     for (const name of Object.keys(logMethods)) logger[name] = () => {};
@@ -888,10 +887,9 @@ export async function runHarness(args) {
     const common = { nodeId: 'interview-live-prepare-harness', snapshotId: args['snapshot-id'], canonicalJobUrl,
       bundleArtifactId: captured.artifactId, manualAiRunId: 'interview-live-prepare-harness', signal: abort.signal,
       userDataPath: output, callRaw, callText };
-    const context = { nodeId: common.nodeId, channel: 'build-interview-brief', manualAiRunId: null };
     stage = 'brief';
     const briefStart = performance.now();
-    const { brief } = await withContext(context, () => prep.buildInterviewBrief(common));
+    const { brief } = await prep.buildInterviewBrief(common);
     const published = await prep.publishInterviewPreparedBrief({ brief, userDataPath: output, signal: abort.signal });
     report.timings.briefMs = performance.now() - briefStart;
     await json('final-brief.json', published.brief);
@@ -901,7 +899,7 @@ export async function runHarness(args) {
     }
     stage = 'answer-bank';
     const answerStart = performance.now();
-    const { bank } = await withContext(context, () => prep.buildInterviewPreparedAnswers({ ...common, brief: published.brief, loadSnapshot, onValidationRound }));
+    const { bank } = await prep.buildInterviewPreparedAnswers({ ...common, brief: published.brief, loadSnapshot, onValidationRound });
     await prep.publishInterviewPreparedAnswers({ bank, brief: published.brief, userDataPath: output, signal: abort.signal, loadSnapshot });
     const sealed = await prep.loadInterviewPreparedAnswerBank({ brief: published.brief, userDataPath: output, snapshot, loadSnapshot });
     if (!sealed) fail('SEALED_BANK_RELOAD_FAILED');

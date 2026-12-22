@@ -484,7 +484,7 @@ const QA_SETUP_TESTS = [
     name: 'interview helper render: application combobox overwrites a saved URL, closes on Escape and shows empty states',
     async run() {
       await withDomBundledProbe(async (bundle, window) => {
-        const updates = []; let reply = { root: null, folders: [], reason: 'canvas-unsaved' };
+        const updates = []; let reply = { root: null, folders: [], reason: 'folder-unset' };
         window.electronAPI = {
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
@@ -499,7 +499,7 @@ const QA_SETUP_TESTS = [
           await bundle.module.act(async () => { combobox.click(); await flush(); });
           await settle(bundle);
           const status = () => [...window.document.querySelectorAll('[role="status"]')].map(item => item.textContent);
-          assert(status().includes('Save your canvas to list applications'), 'an unsaved canvas must explain how to list applications');
+          assert(status().includes('Choose your Applied Jobs folder to list applications.'), 'with no folder chosen it must explain how to list applications');
           await bundle.module.act(async () => { keyDown(window, combobox, 'Escape'); await flush(); });
           assert(combobox.getAttribute('aria-expanded') === 'false', 'Escape must close the listbox');
           reply = { root: '/Applied Jobs', folders: [] };
@@ -529,7 +529,6 @@ const QA_SETUP_TESTS = [
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async () => pending.promise,
-          completeNonApiAiRun: async () => ({ absent: true }),
           loadInterviewQa: async args => { loads.push(args); return qaFixture(); },
         };
         const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
@@ -794,7 +793,7 @@ const QA_SETUP_TESTS = [
         window.electronAPI = {
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }), loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async args => { calls.push(args); return { brief: publicBrief(), briefRecordId: BRIEF_RECORD_ID, reused: calls.length === 1 }; },
-          completeNonApiAiRun: async () => ({ absent: true }), loadInterviewQa: async () => qaFixture(),
+          loadInterviewQa: async () => qaFixture(),
           loadInterviewPreparedBrief: async () => ({ brief: publicBrief(), answerBankAvailable: true, answerCardCount: 12 }),
         };
         const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
@@ -894,7 +893,6 @@ export default [
           listInterviewApplicationFolders: async () => ({ root: '/Applied Jobs', folders: FOLDERS }),
           selectInterviewApplicationFolder: async () => publicBundle(),
           loadInterviewApplicationBundle: async () => publicBundle(),
-          completeNonApiAiRun: async () => ({ cleared: true }),
         };
         // A saved job keeps the job step on screen while the career files compile.
         const root = await mount(bundle, window, { initialData: { interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: OTHER_BUNDLE_ID, label: 'Old application', digest: '8'.repeat(64) } }, onPersist: (patch, next) => updates.push({ patch, next }) });
@@ -931,7 +929,6 @@ export default [
         window.electronAPI = {
           getPathForFile: file => file.name === 'career.md' ? '/private/candidate/career.md' : '',
           parseCareerData: async () => ({ success: true, careerSnapshotId: SNAPSHOT_B, fingerprint: 'independent-career' }),
-          completeNonApiAiRun: async () => ({ cleared: true }),
           loadInterviewHelperCareerSnapshot: async ({ snapshotId: requested }) => ({ snapshot: snapshot(requested) }),
           loadInterviewApplicationBundle: async () => publicBundle(),
         };
@@ -1088,7 +1085,6 @@ export default [
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async args => { preparationArgs = args; return { brief: publicBrief(), briefRecordId: BRIEF_RECORD_ID }; },
-          completeNonApiAiRun: async () => ({ absent: true }),
         };
         const preparationRoot = await mount(bundle, window, { nodeId, initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST }, interviewHelperJobUrl: JOB_URL }, nodes: sourceNodes() });
         try {
@@ -1109,7 +1105,6 @@ export default [
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async args => { prepareArgs = args; return pending.promise; },
-          completeNonApiAiRun: async () => ({ absent: true }),
         };
         window.interviewAppAPI = { cancelInterviewBrief: async args => { cancels.push(args); return { success: true, cancelled: true }; } };
         const root = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST }, interviewHelperJobUrl: JOB_URL }, nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }), showRunStatus: true });
@@ -1296,26 +1291,24 @@ export default [
           interviewHelperPreparationRunId: runId,
         });
         const mountCase = async (runId, action) => {
-          const updates = []; const completions = [];
+          const updates = [];
           window.electronAPI = {
             loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
             loadInterviewApplicationBundle: async () => publicBundle(),
-            completeNonApiAiRun: async id => { completions.push(id); return { cleared: true }; },
             ...SWITCH_APPLICATION_API,
           };
           const root = await mount(bundle, window, { initialData: base(runId), nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
           try {
             await bundle.module.act(async () => { await flush(); });
-            await action(updates, completions);
+            await action(updates);
           } finally { await bundle.module.act(async () => root.unmount()); }
         };
-        await mountCase('interview-helper:prepare:interview-helper:remove-bundle', async (updates, completions) => {
+        await mountCase('interview-helper:prepare:interview-helper:remove-bundle', async updates => {
           await switchApplication(bundle, window);
-          assert(completions[0] === 'interview-helper:prepare:interview-helper:remove-bundle'
-            && updates.some(item => item.patch.interviewHelperApplicationBundle?.artifactId === OTHER_BUNDLE_ID && item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null),
-          'switching the application must retire a settled preparation recovery before replacing its opaque reference and job URL');
+          assert(updates.some(item => item.patch.interviewHelperApplicationBundle?.artifactId === OTHER_BUNDLE_ID && item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null),
+          'switching the application must clear a settled preparation recovery along with its opaque reference and job URL');
         });
-        await mountCase('interview-helper:prepare:interview-helper:none-option', async (updates, completions) => {
+        await mountCase('interview-helper:prepare:interview-helper:none-option', async updates => {
           await openChooser(bundle, window);
           await bundle.module.act(async () => { window.document.querySelector('[role="combobox"]').click(); await flush(); });
           await settle(bundle);
@@ -1323,16 +1316,14 @@ export default [
           assert(options[0]?.textContent === 'None' && options.length === FOLDERS.length + 1, 'a selected application must offer None ahead of the folders');
           await bundle.module.act(async () => { options[0].click(); await flush(); });
           await settle(bundle);
-          assert(completions[0] === 'interview-helper:prepare:interview-helper:none-option'
-            && updates.some(item => item.patch.interviewHelperApplicationBundle === null && item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null),
-          'choosing None must retire a settled preparation recovery before clearing the application and its job URL');
+          assert(updates.some(item => item.patch.interviewHelperApplicationBundle === null && item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null),
+          'choosing None must clear a settled preparation recovery along with the application and its job URL');
           assert(!window.document.querySelector('[role="listbox"]'), 'choosing None must close the listbox');
         });
-        await mountCase('interview-helper:prepare:interview-helper:clear-source', async (updates, completions) => {
+        await mountCase('interview-helper:prepare:interview-helper:clear-source', async updates => {
           await bundle.module.act(async () => { window.document.querySelector('[aria-label="Clear imported career source"]').click(); await flush(); });
-          assert(completions[0] === 'interview-helper:prepare:interview-helper:clear-source'
-            && updates.some(item => item.patch.interviewHelperCareerMode === 'none' && item.patch.interviewHelperCareerCompilation === null && item.patch.interviewHelperCareerSnapshotId === null && item.patch.interviewHelperPreparation === null),
-          'clearing an imported source must retire the preparation recovery and persist an explicit no-source state');
+          assert(updates.some(item => item.patch.interviewHelperCareerMode === 'none' && item.patch.interviewHelperCareerCompilation === null && item.patch.interviewHelperCareerSnapshotId === null && item.patch.interviewHelperPreparation === null),
+          'clearing an imported source must clear the preparation recovery and persist an explicit no-source state');
         });
 
       });
@@ -1427,215 +1418,17 @@ export default [
     },
   },
   {
-    name: 'interview helper render: a stale terminal response is retired once, and failed cleanup remains retryable',
+    name: 'interview helper render: a rejection that arrives after the inputs changed writes nothing, while a current failure stays resumable',
     async run() {
       await withDomBundledProbe(async (bundle, window) => {
-        const pending = deferred();
-        const updates = [];
-        const completions = [];
-        let cleanupOutcome = 'fail';
-        window.electronAPI = {
-          loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
-          loadInterviewApplicationBundle: async () => publicBundle(),
-          prepareInterviewBrief: async () => pending.promise,
-          ...SWITCH_APPLICATION_API,
-          completeNonApiAiRun: async runId => {
-            completions.push(runId);
-            if (cleanupOutcome === 'fail') throw new Error('offline');
-            if (cleanupOutcome === 'invalid') return { cleared: false };
-            return { cleared: true };
-          },
-        };
-        const root = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
-        try {
-          await bundle.module.act(async () => { await flush(); });
-          await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
-          await switchApplication(bundle, window);
-          assert(completions.length === 0, 'input invalidation must not retire an in-flight manual worker before its response is terminal');
-          await bundle.module.act(async () => { pending.resolve({ brief: publicBrief() }); await flush(); });
-          assert(completions.length === 1, 'a terminal stale response must be retired exactly once');
-          const failedReceipt = updates.find(item => item.patch.interviewHelperManualAiCleanup?.status === 'failed');
-          assert(failedReceipt?.patch.interviewHelperManualAiCleanup?.kind === 'preparation', 'a failed terminal cleanup must persist an exact preparation receipt');
-          assert(!button(window, 'Prepare interview'), 'a pending cleanup must block a new manual worker operation: Prepare is not offered');
-          cleanupOutcome = 'invalid';
-          await bundle.module.act(async () => { button(window, 'Retry manual-AI cleanup').click(); await flush(); });
-          assert(!updates.some(item => item.patch.interviewHelperManualAiCleanup === null), 'an unacknowledged cleanup retry must retain its receipt');
-          cleanupOutcome = 'success';
-          await bundle.module.act(async () => { button(window, 'Retry manual-AI cleanup').click(); await flush(); });
-          assert(completions.length === 3 && updates.some(item => item.patch.interviewHelperManualAiCleanup === null), 'only an authoritative cleared response may remove the cleanup receipt');
-        } finally { await bundle.module.act(async () => root.unmount()); }
-      });
-    },
-  },
-  {
-    name: 'interview helper render: reload lets terminal cleanup retry despite persisted active receipts',
-    async run() {
-      await withDomBundledProbe(async (bundle, window) => {
-        const cases = [
-          ['career', 'interview-helper:compile:interview-helper:reload', {
-            interviewHelperCareerMode: 'import',
-            interviewHelperCareerCompilation: { version: 1, status: 'compiling', manualAiRunId: 'interview-helper:compile:interview-helper:reload' },
-          }],
-          ['preparation', 'interview-helper:prepare:interview-helper:reload', {
-            interviewHelperPreparation: { status: 'preparing' },
-            interviewHelperPreparationRunId: 'interview-helper:prepare:interview-helper:reload',
-          }],
-        ];
-        for (const [kind, runId, receipt] of cases) {
-          const updates = []; const completions = [];
-          window.electronAPI = {
-            completeNonApiAiRun: async completedRunId => { completions.push(completedRunId); return { cleared: true }; },
-          };
-          const root = await mount(bundle, window, {
-            initialData: {
-              ...receipt,
-              interviewHelperManualAiCleanup: { version: 1, kind, runId, status: 'failed' },
-            },
-            onPersist: (patch, next) => updates.push({ patch, next }),
-          });
-          try {
-            await bundle.module.act(async () => { await flush(); });
-            const retry = button(window, 'Retry manual-AI cleanup');
-            assert(retry && !retry.disabled, `reloaded ${kind} receipt must not masquerade as a live worker`);
-            await bundle.module.act(async () => { retry.click(); await flush(); });
-            assert(completions.length === 1 && completions[0] === runId, `reloaded ${kind} cleanup must retire its exact run`);
-            assert(updates.some(item => item.patch.interviewHelperManualAiCleanup === null), `reloaded ${kind} cleanup receipt must clear after confirmation`);
-          } finally { await bundle.module.act(async () => root.unmount()); }
-        }
-      });
-    },
-  },
-  {
-    name: 'interview helper render: restored deletion receipts block work and retry exact ids atomically',
-    async run() {
-      await withDomBundledProbe(async (bundle, window) => {
-        const receipt = (runId, cancellationPending = true) => ({
-          runId,
-          retirementPending: true,
-          retirementReason: 'node-deleted',
-          cancellationPending,
-          cancellationReason: 'node-deleted',
-        });
-        const careerRunId = 'interview-helper:compile:interview-helper:restored-career';
-        const preparationRunId = 'interview-helper:prepare:interview-helper:restored-preparation';
-        const markerRunId = 'interview-helper:prepare:interview-helper:restored-marker';
-        const acknowledgedRunId = 'interview-helper:prepare:interview-helper:restored-ack';
-        const hostileReceipt = Object.assign(Object.create({ inheritedPayload: 'must-not-survive' }), receipt('interview-helper:prepare:interview-helper:inherited'));
-        const expectedRunIds = new Set([careerRunId, preparationRunId, markerRunId, acknowledgedRunId]);
-        const updates = [];
-        const cancellationCalls = [];
-        const completionBatches = [];
-        let completionFails = true;
-        window.electronAPI = {
-          cancelNodeTaskAndWait: async (nodeId, reason) => {
-            cancellationCalls.push({ nodeId, reason });
-            return { settled: true, manualAiRunIds: [acknowledgedRunId, acknowledgedRunId, 'not a valid run id'] };
-          },
-          completeNonApiAiRuns: async runIds => {
-            completionBatches.push([...runIds]);
-            if (completionFails) throw new Error('retirement unavailable');
-            return { completed: true, clearedRunIds: [...runIds], absentRunIds: [] };
-          },
-        };
-        const root = await mount(bundle, window, {
-          initialData: {
-            interviewHelperCareerMode: 'job-search',
-            interviewHelperCareerGeneration: 'restored-career-generation',
-            interviewHelperCareerCompilation: { version: 1, status: 'failed', manualAiRunId: careerRunId },
-            interviewHelperPreparation: { status: 'failed', error: 'Saved worker interruption.' },
-            interviewHelperPreparationRunId: preparationRunId,
-            interviewHelperManualAiCleanup: { version: 1, kind: 'preparation', runId: markerRunId, status: 'failed' },
-            interviewHelperManualAiRetirementReceipts: [
-              receipt(careerRunId), receipt(preparationRunId), receipt(markerRunId), receipt(careerRunId, false),
-              receipt('not a valid run id'), { ...receipt('interview-helper:prepare:interview-helper:extra'), unexpectedPayload: 'must-not-survive' },
-              hostileReceipt, { runId: 'interview-helper:prepare:unfenced' },
-            ],
-          },
-          nodes: sourceNodes(),
-          onPersist: (patch, next) => updates.push({ patch, next }),
-        });
-        try {
-          await bundle.module.act(async () => { await flush(); });
-          assert(text(window).includes('A restored deletion cleanup is still pending')
-            && text(window).includes('once the pending cleanup above is done') && !window.document.querySelector('button[aria-label="Resume preparation"]') && ![...window.document.querySelectorAll('button')].some(item => item.textContent === 'Resume preparation')
-            && button(window, 'Choose files…').disabled,
-          'only strictly valid restored deletion receipts must block new career and preparation work with an explicit recovery alert');
-
-          await bundle.module.act(async () => { button(window, 'Retry restored cleanup').click(); await flush(); });
-          const retainedAfterFailure = updates.at(-1)?.patch.interviewHelperManualAiRetirementReceipts;
-          assert(cancellationCalls.length === 1
-            && cancellationCalls[0].nodeId === 'interview-helper'
-            && cancellationCalls[0].reason === 'cleanup-retry'
-            && completionBatches[0].length === expectedRunIds.size
-            && completionBatches[0].every(runId => expectedRunIds.has(runId))
-            && retainedAfterFailure?.length === expectedRunIds.size
-            && retainedAfterFailure.every(item => expectedRunIds.has(item.runId) && item.cancellationPending === false && !Object.hasOwn(item, 'unexpectedPayload') && !Object.hasOwn(item, 'inheritedPayload')),
-          'a failed atomic retirement must retain only allowlisted deduped receipts for another explicit retry');
-
-          completionFails = false;
-          await bundle.module.act(async () => { button(window, 'Retry restored cleanup').click(); await flush(); });
-          const cleared = updates.at(-1);
-          assert(cancellationCalls.length === 2
-            && completionBatches[1].length === expectedRunIds.size
-            && completionBatches[1].every(runId => expectedRunIds.has(runId))
-            && cleared.patch.interviewHelperManualAiRetirementReceipts === null
-            && cleared.patch.interviewHelperCareerCompilation === null
-            && cleared.patch.interviewHelperPreparation === null
-            && cleared.patch.interviewHelperPreparationRunId === null
-            && cleared.patch.interviewHelperManualAiCleanup === null,
-          'only a fully acknowledged atomic retirement may clear its receipts and matching resumable worker state');
-        } finally { await bundle.module.act(async () => root.unmount()); }
-
-        const preservedUpdates = [];
-        const completedBrief = publicBrief();
-        window.electronAPI = {
-          loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
-          loadInterviewApplicationBundle: async () => publicBundle(),
-          cancelNodeTaskAndWait: async () => ({ settled: true, manualAiRunIds: [] }),
-          completeNonApiAiRuns: async runIds => ({ completed: true, clearedRunIds: [...runIds], absentRunIds: [] }),
-        };
-        const preservedRoot = await mount(bundle, window, {
-          nodes: sourceNodes(),
-          initialData: {
-            interviewHelperCareerMode: 'import',
-            interviewHelperCareerGeneration: 'approved-generation',
-            interviewHelperCareerSnapshotId: SNAPSHOT_A,
-            interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A, manualAiRunId: 'interview-helper:compile:approved' },
-            interviewHelperJobUrl: JOB_URL,
-            interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST },
-            interviewHelperPreparation: completedBrief,
-            interviewHelperPreparationInputBinding: `v1:${SNAPSHOT_A}:${JOB_URL}:${BUNDLE_ID}`,
-            interviewHelperManualAiCleanup: { version: 1, kind: 'preparation', runId: markerRunId, status: 'failed' },
-            interviewHelperManualAiRetirementReceipts: [receipt(markerRunId)],
-          },
-          onPersist: (patch, next) => preservedUpdates.push({ patch, next }),
-        });
-        try {
-          await bundle.module.act(async () => { await flush(); button(window, 'Retry restored cleanup').click(); await flush(); });
-          const cleared = preservedUpdates.at(-1);
-          assert(cleared.patch.interviewHelperManualAiRetirementReceipts === null
-            && cleared.patch.interviewHelperManualAiCleanup === null
-            && cleared.next.interviewHelperCareerCompilation?.status === 'approved'
-            && cleared.next.interviewHelperCareerSnapshotId === SNAPSHOT_A
-            && cleared.next.interviewHelperPreparation?.briefId === completedBrief.briefId,
-          'retiring a separate cleanup receipt must preserve approved snapshots and completed preparation briefs');
-        } finally { await bundle.module.act(async () => preservedRoot.unmount()); }
-      });
-    },
-  },
-  {
-    name: 'interview helper render: stale rejected workers retire while current failures remain resumable',
-    async run() {
-      await withDomBundledProbe(async (bundle, window) => {
-        const careerPending = deferred(); const careerCompletions = [];
+        const careerPending = deferred(); const careerUpdates = [];
         window.electronAPI = {
           getPathForFile: file => file.name === 'career.md' ? '/private/candidate/career.md' : '',
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           parseCareerData: async () => careerPending.promise,
-          completeNonApiAiRun: async runId => { careerCompletions.push(runId); return { cleared: true }; },
         };
         const alternateSource = { ...sourceNodes(SNAPSHOT_B)[0], id: 'job-source-2' };
-        const careerRoot = await mount(bundle, window, { nodes: [...sourceNodes(), alternateSource] });
+        const careerRoot = await mount(bundle, window, { nodes: [...sourceNodes(), alternateSource], onPersist: patch => careerUpdates.push(patch) });
         try {
           const target = window.document.querySelector('[data-career-drop]');
           const drop = new window.Event('drop', { bubbles: true });
@@ -1645,80 +1438,55 @@ export default [
           await bundle.module.act(async () => {
             window.document.querySelector('[aria-label="Clear imported career source"]').click();
             await flush();
-            assert(careerCompletions.length === 0, 'clearing the source must not retire a genuinely local compiling worker before it settles');
             careerPending.reject(new Error('terminal compilation rejection'));
             await flush();
           });
-          assert(careerCompletions.length === 1 && careerCompletions[0].startsWith('interview-helper:compile:'), 'a stale rejected compilation must retire its exact worker run');
+          assert(!careerUpdates.some(patch => patch.interviewHelperCareerCompilation?.status === 'failed'), 'a rejection of the cleared compilation must not bring it back as a failure');
         } finally { await bundle.module.act(async () => careerRoot.unmount()); }
 
-        const stalePending = deferred(); const staleCompletions = [];
+        const stalePending = deferred(); const staleUpdates = [];
         window.electronAPI = {
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async () => stalePending.promise,
-          completeNonApiAiRun: async runId => { staleCompletions.push(runId); return { cleared: true }; },
           ...SWITCH_APPLICATION_API,
         };
-        const staleRoot = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes() });
+        const staleRoot = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes(), onPersist: patch => staleUpdates.push(patch) });
         try {
           await bundle.module.act(async () => { await flush(); });
           await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           await switchApplication(bundle, window);
           await bundle.module.act(async () => {
-            assert(staleCompletions.length === 0, 'changing input must not retire a genuinely local preparing worker before it settles');
             stalePending.reject(new Error('terminal preparation rejection'));
             await flush();
           });
-          assert(staleCompletions.length === 1 && staleCompletions[0].startsWith('interview-helper:prepare:'), 'a stale rejected preparation must retire its exact worker run');
+          assert(!staleUpdates.some(patch => patch.interviewHelperPreparation?.status === 'failed'), 'a rejection for the replaced application must not mark the new one failed');
         } finally { await bundle.module.act(async () => staleRoot.unmount()); }
 
-        const currentPending = deferred(); const currentCompletions = [];
+        const currentPending = deferred();
         window.electronAPI = {
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async () => currentPending.promise,
-          completeNonApiAiRun: async runId => { currentCompletions.push(runId); return { cleared: true }; },
         };
         const currentRoot = await mount(bundle, window, { initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } }, nodes: sourceNodes() });
         try {
           await bundle.module.act(async () => { await flush(); });
           await bundle.module.act(async () => { button(window, 'Prepare interview').click(); currentPending.reject(new Error('retryable preparation rejection')); await flush(); });
-          assert(currentCompletions.length === 0, 'a current rejected preparation must retain its resumable worker identity');
           assert(button(window, 'Resume preparation') && !button(window, 'Resume preparation').disabled, 'a current rejected preparation must remain resumable');
         } finally { await bundle.module.act(async () => currentRoot.unmount()); }
       });
     },
   },
   {
-    name: 'interview helper render: changing inputs retires settled recovery runs before clearing them',
+    name: 'interview helper render: changing inputs clears an interrupted career or preparation run',
     async run() {
       await withDomBundledProbe(async (bundle, window) => {
-        const careerRunId = 'interview-helper:compile:interview-helper:failed-career';
-        const careerUpdates = []; const careerCompletions = [];
-        window.electronAPI = {
-          completeNonApiAiRun: async runId => { careerCompletions.push(runId); return { cleared: true }; },
-        };
-        const careerRoot = await mount(bundle, window, {
-          initialData: {
-            interviewHelperCareerMode: 'import',
-            interviewHelperCareerGeneration: 'interview-helper:interview-helper:failed-career',
-            interviewHelperCareerCompilation: { version: 1, status: 'compiling', manualAiRunId: careerRunId },
-            interviewHelperCareerFilenames: ['original-career.md'],
-          },
-          nodes: sourceNodes(), onPersist: (patch, next) => careerUpdates.push({ patch, next }),
-        });
-        try {
-          assert(!window.document.querySelector('[aria-label="Career source for Interview Helper"]'), 'a failed import must not expose a Job Search source switch');
-          assert(careerCompletions.length === 0, 'an idle failed import must not retire its worker before a new drop arrives');
-        } finally { await bundle.module.act(async () => careerRoot.unmount()); }
-
         const discardRunId = 'interview-helper:compile:interview-helper:discard';
-        const discardUpdates = []; const discardCompletions = [];
+        const discardUpdates = [];
         window.electronAPI = {
           getPathForFile: file => file.name === 'different-career.md' ? '/private/candidate/different-career.md' : '',
           parseCareerData: async () => ({ success: false }),
-          completeNonApiAiRun: async runId => { discardCompletions.push(runId); return { cleared: true }; },
         };
         const discardRoot = await mount(bundle, window, {
           initialData: {
@@ -1736,8 +1504,7 @@ export default [
           await bundle.module.act(async () => { target.dispatchEvent(drop); await flush(); });
           assert(button(window, 'Discard previous career recovery'), 'different files must expose an explicit safe abandon path for a reloaded recovery');
           await bundle.module.act(async () => { button(window, 'Discard previous career recovery').click(); await flush(); });
-          assert(discardCompletions.length === 1 && discardCompletions[0] === discardRunId, 'discarding a reloaded compilation must retire its exact worker');
-          assert(discardUpdates.some(item => item.patch.interviewHelperCareerCompilation === null), 'discarding a retired compilation must remove the filename-binding receipt');
+          assert(discardUpdates.some(item => item.patch.interviewHelperCareerCompilation === null), 'discarding a compilation must remove the filename-binding receipt');
           assert(text(window).includes('Choose or drop the new career files'), 'successful discard must tell the user how to start the replacement import');
         } finally { await bundle.module.act(async () => discardRoot.unmount()); }
 
@@ -1750,7 +1517,7 @@ export default [
           interviewHelperPreparationRunId: `interview-helper:prepare:interview-helper:${suffix}`,
         });
         const runAbandonmentCase = async ({ suffix, status, picked = publicBundle(), action, assertion }) => {
-          const completions = []; const updates = [];
+          const updates = [];
           window.electronAPI = {
             loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
             loadInterviewApplicationBundle: async () => publicBundle(),
@@ -1758,13 +1525,11 @@ export default [
             selectInterviewApplicationFolder: async () => picked,
             getPathForFile: file => file.name === 'career.md' ? '/private/candidate/career.md' : '',
             parseCareerData: async () => ({ success: false, error: 'new career run is separately resumable' }),
-            completeNonApiAiRun: async runId => { completions.push(runId); return { cleared: true }; },
           };
           const root = await mount(bundle, window, { initialData: failedPrep(suffix, status), nodes: sourceNodes(), onPersist: (patch, next) => updates.push({ patch, next }) });
           try {
             await bundle.module.act(async () => { await flush(); });
             await action();
-            assert(completions[0] === `interview-helper:prepare:interview-helper:${suffix}`, `${suffix} change must retire the abandoned preparation run`);
             assertion(updates);
           } finally { await bundle.module.act(async () => root.unmount()); }
         };
@@ -1778,7 +1543,7 @@ export default [
             await settle(bundle);
             await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
           },
-          assertion: updates => assert(updates.some(item => item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null), 'clearing the bundle URL must clear preparation only after retirement'),
+          assertion: updates => assert(updates.some(item => item.patch.interviewHelperJobUrl === null && item.patch.interviewHelperPreparation === null), 'clearing the bundle URL must clear preparation'),
         });
         await runAbandonmentCase({
           suffix: 'bundle',
@@ -1789,7 +1554,7 @@ export default [
             await settle(bundle);
             await bundle.module.act(async () => { firstFolderOption(window).click(); await flush(); });
           },
-          assertion: updates => assert(updates.some(item => item.patch.interviewHelperApplicationBundle?.artifactId === '9'.repeat(64) && item.patch.interviewHelperPreparation === null), 'bundle replacement must clear preparation only after retirement'),
+          assertion: updates => assert(updates.some(item => item.patch.interviewHelperApplicationBundle?.artifactId === '9'.repeat(64) && item.patch.interviewHelperPreparation === null), 'bundle replacement must clear preparation'),
         });
         await runAbandonmentCase({
           suffix: 'career',
@@ -1799,7 +1564,7 @@ export default [
             Object.defineProperty(drop, 'dataTransfer', { value: { files: [{ name: 'career.md' }] } });
             await bundle.module.act(async () => { target.dispatchEvent(drop); await flush(); });
           },
-          assertion: updates => assert(updates.some(item => item.patch.interviewHelperCareerMode === 'import' && item.patch.interviewHelperPreparation === null), 'starting a career import must retire and clear the abandoned preparation run first'),
+          assertion: updates => assert(updates.some(item => item.patch.interviewHelperCareerMode === 'import' && item.patch.interviewHelperPreparation === null), 'starting a career import must clear the abandoned preparation run'),
         });
       });
     },
@@ -1815,7 +1580,6 @@ export default [
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           prepareInterviewBrief: async args => { prepareArgs = args; return { brief: publicBrief(), briefRecordId: BRIEF_RECORD_ID }; },
-          completeNonApiAiRun: async () => ({ absent: true }),
         };
         const root = await mount(bundle, window, {
           initialData: {
@@ -1872,7 +1636,7 @@ export default [
     },
   },
   {
-    name: 'interview helper render: a failed bundle reload keeps a durable preparation recovery until it is retired',
+    name: 'interview helper render: a failed bundle reload keeps a durable preparation recovery until the bundle is replaced',
     async run() {
       const runId = 'interview-helper:prepare:interview-helper:bundle-reload';
       for (const [variant, loader] of [
@@ -1881,11 +1645,10 @@ export default [
       ]) {
         for (const status of ['failed', 'preparing']) {
           await withDomBundledProbe(async (bundle, window) => {
-            const updates = []; const completions = [];
+            const updates = [];
             window.electronAPI = {
               loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
               loadInterviewApplicationBundle: loader,
-              completeNonApiAiRun: async id => { completions.push(id); return { cleared: true }; },
               ...SWITCH_APPLICATION_API,
             };
             const root = await mount(bundle, window, {
@@ -1900,13 +1663,12 @@ export default [
             });
             try {
               await bundle.module.act(async () => { await flush(); await flush(); });
-              assert(!updates.some(item => item.patch.interviewHelperPreparationRunId === null), `${variant}/${status}: a failed bundle reload must not drop a durable preparation run without retiring it`);
+              assert(!updates.some(item => item.patch.interviewHelperPreparationRunId === null), `${variant}/${status}: a failed bundle reload must not drop a durable preparation run on its own`);
               assert(text(window).includes('The selected application bundle is unavailable'), `${variant}/${status}: the bundle error must be visible`);
               const resume = button(window, 'Resume preparation');
               assert(!resume || resume.disabled, `${variant}/${status}: preparation must stay disabled while the bundle is unverified`);
               await switchApplication(bundle, window);
-              assert(completions.includes(runId), `${variant}/${status}: replacing the bundle must retire the recovery run`);
-              assert(updates.some(item => item.patch.interviewHelperApplicationBundle?.artifactId === OTHER_BUNDLE_ID && item.patch.interviewHelperPreparationRunId === null), `${variant}/${status}: the recovery is cleared only after retirement`);
+              assert(updates.some(item => item.patch.interviewHelperApplicationBundle?.artifactId === OTHER_BUNDLE_ID && item.patch.interviewHelperPreparationRunId === null), `${variant}/${status}: replacing the bundle clears the recovery`);
             } finally { await bundle.module.act(async () => root.unmount()); }
           });
         }
@@ -1914,17 +1676,16 @@ export default [
     },
   },
   {
-    name: 'interview helper render: a prepare that fails while the bundle picker is open is retired, not orphaned, when another bundle is picked',
+    name: 'interview helper render: a prepare that fails while the bundle picker is open is cleared when another bundle is picked',
     async run() {
       await withDomBundledProbe(async (bundle, window) => {
-        const prep = deferred(); const picker = deferred(); const completions = []; const updates = [];
+        const prep = deferred(); const picker = deferred(); const updates = [];
         window.electronAPI = {
           loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
           loadInterviewApplicationBundle: async () => publicBundle(),
           listInterviewApplicationFolders: async () => ({ root: '/Applied Jobs', folders: FOLDERS }),
           selectInterviewApplicationFolder: () => picker.promise,
           prepareInterviewBrief: () => prep.promise,
-          completeNonApiAiRun: async runId => { completions.push(runId); return { cleared: true }; },
         };
         const root = await mount(bundle, window, {
           initialData: {
@@ -1945,7 +1706,6 @@ export default [
           await bundle.module.act(async () => { prep.reject(new Error('worker interrupted')); await flush(); await flush(); await flush(); });
           assert(updates.some(item => item.patch.interviewHelperPreparation?.status === 'failed' && item.patch.interviewHelperPreparationRunId === runId), 'the interrupted prepare must leave a resumable recovery while the picker is open');
           await bundle.module.act(async () => { picker.resolve(publicBundle('9'.repeat(64), '8'.repeat(64))); await flush(); await flush(); await flush(); });
-          assert(completions.includes(runId), `the recovery that appeared while the picker was open must be retired before it is cleared, got ${JSON.stringify(completions)}`);
           const clearIndex = updates.findIndex(item => item.patch.interviewHelperApplicationBundle?.artifactId === '9'.repeat(64) && item.patch.interviewHelperPreparationRunId === null);
           assert(clearIndex >= 0, 'picking a different bundle still clears the preparation state');
         } finally { await bundle.module.act(async () => root.unmount()); }
@@ -2135,7 +1895,7 @@ export default [
           window.electronAPI = {
             loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }), loadInterviewApplicationBundle: async () => publicBundle(),
             prepareInterviewBrief: async () => ({ brief: publicBrief(), briefRecordId: BRIEF_RECORD_ID, ...reply }),
-            completeNonApiAiRun: async () => ({ absent: true }), loadInterviewQa: async () => qaFixture(),
+            loadInterviewQa: async () => qaFixture(),
           };
           const root = await mount(bundle, window, { nodes: sourceNodes(), initialData: { interviewHelperCareerMode: 'import', interviewHelperCareerSnapshotId: SNAPSHOT_A, interviewHelperCareerGeneration: 'approved-generation', interviewHelperCareerCompilation: { version: 1, status: 'approved', generation: 'approved-generation', careerSnapshotId: SNAPSHOT_A }, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
           try {

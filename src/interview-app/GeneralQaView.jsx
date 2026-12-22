@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, FileText, MoreHorizontal, Plus, Redo2, Search, Undo2 } from 'lucide-react';
-import { CardForm, ClearAll, UndoClear, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
+import { ConfirmDialog, CardForm, ClearAll, UndoClear, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
 import { careerChoices } from './sessions';
 import { CareerConversionList } from './CareerConversionList';
 import { PopoverMenu, menuItemClass } from './PopoverMenu';
 import { isPassThroughCareerName, planCareerConversionResults } from './careerConversionText';
+import { newQaCard, requestQaChange, useQaChanges } from '../hooks/useQaChanges';
 import { usePublishJobRunStatus } from '../hooks/usePublishJobRunStatus';
 import { filesToDropPayloads } from '../utils/fileDropUtils';
 import { generateId } from '../utils/idGenerator';
 import { PREPARATION_FAILURE_CODE_RE, preparationFailureMessageFor } from '../utils/preparationFailureMessages';
 
-export const GENERAL_CAREER_NODE_ID = 'general-qa';
+const GENERAL_CAREER_NODE_ID = 'general-qa';
 const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
 const GENERIC_FAILURE = 'General Q&A could not be written. Your cards were kept; try again.';
 const MIN_CARDS_FOR_SEARCH = 8;
@@ -19,7 +20,7 @@ const REWRITE_NOTICE_ID = 'general-qa-rewrite-notice';
 // Its own drag type, so a dragged row is never taken for dropped career files.
 const CARD_DRAG_TYPE = 'application/x-general-qa-card';
 const FILTERS = [['all', 'All'], ['no-answer', 'No answer yet'], ['gap', 'Honest gap'], ['unpractised', 'Not practised']];
-const NEW_CARD = Object.freeze({ scope: 'foundation', question: '', answer: '', origin: 'user', source: null, author: 'user', status: 'empty' });
+const NEW_CARD = newQaCard('foundation');
 
 const baseName = path => String(path || '').split(/[\\/]/u).pop();
 const noAnswer = card => card.status === 'needs-prep' || card.status === 'empty';
@@ -32,6 +33,19 @@ const FILTER_TEST = { 'no-answer': noAnswer, gap: card => !!card.gap, unpractise
 const namesOf = label => { const at = label.lastIndexOf(' · '); return at > 0 ? label.slice(0, at) : label; };
 const primaryButton = 'rounded-md bg-violet-500/25 px-3 py-1.5 text-sm text-violet-50 hover:bg-violet-500/35 focus-visible:outline-2 focus-visible:outline-violet-300 disabled:opacity-50';
 const quietButton = 'text-xs text-white/55 underline-offset-2 hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-violet-300 disabled:opacity-40';
+
+/** The view's state for a reply that carries the whole set of cards. */
+const qaFromReply = (reply, status, snapshotId = null) => ({
+  status: reply.status || status,
+  cards: reply.cards,
+  generatedAt: reply.generatedAt || null,
+  careerSnapshotId: reply.careerSnapshotId || snapshotId,
+  undoCount: reply.undoCount || 0,
+  canUndo: !!reply.canUndo,
+  canRedo: !!reply.canRedo,
+  undoLabel: reply.undoLabel || '',
+  redoLabel: reply.redoLabel || '',
+});
 
 /** The career data in use, sized to its name and cut to one line; the full label is the tooltip. */
 function CareerChip({ choice, prefix = '' }) {
@@ -68,7 +82,6 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [adding, setAdding] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [run, setRun] = useState(null);
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState(null);
@@ -83,33 +96,37 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const [dragId, setDragId] = useState(null);
   const [dropAt, setDropAt] = useState(null);
   const sequence = useRef(0);
-  const mutating = useRef(false);
   const runRef = useRef(null);
   const gridRef = useRef(null);
   const detailRef = useRef(null);
   const careerBusy = useRef(false);
 
+  const running = run !== null;
+  const readOnly = running || converting || importing;
+  const { busy, change, changing, skipReload, missedReloads } = useQaChanges({ busyMessage: 'General Q&A is busy. Try again in a moment.', blocked: readOnly, onStart: () => { sequence.current += 1; setLoading(false); } });
+
   const reload = useCallback(async () => {
     if (!window.electronAPI?.loadGeneralQa) { setFirstLoad(false); return; }
-    if (mutating.current || runRef.current) return;
+    if (skipReload() || runRef.current) return;
     const request = ++sequence.current;
     setLoading(true); setLoadError('');
     try {
       const reply = await window.electronAPI.loadGeneralQa();
       if (reply?.success === false) throw new Error(reply.error || 'General Q&A response was invalid.');
       if (!Array.isArray(reply?.cards)) throw new Error('General Q&A response was invalid.');
-      if (request === sequence.current) setQa({ status: reply.status || 'missing', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || null, undoCount: reply.undoCount || 0, canUndo: !!reply.canUndo, canRedo: !!reply.canRedo, undoLabel: reply.undoLabel || '', redoLabel: reply.redoLabel || '' });
+      if (request === sequence.current) setQa(qaFromReply(reply, 'missing'));
     } catch (failure) { if (request === sequence.current) setLoadError(failure?.message || 'Could not load General Q&A. Try again.'); }
     finally { setFirstLoad(false); if (request === sequence.current) setLoading(false); }
-  }, []);
+  }, [skipReload]);
   useEffect(() => {
     const initial = setTimeout(() => { void reload(); }, 0);
-    const onChange = () => { void reload(); };
+    // This page's own changes arrive in the reply that made them.
+    const onChange = event => { if (event?.detail?.source !== 'general-view') void reload(); };
     window.addEventListener('focus', onChange);
     window.addEventListener('general-qa-changed', onChange);
     const unsubscribe = window.interviewAppAPI?.onInterviewQaChanged?.(onChange);
     return () => { clearTimeout(initial); sequence.current += 1; unsubscribe?.(); window.removeEventListener('focus', onChange); window.removeEventListener('general-qa-changed', onChange); };
-  }, [reload]);
+  }, [reload, missedReloads]);
   // Coming back to the page picks up what an interview's panel or a practice call changed.
   useEffect(() => {
     if (!visible) return undefined;
@@ -117,8 +134,6 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     return () => clearTimeout(timer);
   }, [visible, reload]);
 
-  const running = run !== null;
-  const readOnly = running || converting || importing;
   const cards = qa.cards;
   const choices = useMemo(() => careerChoices(sessions, generalCareer, titleOf), [sessions, generalCareer, titleOf]);
   const chosen = choices.find(item => item.snapshotId === choice) || choices[0] || null;
@@ -142,18 +157,10 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const selectedRecall = selected ? recallStates[selected.id] : null;
   const selectedHiddenParts = selectedRecall?.answer === selectedAnswer ? selectedRecall.hiddenParts : [];
 
-  const guarded = async operation => {
-    if (readOnly || mutating.current) throw new Error('General Q&A is busy. Try again in a moment.');
-    mutating.current = true; sequence.current += 1; setLoading(false); setBusy(true);
-    try { return await operation(); } finally { mutating.current = false; setBusy(false); }
-  };
-  const mutate = (operation, scope, card) => guarded(async () => {
+  const mutate = (operation, scope, card) => change(async () => {
     const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints', move: 'moveGeneralQaCard', undo: 'undoGeneralQa', redo: 'redoGeneralQa' }[operation];
-    if (!window.electronAPI?.[method]) throw new Error('General Q&A editing is unavailable in this app version.');
-    const reply = await window.electronAPI[method](operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : operation === 'move' ? card : { card });
-    const kept = operation === 'save' || operation === 'add' ? ' Your text has been kept.' : '';
-    if (reply?.success === false) throw new Error(`${reply.error || 'Q&A update failed.'}${kept}`);
-    if (!Array.isArray(reply?.cards)) throw new Error(`Q&A update response was invalid.${kept}`);
+    const args = operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : operation === 'move' ? card : { card };
+    const reply = await requestQaChange(method, args, operation, 'General Q&A editing is unavailable in this app version.');
     // A prior generation result describes the previous set. Once it is cleared,
     // that success message must not continue to imply those cards are present.
     if (operation === 'clear') setResult(null);
@@ -175,7 +182,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     if (operation === 'add') { const created = reply.cards.find(item => !before.has(item.id)); if (created) { setQuery(''); setFilter('all'); setSelectedId(created.id); } }
     window.dispatchEvent(new window.CustomEvent('general-qa-changed', { detail: { source: 'general-view' } }));
     // The restored set's date and career data come from the store.
-  }).then(() => (operation === 'undoClear' ? reload() : undefined));
+  }, { wait: operation === 'save' }).then(() => (operation === 'undoClear' ? reload() : undefined));
   const afterDelete = card => {
     const index = visibleCards.findIndex(item => item.id === card.id);
     const next = visibleCards[index + 1] || visibleCards[index - 1] || null;
@@ -226,7 +233,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
       if (reply?.cancelled === true && reply.written > 0) {
         // Cancelled after the new set was saved: only the reminders or honest-gap answers stopped.
         outcome = { kind: 'info', text: `Stopped after ${plural(reply.written, 'new question')} ${reply.written === 1 ? 'was' : 'were'} saved. Some approach reminders or honest-gap answers may be missing.` };
-        if (Array.isArray(reply.cards)) { setQa({ status: reply.status || 'ready', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || snapshotId, canUndo: !!reply.canUndo, canRedo: !!reply.canRedo, undoLabel: reply.undoLabel || '', redoLabel: reply.redoLabel || '' }); setSelectedId(null); }
+        if (Array.isArray(reply.cards)) { setQa(qaFromReply(reply, 'ready', snapshotId)); setSelectedId(null); }
         else reloadAfter = true;
         window.dispatchEvent(new window.CustomEvent('general-qa-changed', { detail: { source: 'general-view' } }));
       } else if (reply?.cancelled === true) { outcome = { kind: 'info', text: 'Cancelled. Your cards were kept.' }; reloadAfter = true; }
@@ -239,7 +246,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
         if (Array.isArray(reply.cards)) setQa(previous => ({ ...previous, status: reply.status || previous.status, cards: reply.cards, generatedAt: reply.generatedAt || previous.generatedAt, careerSnapshotId: reply.careerSnapshotId || previous.careerSnapshotId }));
         else reloadAfter = true;
       } else if (Array.isArray(reply?.cards)) {
-        setQa({ status: reply.status || 'ready', cards: reply.cards, generatedAt: reply.generatedAt || null, careerSnapshotId: reply.careerSnapshotId || snapshotId, canUndo: !!reply.canUndo, canRedo: !!reply.canRedo, undoLabel: reply.undoLabel || '', redoLabel: reply.redoLabel || '' });
+        setQa(qaFromReply(reply, 'ready', snapshotId));
         setSelectedId(null); setQuery(''); setFilter('all');
         const written = Number.isInteger(reply.written) ? reply.written : reply.cards.length;
         outcome = { kind: 'success', text: `Wrote ${plural(written, 'question')}.`, warning: typeof reply.qaWarning === 'string' && reply.qaWarning.trim() ? reply.qaWarning.trim().slice(0, 300) : '' };
@@ -290,7 +297,6 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
         onGeneralCareerChange?.({ snapshotId: reply.careerSnapshotId, filenames });
         setChoice(reply.careerSnapshotId);
       } catch { setCareerError('The career files could not be read. Choose them again.'); }
-      finally { try { await window.electronAPI?.completeNonApiAiRun?.(manualAiRunId); } catch { /* the run is retired the next time the app starts */ } }
     } finally { careerBusy.current = false; setConverting(false); setImporting(false); }
   };
   const chooseFiles = async () => {
@@ -336,7 +342,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
 
   const runHistory = async direction => {
     const allowed = direction === 'undo' ? qa.canUndo : qa.canRedo;
-    if (!allowed || readOnly || mutating.current) return;
+    if (!allowed || readOnly || changing()) return;
     setResult(null);
     try { await mutate(direction, 'foundation'); }
     catch (failure) { setResult({ kind: 'error', text: failure?.message || `Could not ${direction}. Try again.` }); }
@@ -395,6 +401,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const moreMenu = <PopoverMenu id={MORE_BUTTON_ID} label="More General Q&A actions" trigger={<MoreHorizontal size={15} aria-hidden="true" />} triggerClassName="rounded-md border border-white/15 px-1.5 py-1 text-white/70 hover:bg-white/10" align="right" disabled={readOnly}>
     {({ close }) => <MoreMenuBody close={close} careerItems={careerChoiceItems} count={cards.length} disabled={readOnly || busy} onClear={() => setConfirmingClear(true)} />}
   </PopoverMenu>;
+  const writingNotice = <div className="flex flex-wrap items-center gap-3"><p role="status" className="text-sm text-violet-100">Writing your General Q&A… this takes a few minutes.</p>
+    <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>;
   return <section hidden={!visible} aria-label="General Q&A" data-testid="general-qa-view" data-career-drop className={visible ? '@container relative flex flex-col lg:h-full lg:min-h-0' : ''}
     onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
     {dropActive && !needsDrop && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-emerald-300/70 bg-[#111018]/85 text-sm text-emerald-100">Drop to use these career files</div>}
@@ -427,8 +435,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
         <div className="flex flex-wrap items-center gap-1.5"><CareerChip choice={chosen} />{changeMenu}</div>
         {careerStatus}
         {running
-          ? <div className="flex flex-wrap items-center gap-3"><p role="status" className="text-sm text-violet-100">Writing your General Q&A… this takes a few minutes.</p>
-            <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>
+          ? writingNotice
           : !readOnly && canGenerate && <div className="space-y-1.5">
             <button type="button" className={primaryButton} onClick={() => { void generate(false); }}>Generate General Q&A</button>
             <p className="text-xs text-white/60">Writes answers to the questions almost every interview asks, from this career data. Takes a few minutes.</p>
@@ -446,8 +453,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
         {careerStatus}
         {differentCareer && !running && <p role="note" className="flex flex-wrap items-center gap-2 text-xs text-white/60">These questions were written from different career data than the one selected.
           {canGenerate && <button id={REWRITE_NOTICE_ID} type="button" className={buttonClass} onClick={() => setConfirmingRewrite(true)}>Write again</button>}</p>}
-        {running && <div className="flex flex-wrap items-center gap-3"><p role="status" className="text-sm text-violet-100">Writing your General Q&A… this takes a few minutes.</p>
-          <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>}
+        {running && writingNotice}
       </div>}
 
       {result && !running && <div className="space-y-1" aria-live="polite">
@@ -500,15 +506,13 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
 
     <ClearAll label="General Q&A" count={cards.length} open={confirmingClear} onClosed={closeClear} onClear={() => mutate('clear', 'foundation')}
       consequence="General Q&A is shared, so the cards go from every interview. Generate writes it again." />
-    {confirmingRewrite && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) closeRewrite(); }} onKeyDown={event => { if (event.key === 'Escape') closeRewrite(); }}>
-      <div role="alertdialog" aria-modal="true" aria-label="Write General Q&A again" className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">
-        <p className="text-sm font-semibold">Write General Q&A again?</p>
-        <p className="text-white/70">All {cards.length} questions are replaced, including ones you edited or added. Practice counts stay with questions that come back with the same wording. Your current cards stay until the new set is ready.</p>
-        <div className="flex justify-end gap-2">
-          <button type="button" autoFocus className={buttonClass} onClick={closeRewrite}>Cancel</button>
-          <button type="button" className="rounded-md border border-violet-300/40 bg-violet-500/25 px-2 py-1 text-xs text-violet-50 hover:bg-violet-500/35 focus-visible:outline-2 focus-visible:outline-violet-300" onClick={() => { void generate(true); }}>Write again</button>
-        </div>
+    {confirmingRewrite && <ConfirmDialog label="Write General Q&A again" onClose={closeRewrite}>
+      <p className="text-sm font-semibold">Write General Q&A again?</p>
+      <p className="text-white/70">All {cards.length} questions are replaced, including ones you edited or added. Practice counts stay with questions that come back with the same wording. Your current cards stay until the new set is ready.</p>
+      <div className="flex justify-end gap-2">
+        <button type="button" autoFocus className={buttonClass} onClick={closeRewrite}>Cancel</button>
+        <button type="button" className="rounded-md border border-violet-300/40 bg-violet-500/25 px-2 py-1 text-xs text-violet-50 hover:bg-violet-500/35 focus-visible:outline-2 focus-visible:outline-violet-300" onClick={() => { void generate(true); }}>Write again</button>
       </div>
-    </div>}
+    </ConfirmDialog>}
   </section>;
 }

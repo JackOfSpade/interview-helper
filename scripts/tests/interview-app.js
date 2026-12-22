@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createQuitGate } from '../../electron/interviewApp/quitGate.js';
 import { interviewAppDataRoots } from '../../electron/interviewApp/dataRoots.js';
 import { STATE_SAVED_NOW_CHANNEL, STATE_SAVE_NOW_CHANNEL, createInterviewSessionStore, decodeInterviewStateFile, encodeInterviewStateFile, normalizeInterviewSessionsState, saveWindowStateNow } from '../../electron/interviewApp/sessionStore.js';
 import { chosenAppliedJobsRoot, createApplicationFolderRegistry, listApplicationFolders } from '../../electron/ipc/interviewApplicationFolders.js';
 import {
-  CAREER_CONVERSIONS_DIR, createCareerFileConversionService, createCareerFileReader, registerCareerConversionHandlers, validateConvertArgs,
+  createCareerFileConversionService, createCareerFileReader, registerCareerConversionHandlers, validateConvertArgs,
 } from '../../electron/interviewApp/careerFileConversion.js';
-import { addInterview, emptyInterviewData, interviewRunIds, interviewTitle, patchInterview, removeInterview } from '../../src/interview-app/sessions.js';
+import { CAREER_CONVERSION_DIR } from '../../electron/ipc/careerFileToText.js';
+import { addInterview, emptyInterviewData, interviewTitle, patchInterview, removeInterview } from '../../src/interview-app/sessions.js';
 import { BUILD_TARGETS, buildTargetFromArgv, packagingLockPath, selectBuildTarget, signBundledHelpers } from '../build-macos.mjs';
 
 const repoFile = relative => new URL(`../../${relative}`, import.meta.url);
@@ -23,6 +25,15 @@ async function withTempDir(fn) {
 const SNAPSHOT = 'a'.repeat(64);
 
 const tests = [
+  {
+    name: 'interview app: a long interview list is stored whole, the newest included',
+    run() {
+      const sessions = Array.from({ length: 230 }, (_, index) => ({ id: `interview-${index}`, title: `Interview ${index}`, createdAt: index, data: {} }));
+      const stored = normalizeInterviewSessionsState({ sessions, selectedId: 'interview-229' });
+      assert.equal(stored.sessions.length, 230);
+      assert.equal(stored.selectedId, 'interview-229');
+    },
+  },
   {
     name: 'interview app: profile and shared data folders are separate and overridable only by absolute paths',
     run() {
@@ -114,6 +125,25 @@ const tests = [
     },
   },
   {
+    name: 'interview app: a second quit while the first is still saving is held too',
+    run() {
+      let runs = 0;
+      const gate = createQuitGate(() => { runs += 1; });
+      assert.equal(gate.quitting, false);
+      for (const attempt of [1, 2, 3]) {
+        let held = false;
+        gate.beforeQuit({ preventDefault: () => { held = true; } });
+        assert(held, `quit ${attempt} must be held`);
+      }
+      assert.equal(runs, 1);
+      assert.equal(gate.quitting, true);
+      // The app registers the gate itself, and its windows stay open while it saves.
+      const main = read('electron/interviewApp/main.js');
+      assert.match(main, /app\.on\('before-quit', quitGate\.beforeQuit\)/u);
+      assert.match(main, /event\.preventDefault\(\);\n {4}if \(quitGate\.quitting\) return;/u);
+    },
+  },
+  {
     name: 'interview app: closing waits for the window to send its newest state, and never hangs on a window that cannot answer',
     async run() {
       const listeners = new Set();
@@ -186,12 +216,6 @@ const tests = [
       assert.equal(patchInterview(patched, 'missing', { x: 1 }), patched, 'a patch for a deleted interview changes nothing');
       const removed = removeInterview({ ...patched, selectedId: 'node-5e19' }, 'node-5e19');
       assert.deepEqual([removed.sessions.length, removed.selectedId], [1, 'here']);
-      assert.deepEqual(interviewRunIds({
-        interviewHelperCareerCompilation: { manualAiRunId: 'interview-helper:compile:1' },
-        interviewHelperPreparationRunId: 'interview-helper:prepare:2',
-        interviewHelperManualAiCleanup: { runId: 'interview-helper:prepare:2' },
-        interviewHelperManualAiRetirementReceipts: [{ runId: 'interview-helper:compile:3' }, { runId: 'bad id' }],
-      }), ['interview-helper:compile:1', 'interview-helper:prepare:2', 'interview-helper:compile:3']);
     },
   },
   {
@@ -314,7 +338,7 @@ const tests = [
           readWithAi: async () => 'unused',
           convert: async ({ filePaths, userDataPath, readWithAi }) => {
             seen.push({ names: filePaths.map(file => path.basename(file)), userDataPath, hasReader: typeof readWithAi === 'function' });
-            const dir = path.join(fs.realpathSync(userDataPath), CAREER_CONVERSIONS_DIR, 'abc123');
+            const dir = path.join(fs.realpathSync(userDataPath), CAREER_CONVERSION_DIR, 'abc123');
             return { files: filePaths.map(file => {
               const name = path.basename(file);
               if (name === 'notes.txt') return { ok: true, method: 'original', textPath: file, textName: name };
@@ -324,7 +348,7 @@ const tests = [
           },
         });
         const root = await service.conversionsRoot();
-        assert.equal(path.basename(root), CAREER_CONVERSIONS_DIR);
+        assert.equal(path.basename(root), CAREER_CONVERSION_DIR);
         assert.deepEqual(registered, [root], 'the private folder is registered as the one allowed converted input root');
         assert.equal((await fs.promises.stat(root)).mode & 0o777, 0o700);
         await fs.promises.mkdir(path.join(root, 'abc123')); await fs.promises.writeFile(path.join(root, 'abc123', 'resume.pdf.txt'), 'Jane Doe\nEngineer\n');
@@ -366,7 +390,7 @@ const tests = [
         // A symlink planted in place of the folder is refused.
         const other = path.join(data, 'other'); await fs.promises.mkdir(other);
         const data2 = path.join(data, 'data2'); await fs.promises.mkdir(data2);
-        await fs.promises.symlink(other, path.join(data2, CAREER_CONVERSIONS_DIR));
+        await fs.promises.symlink(other, path.join(data2, CAREER_CONVERSION_DIR));
         await assert.rejects(createCareerFileConversionService({ dataRoot: data2 }).conversionsRoot(), /unsafe/u);
       });
     },

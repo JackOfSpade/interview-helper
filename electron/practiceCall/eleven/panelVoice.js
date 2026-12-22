@@ -309,7 +309,6 @@ export function createPanelVoiceFactory({
       }
       forward(segment, data);
     }
-    // The segment's audio is over: what is left of its head plays alone, its tail goes to the next segment.
     // Where the segment's speech really ends within `pending`: the last 20 ms window that is above the
     // segment's own level threshold, refined to the last loud sample. 0 when the held part is all silence.
     function speechEndSample(segment, pending) {
@@ -332,6 +331,7 @@ export function createPanelVoiceFactory({
       const tail = fadeOutTail(Buffer.from(pending.subarray(start * 2, end * 2)), rate);
       return { full: pending, head: pending.subarray(0, start * 2), tail, dropped: pending.length - end * 2, rate };
     }
+    // The segment's audio is over: what is left of its head plays alone, its tail goes to the next segment.
     function endSegment(segment) {
       closeQuietWindow(); // the segment's last part window counts as it is: what follows starts a new one
       if (segment.lead) leadScan(segment, true); // an interrupter with no speech at all plays whole

@@ -16,10 +16,10 @@
 import crypto from 'node:crypto';
 import { execFile as nodeExecFile } from 'node:child_process';
 
-export const PARALLEL_MCP_URL = 'https://mcp.parallel.ai/mcp';
-export const PARALLEL_REST_URL = 'https://api.parallel.ai';
+const PARALLEL_MCP_URL = 'https://mcp.parallel.ai/mcp';
+const PARALLEL_REST_URL = 'https://api.parallel.ai';
 // Optional: a Parallel API key from platform.parallel.ai. With one the plain calls use the REST API; without one the anonymous MCP is used.
-export const PARALLEL_KEYCHAIN_SERVICE = 'infinite-canvas-parallel-api-key';
+const PARALLEL_KEYCHAIN_SERVICE = 'infinite-canvas-parallel-api-key';
 const SECURITY_BIN = '/usr/bin/security';
 // The six research tools the server offers (tools/list, 2026-11-14: the same six with and without
 // an API key). send_feedback is deliberately absent: it files a report with a third party.
@@ -40,42 +40,22 @@ export const PARALLEL_EXHAUSTED_CODE = 'PARALLEL_SEARCH_EXHAUSTED';
 export function parallelExhaustedError() {
   return Object.assign(new Error('Parallel Search is out of usage. Research is paused.'), { code: PARALLEL_EXHAUSTED_CODE });
 }
-const PLAIN_LEADS = 4;
-const QUERY_WORDS = 6;
 const SEARCH_TIMEOUT_MS = 20_000;
 const COOLDOWN_MS = 10 * 60_000;
 // Limit wording. Deliberately not a bare "exceeded", which also appears in unrelated timeouts.
 const LIMIT_WORDS = /rate[\s_-]*limit|quota|too many requests|usage limit|limit (?:reached|exceeded)/iu;
 // Seen 2026-11-14 as a JSON-RPC error (code -32000): "You've hit the free-tier rate limit for Parallel MCP. ..."
-export const PARALLEL_LIMIT_NOTICE = 'Parallel Search is out of usage (rate limit or credits), so web research is paused and queued work is kept. Add credits or an API key at platform.parallel.ai (Keychain item infinite-canvas-parallel-api-key), then press Resume; it also tries again every 10 minutes.';
-export const PARALLEL_KEY_NOTICE = 'The Parallel API key in the Keychain item infinite-canvas-parallel-api-key was rejected, so research is using the free anonymous Parallel search. Replace the key (platform.parallel.ai). It tries the key again in about 10 minutes.';
+const PARALLEL_LIMIT_NOTICE = 'Parallel Search is out of usage (rate limit or credits), so web research is paused and queued work is kept. Add credits or an API key at platform.parallel.ai (Keychain item infinite-canvas-parallel-api-key), then press Resume; it also tries again every 10 minutes.';
+const PARALLEL_KEY_NOTICE = 'The Parallel API key in the Keychain item infinite-canvas-parallel-api-key was rejected, so research is using the free anonymous Parallel search. Replace the key (platform.parallel.ai). It tries the key again in about 10 minutes.';
 let blockedUntil = 0;
 let keyRejectedUntil = 0;
 // Parallel uses this id for its free-tier rate limiting. One per app run, never derived from the user.
 const SESSION_ID = crypto.randomBytes(16).toString('hex');
 
-// Job boards and aggregators that only mirror an employer's posting. A plain lead list
-// drops them; the employer site or its applicant system is what the lookup is after.
-const MIRROR_DOMAINS = Object.freeze([
-  'linkedin.com', 'indeed.com', 'glassdoor.com', 'glassdoor.ca', 'ziprecruiter.com', 'monster.com', 'simplyhired.com',
-  'talent.com', 'jooble.org', 'builtin.com', 'wellfound.com', 'dice.com', 'careerbuilder.com', 'jobgether.com',
-  'remoterocketship.com', 'levels.fyi', 'otta.com', 'welcometothejungle.com', 'bebee.com', 'jobrapido.com', 'adzuna.com',
-  'adzuna.ca', 'workopolis.com', 'eluta.ca', 'jobbank.gc.ca', 'himalayas.app', 'remotive.com', 'weworkremotely.com',
-  'jobleads.com', 'lensa.com', 'tealhq.com', 'hiring.cafe', 'startup.jobs', 'workatastartup.com', 'jobs.google.com',
-  'learn4good.com', 'jobilize.com', 'careerjet.com', 'careerjet.ca', 'recruit.net', 'trabajo.org', 'whatjobs.com',
-  'theladders.com', 'applymaster.ai', 'jobright.ai', 'teal.com',
-]);
-
-/** True for a known job board or aggregator domain (or a subdomain of one), never for an employer site. */
-export function isMirrorHost(hostname) {
-  const host = String(hostname ?? '').toLowerCase().replace(/\.$/u, '');
-  return MIRROR_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`));
-}
-
 /** True while Parallel is being left alone after a limit signal. */
 export function parallelBlocked(now = Date.now()) { return now < blockedUntil; }
 /** True while a rejected API key is being left unused. */
-export function parallelKeyRejected(now = Date.now()) { return now < keyRejectedUntil; }
+function parallelKeyRejected(now = Date.now()) { return now < keyRejectedUntil; }
 /** The dock line while Parallel is blocked or its key was rejected, or null. */
 export function parallelSearchNotice(now = Date.now()) {
   if (parallelBlocked(now)) return PARALLEL_LIMIT_NOTICE;
@@ -198,35 +178,6 @@ async function callParallel({ tool, args, restPath, restBody, key = '', ...optio
   return callTool({ name: tool, args, ...options });
 }
 
-const firstWords = (text, count) => String(text ?? '').trim().split(/\s+/u).filter(Boolean).slice(0, count).join(' ');
-
-/**
- * Up to 4 employer-side https links for one research member, from a plain Parallel search:
- * no AI. Mirror job boards are dropped. Any failure returns [] (the AI lookups still run).
- */
-export async function parallelPlainLeads({ member, key = '', fetch: fetchImpl = globalThis.fetch, signal, now } = {}) {
-  const title = String(member?.title ?? '').trim();
-  const poster = String(member?.poster ?? '').trim();
-  if (!title) return [];
-  const heading = firstWords(title, QUERY_WORDS);
-  const search = {
-    objective: `Find the employer's own job posting page for "${title}"${poster ? ` at ${poster}` : ''}, on the employer's careers site or its applicant system.`,
-    search_queries: [`${heading} ${poster} job posting`.trim(), `${poster} careers ${heading}`.trim()],
-  };
-  const body = await callParallel({
-    tool: 'web_search', args: search, restPath: '/v1/search', restBody: { ...search, mode: 'fast' }, key, fetch: fetchImpl, signal, now,
-  });
-  const leads = [];
-  for (const result of Array.isArray(body?.results) ? body.results : []) {
-    let url;
-    try { url = new URL(String(result?.url ?? '')); } catch { continue; }
-    if (url.protocol !== 'https:' || url.username || url.password || isMirrorHost(url.hostname)) continue;
-    if (!leads.includes(url.href)) leads.push(url.href);
-    if (leads.length >= PLAIN_LEADS) break;
-  }
-  return leads;
-}
-
 /**
  * Images on the web for a shared screen, from Parallel's image search: [{ title, imageUrl, pageUrl, width, height }],
  * best first, or [] on any failure. No AI. Signed in with the key it runs Parallel's "advanced" mode (better
@@ -253,7 +204,7 @@ export async function parallelImageSearch({ objective, queries = [], key = '', f
 }
 
 /** Newest page copy the reader accepts: an older one is a stored copy, not a read. */
-export const PARALLEL_EXTRACT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+const PARALLEL_EXTRACT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 const pageMs = value => { if (typeof value !== 'string' || !value.trim()) return null; const ms = Date.parse(value); return Number.isFinite(ms) ? ms : null; };
 
 /**

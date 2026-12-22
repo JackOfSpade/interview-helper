@@ -35,7 +35,7 @@ const greetingFor = firstName => `Hi, I'm ${firstName}. Thanks for making the ti
 
 // ---------------------------------------------------------------- harness
 
-const state = { key: '', args: null };
+const state = { key: '' };
 const results = [];
 
 const pad = (value, width) => String(value ?? '').padEnd(width).slice(0, width);
@@ -127,9 +127,7 @@ function chiSquarePValue(statistic, df) {
 
 // The app keeps no name lists: the call planner writes each person's name to fit the voice. This probe only reports
 // the accent a name would have to fit, and greets with a stand-in first name.
-function expectedNames({ accent }) {
-  return { key: String(accent ?? '').trim().toLowerCase() || 'unknown' };
-}
+const accentKey = accent => String(accent ?? '').trim().toLowerCase() || 'unknown';
 
 // A voice has no name: the planner writes one when it plans a call. The probe's prompts and greetings use this one.
 const STAND_IN_NAME = 'Morgan Reyes';
@@ -280,8 +278,7 @@ async function step3Pool({ key }) {
   for (const voice of pool) split[normalizeGender(voice.gender)] += 1;
   console.log(`size=${pool.length} gender split=male=${split.male} female=${split.female} neutral=${split.neutral}`);
   for (const voice of pool) {
-    const names = expectedNames({ accent: voice.accent, gender: voice.gender });
-    console.log(`${pad(voice.voiceName || '-', 30)} ${pad(voice.gender || '-', 10)} ${pad(voice.accent || '-', 20)} -> ${names.key}`);
+    console.log(`${pad(voice.voiceName || '-', 30)} ${pad(voice.gender || '-', 10)} ${pad(voice.accent || '-', 20)} -> ${accentKey(voice.accent)}`);
   }
   return pool;
 }
@@ -355,7 +352,7 @@ async function step4Draws({ pool, draws, seed }) {
       voice,
       picks,
       share: total ? picks / total : 0,
-      key: expectedNames({ accent: voice.accent, gender: voice.gender }).key,
+      key: accentKey(voice.accent),
     };
   });
   const df = voiceCount - 1;
@@ -644,7 +641,7 @@ async function step9FullLibraryDraw({ key, args }) {
   }
   // The draw is library-only, so every pick in this step is a library pick.
   const genders = picks.map(pick => normalizeGender(pick.voice?.gender));
-  const accents = picks.map(pick => String(pick.voice?.accent ?? '').trim().toLowerCase() || 'unknown');
+  const accents = picks.map(pick => accentKey(pick.voice?.accent));
   console.log(`libraryTotal=${libraryTotal ?? 'n/a'} split=library:${picks.length} gender=${tally(genders)}`);
   console.log(`top accents: ${topEntries(accents, 6)}`);
   for (const pick of picks) {
@@ -775,7 +772,6 @@ async function main() {
     console.error(`argument error: ${error.message}`);
     return 2;
   }
-  state.args = args;
   console.log(`persona-e2e: draws=${args.draws} seed=${args.seed} speak=${args.speakAll ? 'all' : args.speak} `
     + `libraryDraws=${args.libraryDraws} out=${args.out}`);
 

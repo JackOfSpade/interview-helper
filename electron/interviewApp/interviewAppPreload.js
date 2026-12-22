@@ -1,9 +1,8 @@
 // CommonJS preload for the main window of the standalone Interview Helper app.
 //
-// It exposes `window.electronAPI` with the same method names the shared
-// Interview Helper components already call in Infinite Canvas, limited to what
-// this app's main process registers, plus `window.interviewAppAPI` for the
-// things the canvas used to provide (saved state, file and folder choosers).
+// It exposes `window.electronAPI` for career data, preparation, Q&A, practice calls
+// and Claude's progress, and `window.interviewAppAPI` for the app itself (saved
+// state, file and folder choosers, settings, bug reports).
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function createListener(channel) {
@@ -24,7 +23,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Applications and preparation
   listInterviewApplicationFolders: (args) => {
     const { nodeId } = args || {};
-    return ipcRenderer.invoke('list-interview-application-folders', { nodeId, canvasFilePath: null });
+    return ipcRenderer.invoke('list-interview-application-folders', { nodeId });
   },
   selectInterviewApplicationFolder: (args) => {
     const { nodeId, token } = args || {};
@@ -153,30 +152,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openPracticeReplay: ({ nodeId, callId }) => ipcRenderer.invoke('practice-call:open-replay', { nodeId, callId }),
   listPracticeCalls: ({ nodeId }) => ipcRenderer.invoke('practice-call:list', { nodeId }),
 
-  // Claude worker: progress, pause and accounts
-  onNonApiAiRequest: createListener('non-api-ai-request'),
-  onNonApiAiSettled: createListener('non-api-ai-settled'),
-  replayPendingNonApiAiRequests: () => ipcRenderer.invoke('replay-pending-non-api-ai-requests'),
-  cancelNonApiAiRequest: requestId => ipcRenderer.invoke('cancel-non-api-ai-request', { requestId }),
-  completeNonApiAiRun: runId => ipcRenderer.invoke('complete-non-api-ai-run', { runId }),
-  completeNonApiAiRuns: runIds => ipcRenderer.invoke('complete-non-api-ai-runs', { runIds }),
+  // Claude: progress, pause and accounts
   getClaudeTaskStatus: () => ipcRenderer.invoke('get-claude-task-status'),
   getClaudeTaskActivity: () => ipcRenderer.invoke('get-claude-task-activity'),
   onClaudeTaskActivity: createListener('claude-task:activity'),
   holdClaude: key => ipcRenderer.invoke('claude-pause:hold', { key }),
   releaseClaude: key => ipcRenderer.invoke('claude-pause:release', { key }),
   drainClaude: key => ipcRenderer.invoke('claude-pause:drain', { key }),
-  stopRunningClaude: key => ipcRenderer.invoke('claude-pause:stop-running', { key }),
   resumeClaudeUsageNow: () => ipcRenderer.invoke('claude-usage:resume-now'),
-  listClaudeAccounts: () => ipcRenderer.invoke('claude-accounts:list'),
   addClaudeAccount: () => ipcRenderer.invoke('claude-accounts:add'),
-  removeClaudeAccount: id => ipcRenderer.invoke('claude-accounts:remove', { id }),
   cancelClaudeAccountLogin: () => ipcRenderer.invoke('claude-accounts:cancel-login'),
 
-  cancelNodeTask: (nodeId, cause = null, manualAiRunIds = []) => ipcRenderer.send('cancel-node-task', nodeId, cause, manualAiRunIds),
-  cancelNodeTaskAndWait: (nodeId, cause = null, manualAiRunIds = []) => ipcRenderer.invoke('cancel-node-task-and-wait', {
-    nodeId, cause, manualAiRunIds,
-  }),
+  cancelNodeTask: (nodeId, cause = null) => ipcRenderer.send('cancel-node-task', nodeId, cause),
+  cancelNodeTaskAndWait: (nodeId, cause = null) => ipcRenderer.invoke('cancel-node-task-and-wait', { nodeId, cause }),
 });
 
 contextBridge.exposeInMainWorld('interviewAppAPI', Object.freeze({

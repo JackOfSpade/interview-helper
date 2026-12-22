@@ -5,7 +5,7 @@ import { CHAT_MAX_IMAGES, pastedImageFiles, prepareChatImage } from './chatImage
 
 export const CHAT_MAX_LENGTH = 2000;
 // The counter only appears when the end of the limit is near.
-export const CHAT_COUNTER_FROM = 1800;
+const CHAT_COUNTER_FROM = 1800;
 
 // The engine lets the typing flag lapse 6 s after the last report, so a long pause mid-message re-reports sooner.
 export const TYPING_REFRESH_MS = 3000;

@@ -4,8 +4,13 @@
 // entry. Usage from the repository root (or `npm run test:unit`):
 // node --import ./scripts/test-stubs/register.mjs scripts/run-tests.mjs
 // TEST_SUITES=a,b (suite names without .js) runs only those suites.
+// Suites run in parallel, one child process each; TEST_WORKERS sets how many at
+// once, and TEST_WORKERS=1 runs them all one after another in this process.
 import './test-stubs/register.mjs';
+import { fork } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { blockUnexpectedNetworkRequest } from './test-stubs/networkGuard.mjs';
 
 // Match the unit runner's no-provider-network boundary. Browser e2e tests use
@@ -20,12 +25,17 @@ process.on('exit', () => {
   process.stderr.write('[TESTS] Exited before the summary; the run failed.\n');
 });
 
-function configuredTimeout() {
-  const value = process.env.TEST_TIMEOUT_MS;
-  if (value === undefined) return 30_000;
-  const timeout = Number(value);
-  if (!Number.isSafeInteger(timeout) || timeout < 1) throw new Error('TEST_TIMEOUT_MS must be a positive integer.');
-  return timeout;
+// The render and service suites wait more than they compute, but more workers
+// than this push their timing tests toward the watchdog on a busy machine.
+const MAX_WORKERS = 6;
+const testDirectory = new URL('./tests/', import.meta.url);
+
+function positiveInteger(name, fallback) {
+  const value = process.env[name];
+  if (value === undefined) return fallback;
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error(`${name} must be a positive integer.`);
+  return number;
 }
 
 async function runWithWatchdog(test, timeoutMs) {
@@ -41,56 +51,141 @@ async function runWithWatchdog(test, timeoutMs) {
   }
 }
 
-// TEST_SUITES=practice-call-audio,practice-call-service runs only those suites (names without .js).
-const onlySuites = process.env.TEST_SUITES
-  ? new Set(process.env.TEST_SUITES.split(',').map(name => name.trim().replace(/\.js$/u, '')).filter(Boolean))
-  : null;
+/** Runs one suite in this process. `names` holds the test names already taken; `onTest` hears each result. */
+async function runSuite(file, { timeoutMs, names, onTest = () => {} }) {
+  let tests;
+  try {
+    tests = (await import(new URL(file, testDirectory))).default;
+    if (!Array.isArray(tests) || !tests.length) throw new Error('Suite must default-export a nonempty test array.');
+  } catch (error) {
+    console.error(`FAIL ${file} (suite load):`, error.stack || error.message);
+    onTest(null, false);
+    return { passed: 0, failed: 1 };
+  }
+  let passed = 0;
+  for (const test of tests) {
+    try {
+      if (!test || typeof test.name !== 'string' || !test.name || typeof test.run !== 'function') throw new Error('Invalid test declaration.');
+      if (names.has(test.name)) throw new Error(`Duplicate test name: ${test.name}`);
+      names.add(test.name);
+      const details = await runWithWatchdog(test, /e2e/u.test(file) ? Math.max(timeoutMs, 180_000) : timeoutMs);
+      passed += 1;
+      onTest(test.name, true);
+      if (process.env.TEST_VERBOSE === '1') console.log(`PASS ${test.name}`, details ? JSON.stringify(details) : '');
+    } catch (error) {
+      onTest(test?.name || null, false);
+      console.error(`FAIL ${file} :: ${test?.name || '(unnamed test)'}:`, error.stack || error.message);
+    }
+  }
+  console.log(`${passed === tests.length ? 'PASS' : 'FAIL'} ${file} (${passed}/${tests.length} tests)`);
+  return { passed, failed: tests.length - passed };
+}
 
-async function run() {
-  const testDirectory = new URL('./tests/', import.meta.url);
+/**
+ * Runs one suite in its own process and prints its output in one block when it
+ * ends. A process that dies, or exits badly after its last test, is a failure.
+ */
+function runSuiteInChild(file, names, children) {
+  return new Promise(resolve => {
+    const child = fork(fileURLToPath(import.meta.url), ['--suite', file], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    children.add(child);
+    const output = [];
+    child.stdout.on('data', chunk => output.push([process.stdout, chunk]));
+    child.stderr.on('data', chunk => output.push([process.stderr, chunk]));
+    let passed = 0;
+    let failed = 0;
+    let done = false;
+    const duplicates = [];
+    child.on('message', message => {
+      if (message.done) { done = true; return; }
+      const duplicate = message.name !== null && names.has(message.name);
+      if (duplicate) duplicates.push(message.name);
+      else if (message.name !== null) names.add(message.name);
+      if (message.ok && !duplicate) passed += 1;
+      else failed += 1;
+    });
+    let finished = false;
+    const finish = crash => {
+      if (finished) return;
+      finished = true;
+      children.delete(child);
+      for (const [stream, chunk] of output) stream.write(chunk);
+      for (const name of duplicates) console.error(`FAIL ${file} :: ${name}: Duplicate test name: ${name}`);
+      if (crash) {
+        failed += 1;
+        console.error(`FAIL ${file} (worker ${crash}${done ? ' after its tests' : ' before its tests finished'})`);
+      }
+      resolve({ passed, failed });
+    };
+    child.on('error', error => finish(`could not run: ${error.message}`));
+    child.on('close', (code, signal) => {
+      if (signal) finish(`killed by ${signal}`);
+      else finish(done && (code === 0 || failed > 0) ? null : `exited with code ${code}`);
+    });
+  });
+}
+
+// TEST_SUITES=practice-call-audio,practice-call-service runs only those suites (names without .js).
+async function suiteFiles() {
+  const only = process.env.TEST_SUITES
+    ? new Set(process.env.TEST_SUITES.split(',').map(name => name.trim().replace(/\.js$/u, '')).filter(Boolean))
+    : null;
   const files = (await fs.readdir(testDirectory, { withFileTypes: true }))
     .filter(entry => entry.isFile() && /^[a-z].*\.js$/u.test(entry.name) && entry.name !== 'testHelpers.js')
     .map(entry => entry.name).sort()
-    .filter(name => !onlySuites || onlySuites.has(name.replace(/\.js$/u, '')));
-  if (!files.length) throw new Error(onlySuites ? `No suite matches TEST_SUITES=${process.env.TEST_SUITES}.` : 'No test suites were discovered.');
-  const timeoutMs = configuredTimeout();
+    .filter(name => !only || only.has(name.replace(/\.js$/u, '')));
+  if (!files.length) throw new Error(only ? `No suite matches TEST_SUITES=${process.env.TEST_SUITES}.` : 'No test suites were discovered.');
+  return files;
+}
+
+// Largest first: the big suites are mostly the slow ones, and starting them late leaves workers idle at the end.
+async function largestFirst(files) {
+  const sized = await Promise.all(files.map(async file => ({ file, size: (await fs.stat(new URL(file, testDirectory))).size })));
+  return sized.sort((a, b) => b.size - a.size).map(entry => entry.file);
+}
+
+async function runAll() {
+  const files = await suiteFiles();
+  const timeoutMs = positiveInteger('TEST_TIMEOUT_MS', 30_000);
+  const workers = Math.min(files.length,
+    positiveInteger('TEST_WORKERS', Math.max(1, Math.min(MAX_WORKERS, Math.floor(os.availableParallelism() / 2)))));
+  const names = new Set();
   let passed = 0;
   let failed = 0;
-  const names = new Set();
-  console.log(`[TESTS] ${files.length} suites`);
-  for (const file of files) {
-    let tests;
-    try {
-      tests = (await import(new URL(file, testDirectory))).default;
-      if (!Array.isArray(tests) || !tests.length) throw new Error('Suite must default-export a nonempty test array.');
-    } catch (error) {
-      failed += 1;
-      console.error(`FAIL ${file} (suite load):`, error.stack || error.message);
-      continue;
-    }
-    let groupPassed = 0;
-    for (const test of tests) {
-      try {
-        if (!test || typeof test.name !== 'string' || !test.name || typeof test.run !== 'function') throw new Error('Invalid test declaration.');
-        if (names.has(test.name)) throw new Error(`Duplicate test name: ${test.name}`);
-        names.add(test.name);
-        const details = await runWithWatchdog(test, /e2e/u.test(file) ? Math.max(timeoutMs, 180_000) : timeoutMs);
-        passed += 1;
-        groupPassed += 1;
-        if (process.env.TEST_VERBOSE === '1') console.log(`PASS ${test.name}`, details ? JSON.stringify(details) : '');
-      } catch (error) {
-        failed += 1;
-        console.error(`FAIL ${file} :: ${test?.name || '(unnamed test)'}:`, error.stack || error.message);
-      }
-    }
-    console.log(`${groupPassed === tests.length ? 'PASS' : 'FAIL'} ${file} (${groupPassed}/${tests.length} tests)`);
+  const add = result => { passed += result.passed; failed += result.failed; };
+  console.log(`[TESTS] ${files.length} suites${workers > 1 ? `, ${workers} at a time` : ''}`);
+  if (workers === 1) {
+    for (const file of files) add(await runSuite(file, { timeoutMs, names }));
+  } else {
+    const children = new Set();
+    const killChildren = () => { for (const child of children) child.kill('SIGKILL'); };
+    process.once('exit', killChildren);
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { killChildren(); process.exit(1); });
+    const queue = await largestFirst(files);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (queue.length) add(await runSuiteInChild(queue.shift(), names, children));
+    }));
   }
   console.log(`[TESTS] ${passed} passed, ${failed} failed across ${files.length} suites`);
   summaryPrinted = true;
   process.exitCode = failed ? 1 : 0;
 }
 
-run().catch(error => {
+/** The child side of runSuiteInChild: one suite, each result sent to the parent. */
+async function runChild(file) {
+  const { failed } = await runSuite(file, {
+    timeoutMs: positiveInteger('TEST_TIMEOUT_MS', 30_000),
+    names: new Set(),
+    onTest: (name, ok) => process.send({ name, ok }),
+  });
+  summaryPrinted = true;
+  process.exitCode = failed ? 1 : 0;
+  // The open channel would keep the process alive.
+  process.send({ done: true }, () => process.disconnect());
+}
+
+const childSuite = process.argv[2] === '--suite' && process.send ? process.argv[3] : null;
+(childSuite ? runChild(childSuite) : runAll()).catch(error => {
   console.error('[TESTS] Fatal error:', error.stack || error.message);
-  process.exitCode = 1;
+  process.exit(1);
 });

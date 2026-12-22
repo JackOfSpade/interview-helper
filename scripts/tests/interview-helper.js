@@ -292,7 +292,6 @@ export default [
       const fresh = { data: emptyInterviewData() };
       assert(fresh.data.interviewHelperSourceNodeId === null
         && fresh.data.interviewHelperSourceSnapshotId === null
-        && fresh.data.interviewHelperManualAiCleanup === null
         && !('interviewHelperLockedPlan' in fresh.data)
         && !('interviewHelperCurrentStep' in fresh.data),
       'a fresh interview must start without a source pin or the removed cue card rail fields');

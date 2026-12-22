@@ -37,7 +37,6 @@ const practiceCallAPI = Object.freeze({
   cancelCallBack: () => invoke('cancel-call-back'),
   leave: () => invoke('leave'),
   chooseFeedback: wants => invoke('choose-feedback', booleanArg(wants, 'chooseFeedback')),
-  hangUp: options => invoke('hang-up', { feedback: options?.feedback !== false }),
   setMuted: muted => invoke('set-muted', booleanArg(muted, 'setMuted')),
   // generated: the text came from Suggest a reply (it does not count as practising a question).
   sendChat: (text, options) => {

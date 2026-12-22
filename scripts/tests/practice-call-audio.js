@@ -106,6 +106,20 @@ const int16Pcm = (samples, amplitude) => {
 };
 
 export default [
+  { name: 'practice ear: closing while the recording is still opening closes it, and the pending check answers neutrally', async run() {
+    let release;
+    let closed = 0;
+    const ear = createPracticeEar({
+      candidatePath: '/nowhere/candidate.wav',
+      wavOpen: async () => () => new Promise(resolve => { release = () => resolve({ writtenMs: () => 1000, readMs: () => new Float32Array(16), close: () => { closed += 1; } }); }),
+    });
+    const pending = ear.endOfTurn(500);
+    await new Promise(resolve => setImmediate(resolve));
+    ear.close();
+    release();
+    assert.equal(await pending, 0.5);
+    assert.equal(closed, 1);
+  } },
   {
     name: 'practice call audio: pitch recovers synthetic sines and marks silence and noise unvoiced',
     run() {
@@ -774,15 +788,19 @@ export default [
         ear.close();
       }
       closedCount = 0;
+      let loading;
+      const loadStarted = new Promise(resolveStarted => { loading = resolveStarted; });
       const late = createPracticeEar({
         candidatePath: file,
         inference: async () => {
+          loading();
           await new Promise(resolveLoaded => setTimeout(resolveLoaded, 20));
           return { endOfTurn: async () => 0.9, tone: async () => null, close() { closedCount += 1; } };
         },
       });
       try {
         const pendingValue = late.endOfTurn(3000);
+        await loadStarted; // close() while the worker is loading (one closed earlier never loads it at all)
         late.close();
         assert.equal(await pendingValue, 0.5, 'a turn check that outlives close() answers neutrally');
         assert.equal(closedCount, 1, 'the worker that finished loading after close() was closed');
@@ -972,9 +990,10 @@ export default [
       writeWav(file, concat(sine(150, 3000), silence(300)), RATE);
       const tones = [];
       const toneCalls = [];
+      // Like the real worker, the stand-in takes the chunk's buffer, which empties every view of it here.
       const ear = createPracticeEar({
         candidatePath: file, minSpeechMs: 5000, voicedMinSpeechMs: 5000,
-        inference: async () => ({ endOfTurn: async () => 0.9, tone: async chunk => { toneCalls.push(chunk.length); return { arousal: 0.5, dominance: 0.5, valence: 0.5 }; }, close() {} }),
+        inference: async () => ({ endOfTurn: async () => 0.9, tone: async chunk => { toneCalls.push(chunk.length); structuredClone(chunk.buffer, { transfer: [chunk.buffer] }); return { arousal: 0.5, dominance: 0.5, valence: 0.5 }; }, close() {} }),
         onToneSample: sample => tones.push(sample),
       });
       try {
@@ -1218,6 +1237,47 @@ export default [
       assert.equal(one.pauseRatio, null);
       const two = baseline.relative({ speechMs: 40000, wordsPerMinute: 150, pauses: [{ startMs: 0, endMs: 900 }, { startMs: 5000, endMs: 5900 }] });
       assert.ok(two.pauseRatio >= VOICE_NOTE_THRESHOLDS.pauseRatio);
+    },
+  },
+
+  {
+    name: 'practice call audio: a trim that cannot write leaves the track whole and no partial file',
+    run() {
+      const dir = tempDir();
+      try {
+        const candidate = path.join(dir, 'candidate.wav');
+        writeWav(candidate, sine(200, 2000), RATE);
+        const before = fs.readFileSync(candidate);
+        const full = { ...fs, writeSync: (fd, buffer, offset, length, position) => {
+          if (position >= 44) throw new Error('ENOSPC');
+          return fs.writeSync(fd, buffer, offset, length, position);
+        } };
+        for (const trim of [() => trimWavStart({ paths: [candidate], startMs: 500, fs: full }), () => trimWavEnd({ paths: [candidate], endMs: 500, fs: full })]) {
+          assert.throws(trim, /ENOSPC/u);
+          assert.ok(fs.readFileSync(candidate).equals(before), 'the recording is untouched');
+          assert.deepEqual(fs.readdirSync(dir), ['candidate.wav']);
+        }
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    },
+  },
+
+  {
+    name: 'voice baseline: an unmeasured pitch, pace or loudness is neither a baseline value nor a difference',
+    run() {
+      // What prosody.js reports for a span it could measure nothing in, and for one with no word count.
+      const unmeasured = { speechMs: 0, wordsPerMinute: 0, pauses: [], pitchMedianHz: 0, pitchRangeSt: 0, loudnessDb: -120 };
+      const measured = { speechMs: 20000, wordsPerMinute: 150, pauses: [], pitchMedianHz: 140, pitchRangeSt: 6, loudnessDb: -20 };
+      const baseline = createVoiceBaseline({ minSpeechMs: 1000 });
+      baseline.add(measured);
+      baseline.add(unmeasured);
+      const snapshot = baseline.snapshot();
+      assert.deepEqual([snapshot.wordsPerMinute, snapshot.pitchMedianHz, snapshot.pitchRangeSt, snapshot.loudnessDb], [150, 140, 6, -20]);
+      const relative = baseline.relative(unmeasured);
+      assert.deepEqual([relative.rateRatio, relative.pitchRangeDeltaSt, relative.loudnessDeltaDb], [null, null, null]);
+      assert.equal(composeVoiceNote(relative), null, 'a span with no voiced sound is not "flatter than usual"');
+      const answer = callMetrics({ transcript: [{ speaker: 'candidate', text: 'a b', startMs: 0, endMs: 4000 }],
+        candidateProsody: [{ startMs: 0, endMs: 2000, ...unmeasured }], baselineSnapshot: snapshot }).answers[0];
+      assert.deepEqual([answer.pitchRangeSt, answer.pitchRangeDeltaSt, answer.loudnessDeltaDb], [null, null, null]);
     },
   },
 
