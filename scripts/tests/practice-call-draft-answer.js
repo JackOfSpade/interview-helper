@@ -187,8 +187,8 @@ test('draftCandidateAnswer sends the prompt with the signal and returns the clea
   await assert.rejects(draftCandidateAnswer({ ...CONTEXT }), /No text call/);
 });
 
-test('the stage runs on Sonnet at low effort', () => {
-  assert.deepEqual({ ...careerWritingStageProfile(DRAFT_ANSWER_STAGE) }, { model: 'sonnet', effort: 'low' });
+test('the stage runs on Opus at low effort', () => {
+  assert.deepEqual({ ...careerWritingStageProfile(DRAFT_ANSWER_STAGE) }, { model: 'opus', effort: 'low' });
 });
 
 test('work: the prompt asks for intent before each piece, never code read aloud, a test by hand and a clear finish, from where the pad stands', () => {
@@ -305,8 +305,8 @@ test('work: the prompt keeps words and typing in step: the line is about its own
   assert(props.explain.description.includes('"during": type while saying the line') && props.bridge.description.includes('without saying what it is'));
 });
 
-test('work: the stage runs on Opus at low effort', () => {
-  assert.deepEqual({ ...careerWritingStageProfile(DRAFT_WORK_STAGE) }, { model: 'opus', effort: 'low' });
+test('work: the stage runs on Sonnet at low effort', () => {
+  assert.deepEqual({ ...careerWritingStageProfile(DRAFT_WORK_STAGE) }, { model: 'sonnet', effort: 'low' });
 });
 
 export default cases;

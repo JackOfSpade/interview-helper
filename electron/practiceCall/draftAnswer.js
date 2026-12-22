@@ -4,10 +4,9 @@
  *
  * It only has to be believable enough to move the interview on, so nothing checks it against the
  * career text: the prompt tells the model to stay in character and make up plausible detail the
- * documents do not cover (a reply that said "my documents don't give me a reason" broke the call). Stage `practice-call-draft-answer` (careerWritingCore.js): Sonnet at low effort.
- * Chosen by reasoning, not measured: the person waits on it mid-call, so speed matters most, and
- * accuracy is not checked; Sonnet low already writes the call's spoken acknowledgements without
- * leaking content, and Haiku is the setting that drops supplied detail elsewhere in this app.
+ * documents do not cover (a reply that said "my documents don't give me a reason" broke the call). Stage `practice-call-draft-answer` (careerWritingCore.js): Opus at low effort,
+ * which on 2026-12-21 was both better and quicker than Sonnet at low effort (docs/ai-model-selection.md). The
+ * person waits on it mid-call, and accuracy is not checked.
  */
 import { clipText } from './clipText.js';
 

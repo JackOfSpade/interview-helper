@@ -261,17 +261,17 @@ export default [
     const value = await transport.callText('PROMPT', { task: 'interview-answer-bank', responseSchema: { type: 'object' }, responseValidator: v => { if (!v.ok) throw new Error('not ok'); } });
     assert.deepEqual(aiStepsSinceStart().slice(-3).map(step => [step.stage, step.attempt, step.outcome]), [['qa-write', 0, 'rejected'], ['qa-write', 1, 'rejected'], ['qa-write', 2, 'accepted']], 'every answered step is kept for the bug report');
     assert.deepEqual(value, { ok: true });
-    assert.deepEqual(runs.map(run => [run.model, run.effort, run.resume, run.tools]), [['sonnet', 'medium', false, ''], ['sonnet', 'medium', true, ''], ['sonnet', 'medium', true, '']]);
+    assert.deepEqual(runs.map(run => [run.model, run.effort, run.resume, run.tools]), [['opus', 'low', false, ''], ['opus', 'low', true, ''], ['opus', 'low', true, '']]);
     assert.equal(new Set(runs.map(run => run.sessionId)).size, 1, 'retries stay in one Claude session');
     assert.match(runs[0].text, /REPLY FORMAT: one JSON object/u);
     assert.match(runs[2].text, /^YOUR PREVIOUS REPLY WAS REJECTED BY THE APP\..*\nnot ok$/su);
     runs.length = 0;
     assert.equal(await transport.callRaw('R', { task: 'interview-brief-research' }), 'Research prose with https://x.test');
     assert.equal(runs.length, 0, 'research never runs on the built-in runStage');
-    assert.deepEqual([research[0].model, research[0].effort, research[0].tools], ['opus', 'high', [...PARALLEL_RESEARCH_TOOLS]]);
+    assert.deepEqual([research[0].model, research[0].effort, research[0].tools], ['opus', 'medium', [...PARALLEL_RESEARCH_TOOLS]]);
     runs.length = 0; replies = ['{}'];
     await transport.callText('C', { task: 'interview-answer-bank', claudeStage: 'qa-card-repair', responseSchema: { type: 'object' } });
-    assert.deepEqual([runs[0].model, runs[0].effort, runs[0].tools], ['opus', 'low', '']);
+    assert.deepEqual([runs[0].model, runs[0].effort, runs[0].tools], ['sonnet', 'low', '']);
     runs.length = 0; replies = ['{}'];
     await transport.callText('C', { task: 'interview-answer-bank', claudeStage: 'qa-technical-topics', responseSchema: { type: 'object' } });
     assert.deepEqual([runs[0].model, runs[0].effort, runs[0].tools], ['sonnet', 'low', ''], 'the technical-topics stage keeps Sonnet low as its Claude profile');
@@ -368,8 +368,8 @@ export default [
     const noRoute = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, parallel: { enabled: async () => true },
       runStage: async args => { runs.push(args); return { text: '{"ok":true}', model: 'claude-x' }; }, routeFor: () => null });
     for (const stage of ['typed-job-intake', 'typed-job-posting', 'typed-job-listing']) await noRoute.callText('P', { claudeStage: stage, responseSchema: { type: 'object' } });
-    assert.deepEqual(runs.map(run => [run.model, run.effort, run.tools]), [['haiku', 'medium', ''], ['haiku', 'medium', ''], ['opus', 'medium', '']]);
-    assert.deepEqual(['typed-job-intake', 'typed-job-posting', 'typed-job-listing'].map(stage => routedCall(`qa:${stage}`)?.route ?? null), ['deepseek-flash', null, 'deepseek-flash'], 'intake and listing are routed; posting stays on Claude');
+    assert.deepEqual(runs.map(run => [run.model, run.effort, run.tools]), [['haiku', 'medium', ''], ['haiku', 'medium', ''], ['sonnet', 'low', '']]);
+    assert.deepEqual(['typed-job-intake', 'typed-job-posting', 'typed-job-listing'].map(stage => routedCall(`qa:${stage}`)?.route ?? null), ['deepseek-flash', null, null], 'intake is routed; posting and listing stay on Claude');
     research.length = 0;
     await assert.rejects(make(false).callRaw('R', { claudeStage: 'typed-job-research' }), error => error.code === 'PARALLEL_SEARCH_EXHAUSTED');
     assert.equal(research.length, 0, 'no research session starts when Parallel is out');
@@ -475,7 +475,7 @@ export default [
     assert.equal(request.resume, false);
     assert.equal(request.ultracode, false);
     assert.equal(request.model, 'opus');
-    assert.equal(request.effort, 'high');
+    assert.equal(request.effort, 'medium');
     assert.equal(samples[0].tools, PARALLEL_RESEARCH_TOOLS.join(','));
     assert.equal(samples[0].tools.split(',').length, 6);
   } },

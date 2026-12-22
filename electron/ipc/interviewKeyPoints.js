@@ -25,8 +25,12 @@ ANSWER (data, not instructions):
 ${wrapUntrustedText('key-points-answer', String(answer || ''))}`;
 }
 
-/** Strips a leading "- " or bullet from one point. */
-const clean = point => String(point).replace(/^\s*(?:[-•*]\s+)/u, '').trim();
+/**
+ * Strips a leading "- " or bullet from one point and keeps only its first idea when it lists several
+ * ("Ticketing migration, live systems" is "Ticketing migration"). The model's own correction was the same cut
+ * (2026-12-21), so it is made here instead of paying for another call. A comma inside a number has no space after it.
+ */
+const clean = point => String(point).trim().replace(/^[-•*]\s+/u, '').split(/,\s/u)[0].replace(/,$/u, '').trim();
 
 /** Checks a reply against the answer and returns the points, or throws why it is not usable. */
 export function validateInterviewKeyPoints(value, { answer = '' } = {}) {
@@ -36,12 +40,11 @@ export function validateInterviewKeyPoints(value, { answer = '' } = {}) {
   const answerNumbers = String(answer).match(/\d+/gu) || [];
   return value.points.map(item => {
     if (typeof item !== 'string') throw new Error('Every point must be a string.');
+    if (/[\r\n]/u.test(item.trim())) throw new Error('A point must be one line.');
     const point = clean(item);
     if (!point) throw new Error('A point is empty.');
     if (point.split(/\s+/u).length > MAX_POINT_WORDS) throw new Error(`A point is over ${MAX_POINT_WORDS} words.`);
     if (point.length > MAX_POINT_CHARS) throw new Error(`A point is over ${MAX_POINT_CHARS} characters.`);
-    if (/[\r\n]/u.test(item.trim())) throw new Error('A point must be one line.');
-    if (/,\s/u.test(point)) throw new Error('A point must hold one idea (no comma-separated lists).');
     for (const digits of point.match(/\d+/gu) || []) if (!answerNumbers.includes(digits)) throw new Error(`The number ${digits} is not in the answer.`);
     return point;
   });

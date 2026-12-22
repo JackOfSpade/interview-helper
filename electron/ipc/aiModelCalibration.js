@@ -10,10 +10,10 @@ import path from 'node:path';
 // ids (and CALIBRATED_ON to that day); doing so clears the recalibration banner.
 export const CALIBRATED_MODELS = Object.freeze({
   haiku: 'claude-haiku-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-6',
+  opus: 'claude-opus-5-6',
 });
-export const CALIBRATED_ON = '2026-11-10';
+export const CALIBRATED_ON = '2026-12-21';
 export const MODEL_CALIBRATION_FILE = 'ai-model-calibration.json';
 const MODEL_CALIBRATION_STATUS_CHANNEL = 'ai-model-calibration:status';
 const MODEL_CALIBRATION_EVENT = 'ai-model-calibration:changed';

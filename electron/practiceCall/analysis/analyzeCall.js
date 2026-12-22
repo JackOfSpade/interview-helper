@@ -5,10 +5,8 @@ import { buildReviewPrompt, candidateAnswerKinds, pickedCards, REVIEW_LIMITS, RE
 import { prosodyByEntry } from '../audio/callMetrics.js';
 import { buildChapters } from './chapters.js';
 
-// Opus at medium effort: the review is a judgement-and-writing task like
-// qa-brief, and there is exactly one review call per practice, so it costs one
-// prompt and response rather than a batch that would need a cheaper model.
-const REVIEW_PROFILE = Object.freeze({ model: 'opus', effort: 'medium' });
+// For the call log only: the stage's own setting is `qa-practice-review` in careerWritingCore.js, and the two must match.
+const REVIEW_PROFILE = Object.freeze({ model: 'sonnet', effort: 'medium' });
 const MAX_FEEDBACK_RETRIES = 1;
 const list = value => (Array.isArray(value) ? value : []);
 const clockMs = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);

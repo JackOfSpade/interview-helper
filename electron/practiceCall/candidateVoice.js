@@ -12,9 +12,9 @@
  * Two voices are drawn for every call, one female and one male; the app setting picks which one
  * speaks, read for every line so a change applies at once.
  *
- * Stage `practice-call-candidate-voice` (careerWritingCore.js): Sonnet at low effort, chosen by
- * analogy with practice-call-draft-answer and not measured. The interviewer waits on it, so speed
- * matters most, and a wrong tag costs little.
+ * Stage `practice-call-candidate-voice` (careerWritingCore.js): Sonnet at low effort, first
+ * tested 2026-12-21 (docs/ai-model-selection.md). The interviewer waits on it, so speed matters
+ * most, and a wrong tag costs little.
  */
 
 import { clipText } from './clipText.js';

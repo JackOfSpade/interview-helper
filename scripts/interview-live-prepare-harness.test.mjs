@@ -324,7 +324,7 @@ const TAVILY_TEST_KEY_ENCODED = encodeURIComponent(TAVILY_TEST_KEY);
 const qaResearchProfile = careerWritingStageProfile('qa-research');
 
 test('the tavily research call passes the qa-research profile, Tavily tools/MCP, 24 turns and no ultracode', async () => {
-  assert.deepEqual({ ...qaResearchProfile }, { model: 'opus', effort: 'high' });
+  assert.deepEqual({ ...qaResearchProfile }, { model: 'opus', effort: 'medium' });
   const io = fakeTranscripts();
   let clock = 1_000;
   const recorder = createCallRecorder({ save: io.save, append: io.append, now: () => clock });
@@ -476,7 +476,7 @@ test('parseHarnessArgs rejects max, fable and malformed research profiles', () =
   assert.throws(() => parseResearchProfile(undefined), invalidArguments);
   assert.throws(() => parseResearchProfile('opus:max'), invalidArguments);
   // The production research profile itself stays what the app ships.
-  assert.deepEqual({ ...careerWritingStageProfile('qa-research') }, { model: 'opus', effort: 'high' });
+  assert.deepEqual({ ...careerWritingStageProfile('qa-research') }, { model: 'opus', effort: 'medium' });
 });
 
 test('the effective research profile replaces model and effort and nothing else', () => {

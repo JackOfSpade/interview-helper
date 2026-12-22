@@ -63,7 +63,7 @@ export default [
       assert.equal(calls.scribe[0].path, path.join(dir, 'candidate.wav'), 'Scribe reads the candidate track');
       assert.deepEqual(calls.metrics[0], { transcript, candidateProsody: callRecord.candidateProsody, baselineSnapshot: callRecord.voiceBaseline, pauseSpans: [] });
       assert.equal(calls.review.length, 1, 'exactly one review call');
-      assert.deepEqual(calls.review[0].profile, { model: 'opus', effort: 'medium' });
+      assert.deepEqual(calls.review[0].profile, { model: 'sonnet', effort: 'medium' });
       assert.equal(calls.review[0].schema, REVIEW_SCHEMA);
       const prompt = calls.review[0].prompt;
       for (const needle of [
