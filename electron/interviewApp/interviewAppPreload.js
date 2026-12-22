@@ -232,6 +232,13 @@ contextBridge.exposeInMainWorld('interviewAppAPI', Object.freeze({
     const { gender } = args || {};
     return ipcRenderer.invoke('interview-app:set-practice-voice', { gender });
   },
+  // What the daily check for newer AI models found.
+  getAiModelNotices: () => ipcRenderer.invoke('interview-app:get-ai-model-notices'),
+  dismissAiModelNotice: (args) => {
+    const { id } = args || {};
+    return ipcRenderer.invoke('interview-app:dismiss-ai-model-notice', { id });
+  },
+  onAiModelNoticesChanged: createListener('interview-app:ai-model-notices-changed'),
   // The App menu's Settings… (⌘,).
   onOpenSettings: createListener('interview-app:open-settings'),
   // Q&A was written (a Prepare for a job, or General Q&A, payload { scope: 'foundation' }): whichever window shows it reloads.

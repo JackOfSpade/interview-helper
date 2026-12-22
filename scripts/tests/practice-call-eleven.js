@@ -526,7 +526,7 @@ export default [
       assert.equal(options.method, 'POST');
       assert.equal(options.headers['xi-api-key'], KEY);
       const form = options.body;
-      assert.equal(form.get('model_id'), 'scribe_v2');
+      assert.equal(form.get('model_id'), 'scribe_v3');
       assert.equal(form.get('timestamps_granularity'), 'word');
       assert.equal(form.get('tag_audio_events'), 'false');
       assert.equal(form.get('no_verbatim'), 'false');

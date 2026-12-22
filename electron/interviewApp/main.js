@@ -34,6 +34,12 @@ import { attachContextMenu } from './contextMenu.js';
 import { TEXT_SIZE_CHANGED_CHANNEL, createTextSizeController, createTextSizeStore, registerTextSizeHandlers, textSizeMenuItems } from './textSize.js';
 import { createPracticeVoiceStore, practiceVoiceState, registerPracticeVoiceHandlers } from './practiceVoiceSetting.js';
 import { CANDIDATE_VOICE_GENDERS } from '../practiceCall/candidateVoice.js';
+import { createDialogueVoiceFactory } from '../practiceCall/eleven/dialogueVoice.js';
+import { readElevenLabsKey } from '../practiceCall/eleven/elevenKey.js';
+import { transcribeVerbatim } from '../practiceCall/eleven/scribe.js';
+import { createModelSelfTests } from '../practiceCall/modelSelfTests.js';
+import { createModelUpgrades, upgradingTranscriber, upgradingVoiceFactory } from '../practiceCall/modelUpgrades.js';
+import { AI_MODEL_NOTICES_CHANGED_CHANNEL, registerAiModelNoticeHandlers } from './aiModelNotices.js';
 import { parallelImageSearch, readParallelKey } from '../ipc/parallelSearch.js';
 
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, shell, systemPreferences } = electronPkg;
@@ -68,6 +74,7 @@ function isOwnRendererUrl(rawUrl) {
 
 let mainWindow = null;
 let practiceCallController = null;
+let modelUpgrades = null;
 let quitting = false;
 let sessionStore = null;
 
@@ -188,6 +195,15 @@ if (!app.requestSingleInstanceLock()) {
     registerTextSizeHandlers({ ipcMain, guarded, controller: textSize });
     practiceVoice = createPracticeVoiceStore({ filePath: path.join(roots.profile, 'practice-voice.json') });
     registerPracticeVoiceHandlers({ ipcMain, guarded, store: practiceVoice });
+    // Once a day, never while a call window is open: newer voice, transcription and on-device models.
+    const upgrades = createModelUpgrades({
+      filePath: path.join(roots.profile, 'ai-models.json'), logger,
+      readKey: () => readElevenLabsKey(), tests: createModelSelfTests(),
+      isBusy: () => Boolean(practiceCallController?.getWindow()),
+      onChange: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(AI_MODEL_NOTICES_CHANGED_CHANNEL, upgrades.notices()); },
+    });
+    modelUpgrades = upgrades;
+    registerAiModelNoticeHandlers({ ipcMain, guarded, upgrades });
     // The app menu with Settings… in its usual place, after About.
     const appMenuWithSettings = { label: app.name, submenu: [
       { role: 'about' }, { type: 'separator' },
@@ -375,6 +391,9 @@ if (!app.requestSingleInstanceLock()) {
           // A warm cut-in watcher session that decides, from the last seconds of an answer, whether the interviewer would cut in (off in the unit suites).
           watcher: true,
           candidateTagText: practiceCandidateTagText,
+          // The newest voice and transcription models that passed the app's test, with the built-in ones behind them.
+          voiceFactory: upgradingVoiceFactory(createDialogueVoiceFactory, upgrades),
+          transcribeVerbatim: upgradingTranscriber(transcribeVerbatim, upgrades),
           candidateVoiceGender: () => practiceVoice?.read(),
           // Pictures and diagrams on the prepared shared screens (off in the unit suites).
           visualPickText: practiceVisualPickText,
@@ -402,6 +421,7 @@ if (!app.requestSingleInstanceLock()) {
           },
         },
       });
+      upgrades.start();
       protocol.handle('practice-call', createReplayHandler({ store: practiceCallController.store }));
     } catch (error) {
       logger.warn(`[PracticeCall] unavailable: ${error?.message || error}`);
@@ -466,10 +486,12 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     event.preventDefault();
+    modelUpgrades?.stop();
     Promise.resolve()
       // The interview list first: the window's newest change, then every queued write.
       .then(() => saveEverythingNow(mainWindow))
       .then(() => flushNonApiAiPersistence())
+      .then(() => modelUpgrades?.settled())
       .catch(() => {})
       // A practice call in progress is saved (recording and transcript, no review) before the app goes.
       .then(() => practiceCallController?.shutdown?.())

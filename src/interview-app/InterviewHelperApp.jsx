@@ -5,6 +5,7 @@ import { InterviewHelperPanel } from './InterviewHelperPanel';
 import { BugReportDialog } from './BugReportDialog';
 import { TextSizeControl } from './TextSizeControl';
 import { SettingsDialog } from './SettingsDialog';
+import { AiModelNotices } from './AiModelNotices';
 import { installEventCapture, logEvent } from '../utils/eventLog';
 import { ClaudePauseNotice } from '../components/ClaudePauseNotice';
 import { JobRunStatusSection } from '../components/ClaudeRunStatus';
@@ -196,7 +197,7 @@ export default function InterviewHelperApp() {
     </aside>
     <main className="flex min-w-0 flex-1 flex-col">
       {notice && <p role="status" className="flex items-start gap-2 border-b border-amber-400/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-100"><span className="flex-1">{notice}</span><button type="button" className="underline" onClick={() => setNotice(null)}>Dismiss</button></p>}
-      <div className="space-y-2 px-4 pt-3 empty:hidden"><ClaudePauseNotice /><JobRunStatusSection /></div>
+      <div className="space-y-2 px-4 pt-3 empty:hidden"><ClaudePauseNotice /><AiModelNotices onError={setNotice} /><JobRunStatusSection /></div>
       <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
         <GeneralQaView sessions={state.sessions} generalCareer={state.generalCareer} onGeneralCareerChange={changeGeneralCareer} visible={generalSelected} titleOf={interviewTitle} />
         {state.sessions.map(session => <InterviewHost key={session.id} session={session} visible={!generalSelected && session.id === selectedId} commit={commit} appliedJobsFolder={state.appliedJobsFolder} onChooseAppliedJobsFolder={chooseFolder} onOpenGeneral={openGeneral} />)}

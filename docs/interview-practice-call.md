@@ -906,8 +906,16 @@ against the human transcript.
 | Apple SpeechTranscriber, on-device | 147/341 | 43% | Fails the 80% rule (the SDK has no disfluency option) |
 | ElevenLabs Scribe v2 | 311/353 | 88% | Passes; about 0.4 s per short clip; works on the ElevenLabs free tier |
 
-**Decision:** Scribe v2 is the only speech-to-text vendor supported for the
-post-call verbatim transcript. AssemblyAI and Deepgram were considered and
+**2026-12-21, Scribe v3** (the newest version, now in use): no real recordings were
+saved, so it was run through the app's own request on 16 made clips, 8 scripted
+answers read by macOS voices and by ElevenLabs voices, twice each. It kept 196 of
+196 um/uh, every false start and repeated word, every other word, and the 2.5 s
+pauses in the macOS clips; every word had a valid time. Limits: clean, scripted speech, so it says
+nothing about mumbling, noise or a poor microphone. Run folder:
+`ai-test-runs/2026-12-21-scribe-v3/`.
+
+**Decision:** ElevenLabs Scribe is the only speech-to-text vendor supported for the
+post-call verbatim transcript, on its newest version. AssemblyAI and Deepgram were considered and
 rejected, so one vendor holds both voice and transcription. Apple
 SpeechAnalyzer stays for the live in-call transcript.
 

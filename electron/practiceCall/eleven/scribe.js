@@ -6,7 +6,7 @@ import nodeFs from 'node:fs';
 import { classifyFailure, voiceError, redact } from './voiceErrors.js';
 
 export const SCRIBE_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
-export const SCRIBE_MODEL = 'scribe_v2';
+export const SCRIBE_MODEL = 'scribe_v3';
 export const TIMESTAMP_GRANULARITY = 'word';
 
 const basename = filePath => String(filePath ?? '').split(/[\\/]/).pop() || 'audio.wav';
@@ -61,9 +61,10 @@ export function wordsFromResponse(body) {
  * @param {Function} [options.fetch]
  * @param {string} options.key API key; never echoed
  * @param {object} [options.fs] node:fs compatible module
+ * @param {string} [options.modelId] another Scribe model than the built-in one (modelUpgrades.js)
  */
 export async function transcribeVerbatim({
-  path: filePath, fetch = globalThis.fetch, key, fs = nodeFs, url = SCRIBE_URL, signal,
+  path: filePath, fetch = globalThis.fetch, key, fs = nodeFs, url = SCRIBE_URL, signal, modelId = SCRIBE_MODEL,
 } = {}) {
   if (!key) throw voiceError('voice-auth', 'no ElevenLabs API key');
   const bytes = await readBytes(fs, filePath);
@@ -71,7 +72,7 @@ export async function transcribeVerbatim({
   const form = new FormData();
   const name = basename(filePath);
   form.append('file', new Blob([bytes], { type: mimeFor(filePath) }), name);
-  form.append('model_id', SCRIBE_MODEL);
+  form.append('model_id', modelId);
   form.append('timestamps_granularity', TIMESTAMP_GRANULARITY);
   form.append('tag_audio_events', 'false');
   form.append('no_verbatim', 'false');

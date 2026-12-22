@@ -71,6 +71,22 @@ A test costs mostly agent time, not model calls, so a changed call is tested onl
 | 2026-11-20 | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` (ids in each result row) | alias `deepseek-flash` / `deepseek-pro` through Offload; the exact version is not exposed | Every 2026-11-20 result below |
 | 2026-11-09 to 2026-11-19 | the same 5.5 ids | the same aliases | Results carried over from infinite-canvas, and the 2026-11-19 practice-call measurements in `callService.js` |
 
+## Models with fixed names keep themselves current (built 2026-12-21)
+
+Claude and DeepSeek move to a new version behind an alias. The practice call's other models have version numbers in their names, so the app looks for newer ones itself (`electron/practiceCall/modelUpgrades.js`, passed in from `main.js`; state in `ai-models.json` in the app's profile folder).
+
+- **When:** two minutes after the app starts and then hourly it asks whether a check is due: once a day, or 6 hours after one that could not finish. Never while a call window is open, and a model whose test ends after a call has opened is not taken.
+- **Voices** (built in: `MODEL_ID`): ElevenLabs' model list. **Transcription** (built in: `SCRIBE_MODEL`): that list leaves Scribe out, so an unknown model is asked for without any audio and the refusal names those there are.
+- **The test** (`modelSelfTests.js`, fixed made-up lines, a little ElevenLabs credit, only for a version not tried yet). Voice, three tagged lines: the words are said, the tags are not, word times arrive, and the median first audio is within 600 ms. Transcription, one macOS-spoken answer: every um/uh, a repeated word and a false start are kept, at least 90% of the words are in order, times are valid, and a 2.5 s pause shows.
+- **Passed:** used from the next line on, and a notice says so. **Failed:** not used, a notice gives the reason, and it is tested again after 14 days. Trouble with the network, the key or the credit is no verdict. A model that costs more per character than the current one is only announced.
+- **In a call:** when an upgraded model fails before a line makes a sound, the built-in model says that line; when it fails on a transcript, the built-in one transcribes. Once the built-in one has worked where the other failed, the app goes back to it (a lost connection needs two of these). A failure after a line has begun to sound is an ordinary voice error.
+- **On this Mac** (Smart Turn, tone): announced only. They are files pinned by checksum and their input format can change, so an upgrade is made by hand after a test.
+- When the built-in names are raised in code, they replace an older saved choice.
+
+Run live on 2026-12-21: Scribe v3 and v4 Turbo passed the tests 3 of 3; plain v4 was refused as too slow (0.7 s) and made-up names were refused; a pretend new version was found, tested and taken in 7 s; and a call line and a transcript on a model the service refuses came out on the built-in one. No real newer version existed that day.
+
+`aiModelCalibration.js` (a "test again" reminder when a Claude alias moves) came over with the shared code, but nothing in this app sets it up or shows it.
+
 ## How to measure
 
 - Real prompts are recorded per attempt in `<userData>/ai-replay-samples/<task>/` (owner-only): the text, the answer, the resolved model, effort, cost, duration and the validator outcome. Offload-answered attempts are not recorded there.

@@ -156,6 +156,8 @@ function bindSocket(socket, handlers) {
 /**
  * One voice stream per utterance. `open` is synchronous so `sampleRate` is known before any
  * audio flows; the socket itself connects in the background.
+ * `modelId` may be a function, read for every utterance. With a `fallbackModelId`, a line whose model fails before
+ * it makes a sound is spoken by that one instead, and `onModelFailed(modelId, code)` is told once it has.
  */
 export function createDialogueVoiceFactory({
   key,
@@ -164,6 +166,8 @@ export function createDialogueVoiceFactory({
   WebSocket = globalThis.WebSocket,
   url = SOCKET_URL,
   modelId = MODEL_ID,
+  fallbackModelId = null,
+  onModelFailed = null,
   stability = VOICE_STABILITY,
   keepAliveMs = KEEP_ALIVE_MS,
   clock = {
@@ -189,6 +193,8 @@ export function createDialogueVoiceFactory({
     const wordListeners = [];
     const errorListeners = [];
     let currentRate = rate;
+    let currentModel = typeof modelId === 'function' ? modelId() : modelId;
+    let failedModel = null; // { id, code } of a model another one has taken this line over from
     let socket = null;
     let status = 'idle'; // idle | connecting | ready | closed
     let cancelled = false;
@@ -261,6 +267,13 @@ export function createDialogueVoiceFactory({
     const fail = (code, message, cause) => {
       const error = voiceError(code, redact(message, key), { cause });
       if (settled) return;
+      const modelMayBeWhy = code === 'voice-protocol' || code === 'voice-network';
+      if (modelMayBeWhy && fallbackModelId && currentModel !== fallbackModelId && audioMs === 0 && !failedModel) {
+        failedModel = { id: currentModel, code };
+        currentModel = fallbackModelId;
+        restart();
+        return;
+      }
       failure = error;
       settled = true;
       clearKeepAlive();
@@ -296,12 +309,17 @@ export function createDialogueVoiceFactory({
     };
     const fallback = () => {
       attemptedFallback = true;
+      onFallback();
+      currentRate = FALLBACK_RATE;
+      restart();
+    };
+    /** Opens a new socket and sends everything again, with the rate and model now set. */
+    const restart = () => {
+      clearKeepAlive();
       // Events from the refused socket must never fail the retry.
       const refused = socket;
       socket = null;
       try { refused?.close(); } catch { /* already gone */ }
-      onFallback();
-      currentRate = FALLBACK_RATE;
       audioMs = 0;
       heldWord = null;
       delivered = 0;
@@ -313,7 +331,7 @@ export function createDialogueVoiceFactory({
       socketError = '';
       let next;
       try {
-        next = new WebSocket(socketUrl(currentRate, url, modelId));
+        next = new WebSocket(socketUrl(currentRate, url, currentModel));
       } catch (cause) {
         fail('voice-network', 'could not open the voice socket', cause);
         return;
@@ -359,6 +377,10 @@ export function createDialogueVoiceFactory({
       if (message.audio) {
         const buffer = Buffer.from(String(message.audio), 'base64');
         if (buffer.length) {
+          if (failedModel && !failedModel.told) {
+            failedModel.told = true;
+            try { onModelFailed?.(failedModel.id, failedModel.code); } catch { /* the line goes on */ }
+          }
           audioMs += pcmDurationMs(buffer.length, currentRate);
           if (!settled) emit(audioListeners, buffer);
         }

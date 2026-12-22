@@ -79,7 +79,7 @@ const tests = [
     name: 'interview preload: the standalone app bridge reaches only its own saved-state and chooser channels',
     run: async () => {
       const { api, appApi, invocations } = loadPreloadBridge();
-      assert.deepEqual(Object.keys(appApi).sort(), ['cancelInterviewBrief', 'cancelInterviewTypedJob', 'chooseAppliedJobsFolder', 'chooseCareerFiles', 'convertCareerFiles', 'copyBugReport', 'deleteInterviewData', 'getPracticeVoice', 'getTextSize', 'loadState', 'loadStateFromFile', 'onFileCommand', 'onInterviewQaChanged', 'onOpenSettings', 'onSaveStateNow', 'onTextSizeChanged', 'resolveInterviewTypedJob', 'revealConvertedCareerFile', 'saveBugReport', 'saveState', 'saveStateToFile', 'setPracticeVoice', 'setTextSize', 'stateSavedNow', 'summarizeInterviewListing']);
+      assert.deepEqual(Object.keys(appApi).sort(), ['cancelInterviewBrief', 'cancelInterviewTypedJob', 'chooseAppliedJobsFolder', 'chooseCareerFiles', 'convertCareerFiles', 'copyBugReport', 'deleteInterviewData', 'dismissAiModelNotice', 'getAiModelNotices', 'getPracticeVoice', 'getTextSize', 'loadState', 'loadStateFromFile', 'onAiModelNoticesChanged', 'onFileCommand', 'onInterviewQaChanged', 'onOpenSettings', 'onSaveStateNow', 'onTextSizeChanged', 'resolveInterviewTypedJob', 'revealConvertedCareerFile', 'saveBugReport', 'saveState', 'saveStateToFile', 'setPracticeVoice', 'setTextSize', 'stateSavedNow', 'summarizeInterviewListing']);
       await appApi.loadState(); await appApi.saveState({ sessions: [] }); await appApi.chooseCareerFiles(); await appApi.chooseAppliedJobsFolder();
       await appApi.resolveInterviewTypedJob({ nodeId: 'interview-node', text: 'Engineer at Acme', extra: 'dropped' });
       await appApi.convertCareerFiles({ nodeId: 'interview-node', filePaths: ['/a/resume.pdf'], extra: 'dropped' });
@@ -120,6 +120,11 @@ const tests = [
         ['interview-app:get-practice-voice', []],
         ['interview-app:set-practice-voice', [{ gender: 'male' }]],
       ], 'the practice voice call forwards only the gender');
+      await appApi.getAiModelNotices(); await appApi.dismissAiModelNotice({ id: 'voice:adopted:x', extra: 1 });
+      assert.deepEqual(invocations.slice(-2).map(({ channel, args }) => [channel, args.map(arg => ({ ...arg }))]), [
+        ['interview-app:get-ai-model-notices', []],
+        ['interview-app:dismiss-ai-model-notice', [{ id: 'voice:adopted:x' }]],
+      ], 'dismissing a model notice forwards only its id');
       // There is no canvas here: the application list never forwards a renderer-supplied path.
       const listed = await api.listInterviewApplicationFolders({ nodeId: 'interview-node', canvasFilePath: '/Users/someone/elsewhere.json' });
       assert.deepEqual({ ...listed.args[0] }, { nodeId: 'interview-node', canvasFilePath: null });
