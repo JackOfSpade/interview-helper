@@ -166,6 +166,37 @@ export function createPracticeCallController(deps = {}) {
     return handler(...args);
   };
 
+  /** Starts a call and gives it the window: from the main window, or from a recall interview's feedback. */
+  async function beginCall(args) {
+    // A window whose call is still going wins with the already-running state. A replay window,
+    // or an old call window that has already failed or finished, is replaced by a fresh one.
+    if (windowAlive() && winMode === 'call' && isRunning(service.getState?.())) {
+      try { win.show(); win.focus(); } catch { /* window is going away */ }
+      return alreadyRunning();
+    }
+    if (windowAlive()) closeReplayWindow();
+    // The setup before the call rings (voice, sessions, microphone) takes several seconds.
+    // The window opens as soon as that setup begins, so the audio check is on screen while it
+    // runs; a start refused outright (nothing prepared, a bad request) opens no window.
+    let opened = false;
+    const openFor = callId => {
+      if (opened) return;
+      opened = true;
+      current = { callId: callId ?? null, nodeId: args?.nodeId ?? null, replay: false };
+      openWindow({ callId: callId ?? null });
+    };
+    const stopWatching = service.onState?.(state => {
+      if (state?.callId && SETUP_PHASES.has(state.phase)) openFor(state.callId);
+    });
+    let state;
+    starting += 1;
+    try { state = await service.start(args); } finally { starting -= 1; if (typeof stopWatching === 'function') stopWatching(); }
+    if (state?.phase !== 'error') openFor(state?.callId);
+    return state;
+  }
+
+  const shownCallId = () => current?.callId ?? service.getState().callId;
+  const markIndex = value => (Number.isInteger(value) && value >= 0 && value < 20 ? value : undefined);
   const handlers = {
     async [WINDOW_PREFIX + 'get-state']() { return service.getState(); },
     async [WINDOW_PREFIX + 'agree-model-download']() { return service.agreeModelDownload(); },
@@ -204,6 +235,19 @@ export function createPracticeCallController(deps = {}) {
     async [WINDOW_PREFIX + 'get-prepared-cards']() { return service.getPreparedCards(); },
     async [WINDOW_PREFIX + 'get-replay']() { return service.getReplay(current?.callId ?? service.getState().callId); },
     async [WINDOW_PREFIX + 'retry-analysis']() { return typeof service.retryAnalysis === 'function' ? service.retryAnalysis(current?.callId ?? service.getState().callId) : { error: 'The feedback review is not available.' }; },
+    // A recall interview's feedback: "I did say this", and another go at what was missed.
+    async [WINDOW_PREFIX + 'overrule-recall'](change) {
+      if (typeof service.overruleRecall !== 'function') return { error: 'This feedback cannot be changed.' };
+      return service.overruleRecall(shownCallId(), { question: markIndex(change?.question), part: markIndex(change?.part), wrong: markIndex(change?.wrong) });
+    },
+    async [WINDOW_PREFIX + 'retry-missed']() {
+      // Everything that can fail is done while this window is still open to say so: starting the call closes it.
+      let args;
+      try { args = await service.recallRetryArgs?.(shownCallId()); } catch (error) { return { error: error?.message || 'The interview could not start.' }; }
+      if (!args) return { error: 'There is nothing left to retry in this one.' };
+      const state = await beginCall(args);
+      return state?.phase === 'error' ? { error: state.error?.message || 'The interview could not start.' } : {};
+    },
     async [WINDOW_PREFIX + 'delete-recording']() { return service.deleteRecording(current?.callId ?? service.getState().callId); },
     // Off unless the app passes it in: a unit suite must never open System Settings.
     async [WINDOW_PREFIX + 'open-microphone-settings']() { return typeof deps.openMicrophoneSettings === 'function' ? Boolean(await deps.openMicrophoneSettings()) : false; },
@@ -231,33 +275,7 @@ export function createPracticeCallController(deps = {}) {
     },
   };
   if (registerIpc) {
-    ipcMain.handle('practice-call:start', guardMain(async args => {
-      // A window whose call is still going wins with the already-running state. A replay window,
-      // or an old call window that has already failed or finished, is replaced by a fresh one.
-      if (windowAlive() && winMode === 'call' && isRunning(service.getState?.())) {
-        try { win.show(); win.focus(); } catch { /* window is going away */ }
-        return alreadyRunning();
-      }
-      if (windowAlive()) closeReplayWindow();
-      // The setup before the call rings (voice, sessions, microphone) takes several seconds.
-      // The window opens as soon as that setup begins, so the audio check is on screen while it
-      // runs; a start refused outright (nothing prepared, a bad request) opens no window.
-      let opened = false;
-      const openFor = callId => {
-        if (opened) return;
-        opened = true;
-        current = { callId: callId ?? null, nodeId: args?.nodeId ?? null, replay: false };
-        openWindow({ callId: callId ?? null });
-      };
-      const stopWatching = service.onState?.(state => {
-        if (state?.callId && SETUP_PHASES.has(state.phase)) openFor(state.callId);
-      });
-      let state;
-      starting += 1;
-      try { state = await service.start(args); } finally { starting -= 1; if (typeof stopWatching === 'function') stopWatching(); }
-      if (state?.phase !== 'error') openFor(state?.callId);
-      return state;
-    }));
+    ipcMain.handle('practice-call:start', guardMain(beginCall));
     ipcMain.handle('practice-call:open-replay', guardMain(async args => {
       if (!args || !isPracticeCallId(args.callId) || typeof args.nodeId !== 'string') throw new TypeError('Practice call replay requires a valid call.');
       const record = await store.readRecord(args.callId);

@@ -935,6 +935,77 @@ test('a replay opened while another call\'s review runs again is the call the wi
   assert.equal(service.getState().callId, 'call-older');
 });
 
+// A recall interview (electron/recall/): the person's own saved answers, with no job behind it.
+const RECALL_ITEM = Object.freeze({ cardId: 'g1', question: 'Tell me about a launch.', asked: 'Tell me about a launch.', reworded: false, answer: 'I led one. It went well.', parts: [
+  { text: 'I led one.', cue: 'led a launch', ask: 'What was your part?', facts: [] }, { text: 'It went well.', cue: 'went well', ask: 'How did it go?', facts: [] }] });
+const RECALL_FEEDBACK = () => ({ kind: 'recall', questions: [{ cardId: 'g1', question: 'Q', asked: 'Q', reached: true, answered: true, turn: 0, parts: [{ cue: 'led a launch', text: 'I led one.', result: 'self' }, { cue: 'went well', text: 'It went well.', result: 'missed' }], wrong: [] }], delivery: { summary: 's' } });
+function recallHarness(tmp, overrides = {}) {
+  const seen = { load: [], finish: [], overrule: [], instructions: [], analyze: [], draft: [], sessions: 0, planned: 0, history: [] };
+  const { deps } = makeDeps({ tmp, modelReady: true, deps: {
+    planCall: async () => { seen.planned += 1; throw new Error('a recall interview is planned in code'); },
+    questionHistory: { counts: async () => ({}), record: async (...args) => { seen.history.push(args); } },
+    loadCards: async () => { throw new Error('no job cards'); }, loadBrief: async () => { throw new Error('no brief'); },
+    prompts: { buildOpenerInstructions: () => 'opener', buildInterviewerInstructions: options => { seen.instructions.push(options); return 'interviewer'; } },
+    watcher: true, sessionsFactory: () => { seen.sessions += 1; return { start: async () => {} }; },
+    analyze: async options => { seen.analyze.push(options); return { status: 'ready', chapters: [], feedback: RECALL_FEEDBACK() }; },
+    recall: {
+      load: async request => { seen.load.push(request); return [RECALL_ITEM]; },
+      finish: async ({ callId, feedback }) => { seen.finish.push(callId); return { ...feedback, finished: true }; },
+      retry: async feedback => ({ cardIds: feedback.questions.map(question => question.cardId) }),
+      overrule: async ({ feedback, ...change }) => { seen.overrule.push(change); return { ...feedback, changed: true }; },
+      reviewText: async () => ({}), draftText: async prompt => { seen.draft.push(prompt); return 'I led one, and it went well.'; },
+    }, ...overrides,
+  } });
+  return { deps, seen, service: createPracticeCallService(deps) };
+}
+const RECALL_ARGS = Object.freeze({ nodeId: 'general-qa-recall', recall: { cardIds: ['g1'] } });
+
+test('a recall interview needs no job, is planned in code, and is reviewed on what was remembered', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-recall-'));
+  const { deps, seen, service } = recallHarness(tmp);
+  const state = await service.start(RECALL_ARGS);
+  assert.equal(state.phase, 'ringing', JSON.stringify(state.error));
+  assert.deepEqual(seen.load, [{ cardIds: ['g1'] }]);
+  assert.equal(seen.planned, 0);
+  assert.equal(seen.sessions, 3, 'no watcher: nobody cuts in');
+  assert.deepEqual(seen.instructions[0].recall.items, [RECALL_ITEM]);
+  assert.doesNotMatch(JSON.stringify(state), /recall|practi[cs]e|I led one/iu, 'the window is told nothing of the answers or of practice');
+  await service.answer();
+  assert.deepEqual(service.getPreparedCards(), []);
+  const ended = await service.hangUp({ feedback: 'ask' });
+  assert.equal(ended.phase, 'replay', 'the feedback is written without asking');
+  assert.equal(typeof seen.analyze[0].review.prompt, 'function');
+  assert.deepEqual(seen.finish, ['call-1']);
+  assert.equal(seen.history.length, 0, 'it does not count as a mock interview');
+  const replay = await service.getReplay('call-1');
+  assert.equal(replay.recall, true);
+  assert.equal(replay.feedback.finished, true);
+  assert.deepEqual(await service.overruleRecall('call-1', { question: 0, part: 1 }), {});
+  assert.deepEqual(seen.overrule, [{ callId: 'call-1', question: 0, part: 1 }]);
+  assert.equal((await deps.store.readAnalysis('call-1')).feedback.changed, true);
+  assert.deepEqual(await service.recallRetryArgs('call-1'), { nodeId: 'general-qa-recall', recall: { cardIds: ['g1'] } });
+});
+
+test('feedback of a recall interview is kept when its progress cannot be saved', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-recall-unsaved-'));
+  const { deps, service } = recallHarness(tmp);
+  deps.recall.finish = async () => { throw new Error('disk full'); };
+  await service.start(RECALL_ARGS); await service.answer(); await service.hangUp();
+  const { feedback } = await service.getReplay('call-1');
+  assert.equal(feedback.progressError, 'Your progress could not be saved.');
+  assert.equal(feedback.questions.length, 1);
+});
+
+test('a recall interview is refused unless the app passes it in, and other calls cannot be marked or retried as one', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-recall-off-'));
+  const off = recallHarness(tmp, { recall: undefined });
+  assert.equal((await off.service.start(RECALL_ARGS)).phase, 'error');
+  assert.match((await off.service.overruleRecall('call-1', { question: 0, part: 0 })).error, /./u);
+  const other = createPracticeCallService(makeDeps({ tmp: await mkdtemp(path.join(os.tmpdir(), 'practice-call-recall-other-')), modelReady: true }).deps);
+  await other.start(ARGS); await other.answer(); await other.hangUp();
+  assert.equal(await other.recallRetryArgs('call-1'), null);
+});
+
 export default cases;
 
 // --- guards against the real modules the service now imports on demand -----

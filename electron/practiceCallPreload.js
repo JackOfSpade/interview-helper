@@ -56,6 +56,9 @@ const practiceCallAPI = Object.freeze({
   getReplay: () => invoke('get-replay'),
   // Runs a failed feedback review again for the replay's call.
   retryAnalysis: () => invoke('retry-analysis'),
+  // A recall interview's feedback: take one marking back (or restore it), and ask again what was missed.
+  overruleRecall: ({ question, part, wrong } = {}) => invoke('overrule-recall', { question, part, wrong }),
+  retryMissed: () => invoke('retry-missed'),
   onReplayUpdated: cb => subscribe(`${PREFIX}replay-updated`, cb),
   deleteRecording: () => invoke('delete-recording'),
   openMicrophoneSettings: () => invoke('open-microphone-settings'),

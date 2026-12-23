@@ -317,6 +317,27 @@ test('a second start that is refused does not let a replay take over the call st
   await first;
 });
 
+test('a recall interview\u2019s feedback can be marked, and retried in a fresh window', async () => {
+  const { windows, invoke, calls, service } = await harness({ phase: 'replay' });
+  const marked = [];
+  service.overruleRecall = async (callId, change) => { marked.push([callId, change]); return {}; };
+  service.recallRetryArgs = async callId => (callId === 'call-7' ? { nodeId: 'general-qa-recall', recall: { cardIds: ['g1'] } } : null);
+  await invoke('practice-call:open-replay', { nodeId: 'n1', callId: 'call-7' });
+  const mark = 'practice-call-window:overrule-recall';
+  assert.deepEqual(await invoke(mark, { question: 1, part: 2, wrong: 'x', extra: 1 }), {});
+  assert.deepEqual(marked, [['call-7', { question: 1, part: 2, wrong: undefined }]]);
+  assert.deepEqual(await invoke('practice-call-window:retry-missed'), {});
+  assert.equal(calls.start, 1);
+  assert.deepEqual([windows.length, windows[0].destroyed, windows[1].destroyed], [2, true, false]);
+  service.phase = 'replay';
+  service.recallRetryArgs = async () => { throw new Error('That answer could not be read.'); };
+  assert.deepEqual(await invoke('practice-call-window:retry-missed'), { error: 'That answer could not be read.' });
+  assert.equal(windows[1].destroyed, false, 'the feedback stays open to say so');
+  service.recallRetryArgs = async () => null;
+  assert.match((await invoke('practice-call-window:retry-missed')).error, /nothing left/u);
+  assert.equal(calls.start, 1);
+});
+
 export default cases;
 
 // Seen in the built app: quitting during a call left only a half-written recording and no record.

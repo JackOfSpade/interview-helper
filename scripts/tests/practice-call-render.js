@@ -2538,4 +2538,48 @@ export default [
       assert.equal(shouldTogglePause({ key: 'q', target: div }).toggle, false);
     },
   },
+  {
+    name: 'practice call render: recall feedback shows each part, takes a marking back, retries, and replaces the mock interview feedback',
+    async run() {
+      const bundle = await loadServerBundle();
+      const { JSDOM } = await import('jsdom');
+      const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true });
+      const keep = ['window', 'document', 'navigator', 'IS_REACT_ACT_ENVIRONMENT'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+      for (const [key, value] of [['window', dom.window], ['document', dom.window.document], ['navigator', dom.window.navigator]]) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+      const part = (cue, result, extra = {}) => ({ cue, text: `${cue} saved line.`, result, turn: 1, note: '', ...extra });
+      const question = { cardId: 'g1', question: 'Q1', asked: 'Tell me about onboarding.', answer: 'My whole answer.', reached: true, answered: true, spoken: true, turn: 2, order: 'It ran in order.', recited: '',
+        parts: [part('first step', 'self'), part('second step', 'partly', { note: 'the number' }), part('third step', 'wand'), part('fourth step', 'missed')],
+        wrong: [{ said: '2022', correct: '2023', fixed: false }], progress: { outcome: 'close', level: 0, due: null, ready: false } };
+      const feedback = { kind: 'recall', questions: [question, { ...question, cardId: 'g2', asked: 'And the second?', reached: false, answered: false, turn: null, parts: [], wrong: [] }],
+        delivery: { summary: 'Steady and clear.', pace: '', pauses: 'One long pause.', fillers: '', fillerCount: 0 }, progressError: 'Your progress could not be saved.' };
+      const changes = [];
+      let retries = 0;
+      const { React, createRoot, Replay } = bundle.module;
+      const root = createRoot(dom.window.document.getElementById('root'));
+      const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+      const find = label => [...dom.window.document.querySelectorAll('button')].filter(item => item.textContent.trim() === label);
+      try {
+        root.render(React.createElement(Replay, { replay: { ...REPLAY_FEEDBACK, recall: true, feedback }, api: { overruleRecall: async change => { changes.push(change); return {}; }, retryMissed: async () => { retries += 1; return { error: 'Not now.' }; }, exampleAnswer: async () => ({}) } }));
+        await wait();
+        const page = () => dom.window.document.body.textContent;
+        assert(page().includes('1 of 4 parts said without help') && page().includes('Try it again today') && page().includes('The call ended before this one.'), `the overview, got ${page().slice(0, 600)}`);
+        assert(!page().includes('first step saved line.') && page().includes('fourth step saved line.') && page().includes('Missing: the number'), 'the saved line shows only for what was not said');
+        assert(page().includes('Steady and clear.') && page().includes('One long pause.') && page().includes('Your progress could not be saved.'), 'how it was spoken, and the unsaved progress');
+        assert(find('I did say this').length === 2, 'what the wand said cannot be claimed');
+        find('I did say this')[1].click(); await wait();
+        find('I had it right')[0].click(); await wait();
+        strict.deepEqual(changes, [{ question: 0, part: 3 }, { question: 0, wrong: 0 }]);
+        find('Retry what I missed')[0].click(); await wait();
+        assert(retries === 1 && page().includes('Not now.'), 'a refused retry says why');
+        root.render(React.createElement(Replay, { key: 'part', replay: { ...REPLAY_FEEDBACK, recall: true, feedback }, initialPositionMs: 130_000, api: { exampleAnswer: async () => ({}) } }));
+        await wait();
+        assert(dom.window.document.querySelector('[data-focus-part="1"] [data-recall-question="0"]'), 'the question part shows its own marks');
+        assert(!page().includes('Hear a good answer'), 'no made-up example answer');
+      } finally {
+        root.unmount(); await wait();
+        for (const [key, descriptor] of keep) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
+        dom.window.close();
+      }
+    },
+  },
 ];

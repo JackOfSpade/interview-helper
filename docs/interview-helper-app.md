@@ -298,6 +298,11 @@ arrow keys move through it) beside the selected card in full, with Edit,
 Delete, Add card and Clear all. Card components shared with the interview panel
 are in `src/components/QaCards.jsx`.
 
+**Practise from memory (2026-12-23, owner's request).** The same page starts a
+recall interview on the saved answers: the interviewer holds them, asks about
+what you left out without saying so, and the feedback is about what you
+remembered. See [recall-practice.md](recall-practice.md).
+
 - **One set for every interview** (`interview-helper-qa/foundation.json`, internal
   scope `foundation`), not part of any interview: deleting an interview never
   touches it. Its own IPC channels need no interview: `load-general-qa`,

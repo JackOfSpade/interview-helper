@@ -19,6 +19,9 @@ import { createRecordingFiles } from './recordingFiles.js';
 import { GENERAL_COUNTS_KEY } from './questionHistory.js';
 import { createSavedInterviewStore, isSavedInterviewId } from './savedInterviews.js';
 import { DEFAULT_CALL_THRESHOLDS } from '../interviewPracticeCallEngine.js';
+import { RECALL_THRESHOLDS, draftRecallAnswer, recallCallPlan } from '../recall/interviewer.js';
+import { recallReviewer } from '../recall/review.js';
+import { INTERVIEW_QA_STAGE_PROFILES } from '../ipc/careerWritingCore.js';
 import { padLanguageNames, padLanguageKey } from '../../src/practice-call/padLanguages.js';
 
 const execFile = promisify(execFileCb);
@@ -270,6 +273,10 @@ const ENGINE_NOTICES = Object.freeze({
   // The candidate's voice could not say a sent message, twice: nobody heard it (it stays in the chat history).
   'candidate-voice-failed': "Your audio didn't go through. Send your message again.",
 });
+/** Every recall interview is filed under this id: it belongs to no job. */
+export const RECALL_NODE_ID = 'general-qa-recall';
+const RECALL_UNAVAILABLE = 'Recall practice is not available.';
+const recallReviewOf = items => recallReviewer(items, INTERVIEW_QA_STAGE_PROFILES['qa-recall-review']);
 const wordCountOf = text => String(text ?? '').trim().split(/\s+/u).filter(Boolean).length;
 function errorState(code, message) {
   return { code, message: typeof message === 'string' && message ? message : 'The call could not continue.' };
@@ -867,7 +874,21 @@ export function createPracticeCallService(deps = {}) {
     return { brief, candidateName: await candidateName, application: await application, cards: orderCards(cards, saved?.order) };
   }
 
+  /**
+   * A recall interview (electron/recall/): the person's own saved answers, with no job, company or prepared brief.
+   * `deps.recall` ({ load, finish, overrule, reviewText, draftText }) is off unless the app passes it in.
+   */
+  async function loadRecallPlan(recall) {
+    if (typeof deps.recall?.load !== 'function') throw new Error(RECALL_UNAVAILABLE);
+    const items = await deps.recall.load(recall);
+    return {
+      recall: { items }, brief: { role: { title: '', company: '' } }, countsKey: null, candidateName: '',
+      plan: items.map(item => ({ id: item.cardId, question: item.asked, answer: item.answer, timesAsked: 0, scope: 'foundation' })),
+    };
+  }
+
   async function loadPlan(args) {
+    if (args.recall !== undefined) return loadRecallPlan(args.recall);
     const { brief, candidateName, application, cards: ordered } = await loadPlanParts(args);
     if (!ordered.length) throw new Error('No prepared questions yet. Run Prepare on this interview first.');
     // Technical topics of this posting: subjects, not questions. The interviewer makes up its own
@@ -1413,11 +1434,14 @@ export function createPracticeCallService(deps = {}) {
     return keys.has(plan.lead?.voice) && (Array.isArray(plan.panel) ? plan.panel : []).every(member => keys.has(member?.voice));
   }
 
+  const thresholdsOf = self => ({ ...(self.recall ? RECALL_THRESHOLDS : {}), ...(deps.thresholds || {}) });
+
   /**
    * The call was answered: the interview it was made from is kept so it can be held again (savedInterviews.js),
    * or, when it was one held again, it moves to the front of the queue. Best effort; never holds up the call.
    */
   function keepInterview(self) {
+    if (self.recall) return;
     if (self.repeat) {
       savedInterviews.touch(self.repeat.id, self.candidateVoicesRedrawn ? { candidateVoiceIds: self.candidateVoiceIds } : {}).catch(error => warn(`[PracticeCall] saved interview not updated: ${error?.code || error?.message || error}`));
       return;
@@ -1607,7 +1631,7 @@ export function createPracticeCallService(deps = {}) {
       }
       const leadBase = personaOf(chosen, 'library');
       // Up to four more voices for the planner to choose among; the planner makes do with these.
-      const extras = pool?.library && typeof pool.library.drawVoice === 'function'
+      const extras = !self.recall && pool?.library && typeof pool.library.drawVoice === 'function'
         ? await drawExtraVoices({ pool, catalog, fetchImpl, key, random, personaOf, taken: [recentVoiceId, leadBase.voiceId], builtIn, pageCache })
         : [];
       if (call !== self || self.finished) return snapshot();
@@ -1626,7 +1650,9 @@ export function createPracticeCallService(deps = {}) {
       note(`voices drawn ${JSON.stringify(drawnVoices.map(voiceView))}`);
       self.promptBrief = promptBrief(self.brief);
       // The plan decides the length of the call, the cast, the questions and the problems before any interviewer session exists.
-      planned = await planInterview(self, { drawnVoices, candidateOptions });
+      planned = self.recall
+        ? { plan: recallCallPlan({ items: self.recall.items, voice: drawnVoices[0], random }), attempts: [], ms: 0 }
+        : await planInterview(self, { drawnVoices, candidateOptions });
       if (!planned) return snapshot();
       // The planner's pick among those offered; without one the first drawn stays.
       for (const [gender, picked] of Object.entries(planned.plan.candidateVoice ?? {})) {
@@ -1673,7 +1699,7 @@ export function createPracticeCallService(deps = {}) {
     // The meeting's own name, as the calendar invite would have it: the position being interviewed for, not anyone's
     // job title (shown beside the clock, it otherwise read as the role of whoever was presenting).
     { const title = String(self.brief?.role?.title || '').trim(); const company = String(self.brief?.role?.company || '').trim();
-      state.meetingTitle = title ? `Interview: ${title}${company ? ` · ${company}` : ''}` : company ? `Interview · ${company}` : ''; }
+      state.meetingTitle = title ? `Interview: ${title}${company ? ` · ${company}` : ''}` : company ? `Interview · ${company}` : self.recall ? 'Interview' : ''; }
     // call.voice is always the factory of the voice actually used.
     self.voice = factory;
     showParticipants(self);
@@ -1849,7 +1875,7 @@ export function createPracticeCallService(deps = {}) {
       watcher: { model: 'sonnet', effort: 'low' } };
     const create = async kind => watchSession(kind, await sessionsFactory(SESSION_MODELS[kind] || SESSION_MODELS.main));
     // The watcher is optional: the app passes watcher: true in; without it the unit suites start no extra session and the engine keeps its timed looks.
-    const withWatcher = deps.watcher === true;
+    const withWatcher = deps.watcher === true && !self.recall; // nobody cuts into a recall answer
     const created = await Promise.all([create('opener'), create('main'), create('classifier'), ...(withWatcher ? [create('watcher')] : [])]);
     let opener = created[0];
     const classifier = created[2];
@@ -1870,6 +1896,7 @@ export function createPracticeCallService(deps = {}) {
       panel: (self.panel || []).map(entry => ({ id: entry.id, name: entry.name, role: entry.role, focus: entry.focus, interrupting: entry.interrupting ?? '', joins: entry.joins, ...(entry.joined && entry.joins === 'late' ? { joined: true } : {}), voice: entry.voice })),
       picked: self.picked.slice(),
       callPlan: callPlanOf(self),
+      ...(self.recall ? { recall: self.recall } : {}),
     });
     const settle = () => {
       const options = optionsFor();
@@ -2369,7 +2396,7 @@ export function createPracticeCallService(deps = {}) {
         // A returned call: the interviewer is told the first ring was missed, and how long ago.
         ...(self.missedCall ? { callback: { how: self.missedCall.how, agoMs: Math.max(0, clock.now() - self.missedCall.at) } } : {}),
         ...(panel.length ? { panel: { leadId: 'A', speakers: [{ id: 'A', name: self.persona.name, role: self.persona.role || '', present: true, joined: true }, ...panel.map(entry => ({ id: entry.id, name: entry.name, role: entry.role || '', present: entry.joined, joined: entry.joined }))] } } : {}),
-        ...(deps.thresholds ? { thresholds: deps.thresholds } : {}),
+        ...(deps.thresholds || self.recall ? { thresholds: thresholdsOf(self) } : {}),
       });
       if (state.muted) { try { self.engine.setMuted?.(true); } catch { /* engine already ended */ } } // muted before the call connected
       // The call clock starts when the call is answered; the setup time stays in timings.precheckMs.
@@ -2423,7 +2450,8 @@ export function createPracticeCallService(deps = {}) {
     // A call the interviewer's side dropped out of keeps that as its reason, so the review does not fault the candidate for it.
     const reason = (self.interviewerLeft || self.interviewerEnded) ? (self.connectionLost ? 'session-error' : 'interviewer') : requestedReason;
     // 'ask' leaves the choice to the candidate, on the screen after the call.
-    const asks = analyze === 'ask' && self.inCall;
+    // A recall interview is held for its feedback, so there is nothing to ask.
+    const asks = analyze === 'ask' && self.inCall && !self.recall;
     dbg('finish', { requestedReason, reason, analyze, inCall: self.inCall, interviewerLeft: !!self.interviewerLeft });
     let wantsAnalysis = asks ? true : !!analyze;
     state.feedbackRequested = wantsAnalysis;
@@ -2563,7 +2591,8 @@ export function createPracticeCallService(deps = {}) {
         screens: onCallClock((self.screens || []).map(entry => ({ ...entry }))),
         pad: { lang: self.padRecord?.lang || '', ...(self.padRecord?.chosen && !self.padRecord?.lang ? { chosen: self.padRecord.chosen } : {}), snapshots: onCallClock((self.padRecord?.snapshots || []).map(entry => ({ ...entry }))), ...(self.padRecord?.typing?.length ? { typing: onCallClock(self.padRecord.typing.map(entry => ({ ...entry }))) } : {}) },
         timings: { ...self.timings, answers: onCallClock(cutList(self.timings.answers)), setupLeadMs: leadMs, finalizeMs: Math.round(clock.now() - self.startedAt - durationMs) },
-        toneSamples: onCallClock(self.toneSamples.slice().sort((left, right) => (left.atMs ?? 0) - (right.atMs ?? 0))), candidateProsody: onCallClock(candidateProsody), voiceBaseline, ...(voicedBaseline ? { voicedBaseline } : {}), recordingLeadMs: leadMs - trimmedMs, thresholds: { ...DEFAULT_CALL_THRESHOLDS, ...(deps.thresholds || {}) }, reason,
+        toneSamples: onCallClock(self.toneSamples.slice().sort((left, right) => (left.atMs ?? 0) - (right.atMs ?? 0))), candidateProsody: onCallClock(candidateProsody), voiceBaseline, ...(voicedBaseline ? { voicedBaseline } : {}), recordingLeadMs: leadMs - trimmedMs, thresholds: { ...DEFAULT_CALL_THRESHOLDS, ...thresholdsOf(self) }, reason,
+        ...(self.recall ? { recall: self.recall } : {}),
         ...(self.missedCall ? { returnedCall: self.missedCall.how } : {}),
         // Until the candidate chooses, the record reads as a call left without feedback: that is what it is if the window closes now.
         ...(wantsAnalysis && !asks ? {} : { feedbackSkipped: true }),
@@ -2588,7 +2617,7 @@ export function createPracticeCallService(deps = {}) {
       if (asks && wantsAnalysis) { delete record.feedbackSkipped; await store.writeRecord(self.callId, record); }
       // What was asked and answered feeds the next call's choice, whether or not feedback was requested.
       // It costs no AI call and a failure here never fails the hang-up.
-      if (answered.length || Object.hasOwn(engineState.askedTexts || {}, 0)) {
+      if (!self.recall && (answered.length || Object.hasOwn(engineState.askedTexts || {}, 0))) {
         try {
           const history = await questionHistory();
           const askedEntries = answered.map(n => self.plan[n - 1]).filter(entry => typeof entry?.id === 'string' && entry.id);
@@ -2653,15 +2682,16 @@ export function createPracticeCallService(deps = {}) {
         };
         const produced = await analyze({
           callDir: self.dir, callRecord: record, plan: self.plan, brief: self.brief,
+          ...(self.recall ? { review: recallReviewOf(self.recall.items) } : {}),
           deps: {
-            ...(typeof deps.callText === 'function' ? { callText: deps.callText } : {}), transcribe, onStage: setStage,
+            ...(reviewTextOf(self) ? { callText: reviewTextOf(self) } : {}), transcribe, onStage: setStage,
             clock: () => clock.now(),
             onEvent: analysisEvent,
           },
         });
         const read = readAnalysis(produced, self.callId, { feedbackInReport: true });
         dbg('analysis-produced', { ms: Math.round(clock.now() - reviewStartedAt), status: read.report?.status ?? null, error: read.report?.error ?? null });
-        ({ feedback, analysis } = read);
+        ({ feedback, analysis } = self.recall ? await recordRecall(self.callId, read) : read);
       } catch (error) {
         warn(`[PracticeCall] analysis-failed: ${error?.message || error}`);
         analysis = { status: 'failed', error: 'The call review could not be written.' };
@@ -2677,7 +2707,7 @@ export function createPracticeCallService(deps = {}) {
       }
       dbg('analysis-saved', { status: stored.status, written: analysisWritten });
       self.analysis = stored;
-      if (feedback) {
+      if (feedback && !self.recall) {
         await recordHistory({ nodeId: self.args?.nodeId ?? null, company: String(self.brief?.role?.company || ''), role: String(self.brief?.role?.title || ''), questionCount: Array.isArray(self.plan) ? self.plan.length : 0 }, feedback);
       }
       }
@@ -2736,6 +2766,48 @@ export function createPracticeCallService(deps = {}) {
     return { report, feedback, analysis };
   }
 
+  const reviewTextOf = source => (source.recall ? deps.recall?.reviewText : deps.callText);
+
+  /** A recall interview's feedback moves its answers on. When that cannot be saved the feedback is still shown, and says so. */
+  async function recordRecall(callId, read) {
+    if (!read.feedback) return read;
+    let feedback;
+    try { feedback = await deps.recall.finish({ callId, feedback: read.feedback, callAt: (await store.readRecord(callId))?.startedAt }); } catch (error) {
+      warn(`[PracticeCall] recall progress not saved: ${error?.message || error}`);
+      feedback = { ...read.feedback, progressError: 'Your progress could not be saved.' };
+    }
+    return { ...read, feedback, analysis: { ...read.analysis, feedback } };
+  }
+
+  // One change at a time, so two quick presses never write over each other.
+  let overruling = Promise.resolve();
+  /** The person takes back, or restores, one marking of a recall interview's feedback. Returns `{}` or `{ error }`. */
+  function overruleRecall(callId, change) {
+    const run = overruling.then(async () => {
+      if (typeof deps.recall?.overrule !== 'function') return { error: RECALL_UNAVAILABLE };
+      const analysis = typeof callId === 'string' && callId ? await store.readAnalysis(callId) : null;
+      if (analysis?.feedback?.kind !== 'recall') return { error: 'This feedback cannot be changed.' };
+      try {
+        const feedback = await deps.recall.overrule({ callId, feedback: analysis.feedback, ...change });
+        await store.writeAnalysis(callId, { ...analysis, feedback });
+      } catch (error) {
+        warn(`[PracticeCall] recall marking not changed: ${error?.message || error}`);
+        return { error: 'That could not be saved. Try again.' };
+      }
+      emitReplay(await getReplay(callId).catch(() => null));
+      return {};
+    });
+    overruling = run.catch(() => {});
+    return run;
+  }
+
+  /** The start request for another go at what a recall interview's feedback says was missed; null when nothing is left. Throws when it cannot be made ready. */
+  async function recallRetryArgs(callId) {
+    const analysis = typeof callId === 'string' && callId ? await store.readAnalysis(callId) : null;
+    const recall = analysis?.feedback?.kind === 'recall' ? await deps.recall?.retry?.(analysis.feedback) : null;
+    return recall ? { nodeId: RECALL_NODE_ID, recall } : null;
+  }
+
   /** Each analysis step lands in debug.jsonl; failures and rejected reviews also go to the app log. */
   function analysisEvent(name, fields) {
     dbg(`analysis-${name}`, fields);
@@ -2773,7 +2845,7 @@ export function createPracticeCallService(deps = {}) {
     const target = typeof callId === 'string' && callId ? callId : state.callId;
     if (!target) return { error: 'There is no call to review.' };
     // Off unless the app passes the review's AI in: a unit suite must never call it.
-    if (typeof deps.callText !== 'function') return { error: 'The feedback review is not available.' };
+    if (typeof deps.callText !== 'function' && typeof deps.recall?.reviewText !== 'function') return { error: 'The feedback review is not available.' };
     // A call being held or wrapped up, or another review, owns the service: it is the same guard as a new call's.
     if (starting || finishing || (call && !call.finished)) return { error: 'Another call is in progress.' };
     finishing = true;
@@ -2784,6 +2856,7 @@ export function createPracticeCallService(deps = {}) {
       const prior = await store.readAnalysis(target);
       if (!record) return { error: 'This call can no longer be reviewed.' };
       if (prior?.status !== 'failed') return { error: 'Only a failed review can be run again.' };
+      if (typeof reviewTextOf(record) !== 'function') return { error: 'The feedback review is not available.' };
       const dir = await store.callDir(target);
       if (!dir) return { error: 'This call can no longer be reviewed.' };
       rerunLog = createCallDebugLog({ fs: deps.debugFs ?? fs, dir, now: () => clock.now() });
@@ -2792,7 +2865,7 @@ export function createPracticeCallService(deps = {}) {
       retrying = { callId: target, stage: 'starting' };
       const showProgress = () => { getReplay(target).then(emitReplay).catch(() => {}); };
       showProgress();
-      const context = await reviewContextFor(record, prior);
+      const context = record.recall ? { source: 'recall', retry: null } : await reviewContextFor(record, prior);
       const candidateWav = await fs.lstat(path.join(dir, 'candidate.wav')).catch(() => null);
       let audioAvailable = !!candidateWav && candidateWav.isFile() && !candidateWav.isSymbolicLink();
       let key = null;
@@ -2813,10 +2886,11 @@ export function createPracticeCallService(deps = {}) {
           return (await resolve('transcribeVerbatim'))(options);
         };
         const produced = await analyze({
-          callDir: dir, callRecord: record, retry: context.retry,
-          deps: { callText: deps.callText, ...(audioAvailable ? { transcribe } : { audioAvailable: false }), onStage: setStage, clock: () => clock.now(), onEvent: analysisEvent },
+          callDir: dir, callRecord: record, retry: context.retry, ...(record.recall ? { review: recallReviewOf(record.recall.items) } : {}),
+          deps: { callText: reviewTextOf(record), ...(audioAvailable ? { transcribe } : { audioAvailable: false }), onStage: setStage, clock: () => clock.now(), onEvent: analysisEvent },
         });
-        ({ feedback, analysis } = readAnalysis(produced, target));
+        const read = readAnalysis(produced, target);
+        ({ feedback, analysis } = record.recall ? await recordRecall(target, read) : read);
       } catch (error) {
         warn(`[PracticeCall] analysis-retry-failed: ${error?.message || error}`);
         analysis = { ...prior, status: 'failed', error: 'The call review could not be written.' };
@@ -2830,7 +2904,7 @@ export function createPracticeCallService(deps = {}) {
       }
       dbg('analysis-saved', { status: stored.status, written });
       if (written && stored.status === 'ready' && feedback) {
-        await recordHistory({ nodeId: record.nodeId ?? null, company: context.retry?.role?.company ?? '', role: context.retry?.role?.title ?? '', questionCount: Array.isArray(record.setup?.plan?.questions) ? record.setup.plan.questions.length : 0 }, feedback);
+        if (!record.recall) await recordHistory({ nodeId: record.nodeId ?? null, company: context.retry?.role?.company ?? '', role: context.retry?.role?.title ?? '', questionCount: Array.isArray(record.setup?.plan?.questions) ? record.setup.plan.questions.length : 0 }, feedback);
         // The review is stored: the raw tracks are not needed again once the recording exists. A run that could not use
         // them (no transcription key just now) leaves them for another try.
         if (audioAvailable && await store.hasAudio(target)) await store.deleteRawAudio(target, ['candidate.wav', 'interviewer.wav', 'call.wav']).catch(() => {});
@@ -2907,6 +2981,7 @@ export function createPracticeCallService(deps = {}) {
     const status = rerun ? 'analyzing' : analysis?.status === 'ready' || analysis?.status === 'failed' ? analysis.status : 'missing';
     return {
       callId,
+      ...(record.recall ? { recall: true } : {}),
       audioUrl: hasAudio ? `practice-call://${callId}/call.m4a` : null,
       // The recording was removed because only the newest calls keep theirs.
       ...(!hasAudio && record.recordingPruned === true ? { recordingPruned: true, recordingsKept: RECORDINGS_KEPT } : {}),
@@ -2970,6 +3045,7 @@ export function createPracticeCallService(deps = {}) {
           // It is the interview it was: the steering it was planned with stands.
           self.steering = typeof saved.steering === 'string' ? saved.steering : '';
         }
+        self.recall = loaded.recall ?? null;
         self.brief = loaded.brief;
         self.plan = loaded.plan;
         self.countsKey = loaded.countsKey;
@@ -3188,7 +3264,7 @@ export function createPracticeCallService(deps = {}) {
     draftAnswer: async () => {
       const self = call;
       if (!self || self.finished || !self.inCall || self.interviewerEnded || state.interviewerLeft) return { error: 'No one is waiting for an answer.' };
-      if (typeof deps.draftText !== 'function') return { error: 'Suggestions are not available.' };
+      if (typeof (self.recall ? deps.recall?.draftText : deps.draftText) !== 'function') return { error: 'Suggestions are not available.' };
       if (self.drafting) return { error: 'A suggestion is already being written.' };
       // Muted, nothing would be heard: nothing is written (and nothing spent) until the candidate unmutes and asks again.
       if (state.muted) { noteMutedHint('wand'); return { muted: true }; }
@@ -3205,7 +3281,7 @@ export function createPracticeCallService(deps = {}) {
       wand('writing');
       try {
         // The career text and the listing are read once per call, on the first suggestion.
-        self.draftSources ??= loadDraftSources({ resolve, userDataPath, warn, application: self.application, args: self.args, brief: self.brief });
+        if (!self.recall) self.draftSources ??= loadDraftSources({ resolve, userDataPath, warn, application: self.application, args: self.args, brief: self.brief });
         const sources = await self.draftSources;
         // An interviewer line already on its way (a check-in being made, or being said) is heard before the reply is
         // written, as a person would wait for it: the reply answers it, and is never said over it. The wand's quiet pause
@@ -3218,17 +3294,21 @@ export function createPracticeCallService(deps = {}) {
         if (state.muted) return { muted: true };
         // With the coding pad open the wand works the exercise (steps of a line and the pad after it), when the app passes
         // that call in; otherwise it only talks, as before.
-        const working = !!state.pad?.open && typeof deps.draftWorkText === 'function';
+        const working = !self.recall && !!state.pad?.open && typeof deps.draftWorkText === 'function';
         const sheetNo = self.padSheetNo || 0;
-        const draft = await resolve(working ? 'draftWork' : 'draftAnswer');
+        const draft = self.recall ? null : await resolve(working ? 'draftWork' : 'draftAnswer');
         const engineState = self.engine?.state?.() || { transcript: [] };
         // The context is put together by the same function the replay's example answer uses (draftContext).
-        const result = await draft({
+        const participants = (state.participants || []).map(item => ({ id: item.id, name: item.name }));
+        // In a recall interview the wand says what the person's own saved answer says, never a new answer.
+        const result = self.recall ? await draftRecallAnswer({
+          callText: deps.recall.draftText, signal: abort.signal, items: self.recall.items, transcript: engineState.transcript, participants, candidateName: self.candidateName,
+        }) : await draft({
           callText: working ? deps.draftWorkText : deps.draftText, signal: abort.signal,
           ...draftContext({
             brief: self.promptBrief || promptBrief(self.brief), sources, application: self.application,
             candidateName: self.candidateName, transcript: engineState.transcript, pad: state.pad,
-            participants: (state.participants || []).map(item => ({ id: item.id, name: item.name })),
+            participants,
             // What is on the shared screen now; when nothing is, the last screen shown (the question may still be about it).
             screen: sharedScreenForDraft(self),
             timing: draftTimingOf(self, engineState),
@@ -3275,9 +3355,12 @@ export function createPracticeCallService(deps = {}) {
       publish();
       return snapshot();
     },
-    getPreparedCards: () => (call?.plan || []).map(card => ({ ...card })),
+    // The saved answers stay out of sight in a recall interview.
+    getPreparedCards: () => (call?.recall ? [] : call?.plan || []).map(card => ({ ...card })),
     getReplay,
     retryAnalysis,
+    overruleRecall,
+    recallRetryArgs,
     deleteRecording: async callId => {
       const target = typeof callId === 'string' && callId ? callId : state.callId;
       if (!target) return null;

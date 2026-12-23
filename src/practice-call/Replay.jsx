@@ -10,6 +10,8 @@ import {
 import SharedScreen from './SharedScreen.jsx';
 import ExampleAnswer from './ExampleAnswer.jsx';
 import CodingPad from './CodingPad.jsx';
+import { RecallOverview, RecallQuestion } from './RecallFeedback.jsx';
+import { isRecall, recallQuestionAt } from './recallModel.js';
 import { padLangAt, padSnapshotAt, screenAt } from './screenMarkup.js';
 import { describeDeliveryValue, humanizeKey } from './callModel.js';
 
@@ -427,6 +429,8 @@ export default function Replay({ replay, api, initialPositionMs = 0, initialShow
   }, [screenEnlargedShown]);
 
   const callTitle = replay?.persona?.name ? `Interview with ${replay.persona.name}` : 'Practice interview';
+  const recall = isRecall(replay?.feedback) ? replay.feedback : null;
+  const recallQuestion = recall && Number.isInteger(chapter?.questionTurnIndex) ? recallQuestionAt(recall, chapter.questionTurnIndex) : -1;
   const partTitle = chapter ? (chapter.synthetic ? callTitle : chapter.title) : '';
   const startedAt = replay?.startedAt ? new Date(replay.startedAt) : null;
   const dateLabel = startedAt && !Number.isNaN(startedAt.getTime()) ? startedAt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
@@ -471,14 +475,17 @@ export default function Replay({ replay, api, initialPositionMs = 0, initialShow
       className={`pc-scroll-hidden min-h-0 flex-1 overflow-y-auto px-4 py-5 min-[720px]:px-8 min-[720px]:py-6 ${RING}`}>
       <p className="sr-only" role="status" aria-live="polite" data-replay-announce="true">{showOverview ? '' : partTitle}</p>
       {showOverview
-        ? <Overview model={model} replay={replay} overview={overview} typedOnly={typedOnly} hasAudio={!!audioUrl} summaryOpen={summaryOpen} onSummaryOpen={setSummaryOpen} showAll={showAll} onShowAll={setShowAll} callTitle={callTitle} />
+        ? recall ? <RecallOverview feedback={recall} onOverrule={api?.overruleRecall} onRetry={api?.retryMissed} />
+        : <Overview model={model} replay={replay} overview={overview} typedOnly={typedOnly} hasAudio={!!audioUrl} summaryOpen={summaryOpen} onSummaryOpen={setSummaryOpen} showAll={showAll} onShowAll={setShowAll} callTitle={callTitle} />
         : <article key={chapter.index} data-focus-part={chapter.index} className="pc-fade mx-auto w-full max-w-6xl space-y-5">
           {chapter.synthetic ? null : <PartChips chapter={chapter} part={part} onJump={audioUrl ? seekActive : undefined} />}
           <h2 data-focus-title="true" className="text-3xl font-normal leading-tight text-white min-[1000px]:text-4xl">{partTitle}</h2>
           <div className={`grid gap-6 ${showScreen || showPad ? 'min-[1000px]:grid-cols-2' : 'max-w-3xl'}`}>
             <div className="min-w-0 space-y-4">
-              <PartFeedback chapter={chapter} hasFeedback={hasFeedback} />
-              {Number.isInteger(chapter.questionTurnIndex) && typeof api?.exampleAnswer === 'function' && <ExampleAnswer key={chapter.questionTurnIndex} questionTurnIndex={chapter.questionTurnIndex} api={api}
+              {recall
+                ? recallQuestion >= 0 && <RecallQuestion key={recallQuestion} feedback={recall} index={recallQuestion} onOverrule={api?.overruleRecall} heading={false} />
+                : <PartFeedback chapter={chapter} hasFeedback={hasFeedback} />}
+              {!replay?.recall && Number.isInteger(chapter.questionTurnIndex) && typeof api?.exampleAnswer === 'function' && <ExampleAnswer key={chapter.questionTurnIndex} questionTurnIndex={chapter.questionTurnIndex} api={api}
                 example={fetchedExamples[String(chapter.questionTurnIndex)] ?? replay?.examples?.[String(chapter.questionTurnIndex)] ?? null}
                 onExample={storeExample} mainPlaying={playing} onPauseMain={pauseMain} />}
             </div>

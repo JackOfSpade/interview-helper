@@ -288,7 +288,7 @@ export function planFromRetryContext(context) {
   return Array.from(plan, card => card ?? {});
 }
 
-export async function analyzeCall({ callDir, callRecord = {}, plan: givenPlan, brief: givenBrief, retry = null, deps = {} } = {}) {
+export async function analyzeCall({ callDir, callRecord = {}, plan: givenPlan, brief: givenBrief, retry = null, review = null, deps = {} } = {}) {
   if (typeof callDir !== 'string' || !callDir) throw new Error('analyzeCall needs the call directory.');
   // A re-run has no live plan or brief: the retry context (see retryContext) stands in for them.
   const plan = givenPlan ?? (retry ? planFromRetryContext(retry) : undefined);
@@ -368,7 +368,9 @@ export async function analyzeCall({ callDir, callRecord = {}, plan: givenPlan, b
     ...(metricsError ? { metricsError } : {}),
   });
 
-  const picked = pickedCards(callRecord, plan);
+  // `review` ({ schema, profile, prompt, check }) stands in for the mock interview's review; everything around it is shared.
+  const picked = review ? null : pickedCards(callRecord, plan);
+  const profile = review?.profile ?? REVIEW_PROFILE;
   event('picked', {
     cards: list(picked).length, asked: list(picked).filter(card => card?.asked === true).length,
     unasked: list(picked).filter(card => card?.asked === false).length, unprepared: list(picked).some(card => card?.unprepared),
@@ -378,10 +380,11 @@ export async function analyzeCall({ callDir, callRecord = {}, plan: givenPlan, b
   let error = null;
   stage('review');
   for (let attempt = 0; attempt <= MAX_FEEDBACK_RETRIES && !checked; attempt += 1) {
-    const request = { prompt: buildReviewPrompt({ callRecord, plan, brief, metrics, wordsByTurn, transcriptionError, correction: error }),
-      schema: REVIEW_SCHEMA, profile: REVIEW_PROFILE };
+    const request = review
+      ? { prompt: review.prompt({ callRecord, wordsByTurn, transcriptionError, correction: error }), schema: review.schema, profile }
+      : { prompt: buildReviewPrompt({ callRecord, plan, brief, metrics, wordsByTurn, transcriptionError, correction: error }), schema: REVIEW_SCHEMA, profile };
     const started = now();
-    event('review-request', { attempt: attempt + 1, promptChars: request.prompt.length, correction: !!error, model: REVIEW_PROFILE.model, effort: REVIEW_PROFILE.effort });
+    event('review-request', { attempt: attempt + 1, promptChars: request.prompt.length, correction: !!error, model: profile?.model, effort: profile?.effort });
     let raw;
     try {
       raw = await clients.callText(request);
@@ -393,7 +396,7 @@ export async function analyzeCall({ callDir, callRecord = {}, plan: givenPlan, b
     const replyShape = raw && typeof raw === 'object' && !Array.isArray(raw)
       ? { keys: Object.keys(raw).slice(0, 20), chapters: Array.isArray(raw.chapters) ? raw.chapters.length : null, moments: Array.isArray(raw.moments) ? raw.moments.length : null, planned: Array.isArray(raw.feedback?.planned) ? raw.feedback.planned.length : null }
       : { type: Array.isArray(raw) ? 'array' : typeof raw };
-    const checkedAttempt = checkReview(raw, transcript, picked);
+    const checkedAttempt = review ? review.check(raw, callRecord) : checkReview(raw, transcript, picked);
     const fullReply = replyForLog(raw);
     const trimmed = checkedAttempt.trimmed ?? [];
     if (checkedAttempt.review) {
@@ -406,7 +409,7 @@ export async function analyzeCall({ callDir, callRecord = {}, plan: givenPlan, b
     fullReply.more.forEach((group, at) => event('review-reply-text', { attempt: attempt + 1, group: at + 2, groups: fullReply.more.length + 1, replyText: group }));
   }
   if (!checked) {
-    const analysis = compose({ status: 'failed', chapters: [], fillers: { total: 0, perMinute: 0, byAnswer: [] }, error, retry: retryContext(picked, brief) });
+    const analysis = compose({ status: 'failed', chapters: [], fillers: { total: 0, perMinute: 0, byAnswer: [] }, error, ...(review ? {} : { retry: retryContext(picked, brief) }) });
     await writeAnalysis(callDir, analysis, deps);
     event('done', { status: 'failed', ms: elapsed(), error });
     return { analysis, feedback: null };

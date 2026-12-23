@@ -136,6 +136,7 @@ export default function PracticeCallApp() {
       case 'replay': return <Replay replay={replay} api={{
         deleteRecording: () => invoke('deleteRecording'),
         ...(typeof readApi()?.retryAnalysis === 'function' ? { retryAnalysis: () => invoke('retryAnalysis') } : {}),
+        ...(typeof readApi()?.overruleRecall === 'function' ? { overruleRecall: change => invoke('overruleRecall', change), retryMissed: () => invoke('retryMissed') } : {}),
         // "Hear a good answer": the button shows only when the bridge has it (missing from this list in the build of 2026-11-30).
         ...(typeof readApi()?.exampleAnswer === 'function' ? { exampleAnswer: (questionTurnIndex, options) => invoke('exampleAnswer', questionTurnIndex, options) } : {}),
       }} />;

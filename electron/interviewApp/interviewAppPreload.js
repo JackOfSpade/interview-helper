@@ -146,6 +146,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ...(typeof steering === 'string' ? { steering } : {}),
     ...(typeof repeatInterviewId === 'string' ? { repeatInterviewId } : {}),
   }),
+  // Recall practice of the General Q&A: what the next interview asks, one question as it will ask it, and the interview itself.
+  recallSession: () => ipcRenderer.invoke('recall-session', {}),
+  recallItem: ({ cardId }) => ipcRenderer.invoke('recall-item', { cardId }),
+  startRecallCall: ({ cardIds }) => ipcRenderer.invoke('practice-call:start', { nodeId: 'general-qa-recall', recall: { cardIds } }),
   interviewCallRunning: ({ nodeId }) => ipcRenderer.invoke('practice-call:interview-running', { nodeId }),
   listSavedPracticeInterviews: ({ nodeId }) => ipcRenderer.invoke('practice-call:list-saved', { nodeId }),
   removeSavedPracticeInterview: ({ nodeId, id }) => ipcRenderer.invoke('practice-call:remove-saved', { nodeId, id }),

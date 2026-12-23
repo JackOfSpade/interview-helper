@@ -148,7 +148,7 @@ export function draftAnswerPrompt(context = {}) {
 }
 
 /** Tidies a model reply into chat text: no wrapping quotes or label, at most the chat's limit. */
-export function cleanDraft(text) {
+export function cleanDraft(text, maxChars = DRAFT_ANSWER_MAX_CHARS) {
   let value = String(text ?? '').trim();
   value = value.replace(/^(?:your reply|reply|candidate|answer)\s*:\s*/iu, '').trim();
   if (value.length > 1 && /^["“]/u.test(value) && /["”]$/u.test(value)) value = value.slice(1, -1).trim();
@@ -159,10 +159,10 @@ export function cleanDraft(text) {
   value = value.replace(/`+/gu, '')
     .replace(/(^|[^\p{L}\p{N}*])\*{1,3}(?=\S)([^*]*?\S)\*{1,3}(?![\p{L}\p{N}*])/gu, '$1$2')
     .trim();
-  if (value.length > DRAFT_ANSWER_MAX_CHARS) {
-    const cut = value.slice(0, DRAFT_ANSWER_MAX_CHARS);
+  if (value.length > maxChars) {
+    const cut = value.slice(0, maxChars);
     const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
-    value = end > DRAFT_ANSWER_MAX_CHARS / 2 ? cut.slice(0, end + 1) : cut;
+    value = end > maxChars / 2 ? cut.slice(0, end + 1) : cut;
   }
   return value;
 }

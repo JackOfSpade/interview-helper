@@ -14,6 +14,8 @@ import { registerInterviewPreparationHandlers } from '../ipc/interviewPreparatio
 import { createPracticeCallController, createReplayHandler } from '../practiceCall/callWindow.js';
 import { createPracticeAudioHelper, practiceAudioHelperPath } from '../interviewPracticeAudio.js';
 import { createMicrophoneAccess } from '../practiceCall/microphoneAccess.js';
+import { createRecallService, registerRecallHandlers } from '../recall/service.js';
+import { loadInterviewGeneralQa } from '../ipc/interviewQaProjection.js';
 import { getInterviewPracticeRegistry } from '../ipc/interviewPracticeRegistry.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport } from '../ipc/interviewClaudeTransport.js';
 import { claudeUsageLimit, recheckClaudeUsageAfterWake } from '../ipc/claudePause.js';
@@ -371,6 +373,9 @@ if (!app.requestSingleInstanceLock()) {
       const practiceCandidateTagText = ({ prompt, signal } = {}) => reviewTransport.callRaw(prompt, {
         signal, task: 'practice-candidate-voice', claudeStage: 'practice-call-candidate-voice',
       });
+      // Recall practice: interviews on the person's own General Q&A answers.
+      const recall = createRecallService({ userDataPath: roots.data, loadGeneral: loadInterviewGeneralQa, callText: (prompt, options) => reviewTransport.callText(prompt, options) });
+      registerRecallHandlers({ registerHandler: handleSafe, service: recall });
       const helperPath = practiceAudioHelperPath({ packaged: app.isPackaged, projectDir: app.getAppPath() || process.cwd() });
       // An earlier "Don't Allow" is cleared only for the installed app and its helper; a
       // development run belongs to Electron's own bundle and is left alone.
@@ -399,6 +404,11 @@ if (!app.requestSingleInstanceLock()) {
         registry: getInterviewPracticeRegistry(),
         serviceOptions: {
           planText: practicePlanText,
+          recall: {
+            ...recall,
+            reviewText: ({ prompt, schema, signal } = {}) => reviewTransport.callText(prompt, { signal, task: 'recall-review', claudeStage: 'qa-recall-review', responseSchema: schema }),
+            draftText: ({ prompt, signal } = {}) => reviewTransport.callRaw(prompt, { signal, task: 'recall-wand', claudeStage: 'qa-recall-wand' }),
+          },
           draftText: practiceDraftText,
           draftWorkText: practiceDraftWorkText,
           // Sent chat messages are spoken in the candidate's own voice (off in the unit suites).
