@@ -44,12 +44,17 @@
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "tailwindcss": "^4.3.3",
-    "vite": "8.3.4",
+    "vite": "8.4.4",
     "vite-plugin-electron": "^0.29.1"
   },
   "overrides": {
     "global-agent": "4.1.3",
     "deepmerge": "$deepmerge",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.5"
+    "domutils": "4.1.2",
+    "minimatch@>=7.0.0 <11.0.23": "11.0.23",
+    "semver@^5.0.0": "5.7.3",
+    "semver@^6.0.0": "6.3.2",
+    "semver@^7.0.0": "7.8.6",
+    "tar": "8.2.1"
   }
 }
