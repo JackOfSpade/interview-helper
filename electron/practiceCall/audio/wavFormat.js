@@ -48,11 +48,11 @@ export function readPcm16MonoHeader(fd, fs, { prefix, subject = '' } = {}) {
 }
 
 /**
- * Reads `count` frames of an open PCM16 mono WAV, starting at frame `startFrame`, as floats in [-1, 1).
+ * Reads `count` frames of an open PCM16 mono WAV, starting at frame `startFrame`, as they are in the file.
  * A short read (the file is still growing, or ended early) returns only the frames that were there.
  */
-export function readPcm16Floats(fd, fs, startFrame, count) {
-  if (!(count > 0)) return new Float32Array(0);
+export function readPcm16(fd, fs, startFrame, count) {
+  if (!(count > 0)) return Buffer.alloc(0);
   const raw = Buffer.alloc(count * 2);
   let got = 0;
   while (got < raw.length) {
@@ -60,7 +60,13 @@ export function readPcm16Floats(fd, fs, startFrame, count) {
     if (n <= 0) break;
     got += n;
   }
-  const out = new Float32Array(got >> 1);
+  return raw.subarray(0, got - (got % 2));
+}
+
+/** The same frames as floats in [-1, 1). */
+export function readPcm16Floats(fd, fs, startFrame, count) {
+  const raw = readPcm16(fd, fs, startFrame, count);
+  const out = new Float32Array(raw.length >> 1);
   for (let i = 0; i < out.length; i += 1) out[i] = raw.readInt16LE(i * 2) / TWO_POW_15;
   return out;
 }

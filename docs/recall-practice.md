@@ -10,17 +10,21 @@ questions can be asked as well.
 ## The design in one paragraph
 
 It is an interview in the same call window as a mock interview, with one
-difference: the interviewer secretly holds your saved answers. It asks the whole
-question and you answer all of it, uninterrupted. If you left something out it
-asks about that part, as an interviewer who just thought of it would. It never
-shows that it knows. Only the feedback page afterwards says what you remembered
-yourself, what needed a reminder and what you never said, and then how you
-spoke. Answers come back on later days, in other words, until you give them with
+difference: it holds only the questions you picked. The interviewer greets you,
+asks the whole question and you answer all of it, uninterrupted. It acknowledges
+the answer, and after the last one it ends the call. It asks nothing about what
+you left out. Only the feedback page, which then opens by itself, says what you
+remembered and what you never said, and then how you spoke. Answers come back on later days, in other words, until you give them with
 no help.
 
 ## What the owner decided
 
-- The reminder is a follow-up question, not a hint. There is **no hint button**.
+- **Targeted practice (2026-12-25)**: greeting, the picked questions, a short
+  acknowledgement, and an abrupt end. This replaced the follow-up questions about
+  left-out parts, which led a one-question rehearsal away from its question.
+- **The interviewer is from a made-up company**, and no job title is named: one
+  question does not say which role it is for.
+- There is **no hint button**.
 - **Nothing is judged during the call.** Feedback is at the end, about recall
   and about how the answers were spoken.
 - **The magic wand stays**, and says what you should have recalled from your own
@@ -41,8 +45,8 @@ no help.
 | Only the missed parts are shown afterwards | Rereading the whole text feels like learning and is not (Roediger & Karpicke 2006). |
 | The AI marks each part, and you can overrule it | People overrate their own recall; checking one idea at a time fixes that (Dunlosky & Rawson 2012). Speech recognition and the AI can both be wrong. |
 
-Almost none of this research is on one-minute spoken answers. The intervals, the
-pass mark and the number of follow-ups are choices, not findings.
+Almost none of this research is on one-minute spoken answers. The intervals and
+the pass mark are choices, not findings.
 
 ## The call
 
@@ -64,9 +68,10 @@ deleted. Answers about the same story are kept apart. New and
 rewritten answers are shown to read once, which can be skipped; the rest go
 straight in.
 
-**The company.** When all the job questions belong to one company, the
-interviewer works there and the call is titled so. With several, it names none
-as its own and talks about each question's company while on it.
+**The company.** `recallCompany` draws a made-up name and what that company does,
+once per call, and the call is titled so. The one exception: when the questions or
+their saved answers name the one real company they are about ("Why do you want to
+work at Acme?"), the interviewer is from there, since anyone else could not ask.
 
 **Parts.** `qa-recall-plan` splits an answer into parts made of its own
 sentences, each with a cue, a broad question and its exact details, and writes
@@ -74,15 +79,16 @@ three other wordings of the question. It runs once per answer, and again when
 the answer changes.
 
 **The interviewer.** The normal live interviewer with its own run rules
-(`recallRunLines`): at most three follow-ups per question, broad first, then
-naming the subject but never the content. A wrong detail is asked about once,
-neutrally. No praise, no coaching. If you cannot start, it gives you time or a
-place to start. Pauses are waited for longer than in a mock interview, and nobody
+(`recallRunLines`): no question of its own, and the reply after the last answer
+ends the call (`<end-call/>`), which then goes to its feedback without anyone
+hanging up. It is given the subject of each part, never the text, to tell a pause
+from the end. No praise, no coaching. If you say you are lost, it gives you time
+or a place to start; it repeats a question when asked. Pauses are waited for longer than in a mock interview, and nobody
 cuts in. The plan is made in code, with one interviewer, no screens, no coding
 pad and no job listing. It is not counted as a mock interview.
 
-**The wand.** `qa-recall-wand` writes the whole answer, the rest of it, or the
-part a follow-up asks for, from the saved answer only.
+**The wand.** `qa-recall-wand` writes the whole answer, or the rest of it when you
+have begun, from the saved answer only.
 
 **The review.** `qa-recall-review` marks each part. Code checks its reply
 against the transcript, and code, not the AI, marks a part that the wand said.
@@ -91,7 +97,7 @@ against the transcript, and code, not the AI, marks a part that the wand said.
 | --- | --- |
 | You said it | The idea came across before anyone asked for it, in any words |
 | Partly | Its main point was missing |
-| Needed a reminder | Said after a follow-up or a nudge |
+| Needed a reminder | Said after the interviewer gave a place to start |
 | The wand said it | Never counts as remembered |
 | Never said | |
 
@@ -156,5 +162,7 @@ checks the same.
 The plan, wand, review and interviewer were each run live on real answers with a
 made-up candidate, in text (results in `docs/ai-model-selection.md`). In four
 such interviews the interviewer never gave away a part or said it knew the
-answers. No spoken interview has been held yet, so the pause timings are
-untested, and so are the company lines and interviews of more than four questions. The review is a little generous with half-said parts.
+answers. The rules without follow-ups were run live on 2026-12-25 in 18 short
+text calls (full, thin, half-given and lost answers, silences, a repeat, a
+question back, two questions): it asked nothing of its own and ended after the last answer. Only two short spoken rehearsals have been held, so the pause timings are
+barely tested, and interviews of more than four questions are not. The review is a little generous with half-said parts.

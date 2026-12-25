@@ -12,6 +12,8 @@ import {
 import { controlName, eventLogSnapshot, installEventCapture, logEvent, resetEventLogForTest } from '../../src/utils/eventLog.js';
 import { buildMacApplication, readConfiguredMacSigningConfig, selectBuildTarget } from '../build-macos.mjs';
 
+const LOGGED_AT = Date.now(); // read once: two reads can land on the same millisecond and lose their order
+
 async function withTempDir(fn) {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ic-bug-report-'));
   try { return await fn(directory); }
@@ -42,8 +44,8 @@ const sources = (overrides = {}) => ({
   aiSteps: () => [{ at: '2026-11-24T02:24:30.000Z', task: 'interview', stage: 'qa-write', attempt: 1, provider: 'claude', model: 'claude-x', durationMs: 5000, outcome: 'rejected', code: 'invalid' }],
   dataFolder: () => [{ name: 'career-text', kind: 'folder', children: 2, changedAt: 5 }, { name: 'interview-helper-sessions.json', kind: 'file', bytes: 2048, changedAt: 6 }],
   logs: () => [
-    { ts: Date.now() + 2, level: 'error', message: '[build-interview-brief] failed: boom at /Users/someone/secret/file.js token=abc123' },
-    { ts: Date.now() + 1, level: 'info', message: 'fetched https://api.example.test/v1/thing?api_key=zzz#frag for 123e4567-e89b-12d3-a456-426614174000' },
+    { ts: LOGGED_AT + 1, level: 'error', message: '[build-interview-brief] failed: boom at /Users/someone/secret/file.js token=abc123' },
+    { ts: LOGGED_AT, level: 'info', message: 'fetched https://api.example.test/v1/thing?api_key=zzz#frag for 123e4567-e89b-12d3-a456-426614174000' },
   ],
   ...overrides,
 });

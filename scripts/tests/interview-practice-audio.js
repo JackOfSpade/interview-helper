@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { createPracticeAudioHelper, PRACTICE_AUDIO_MESSAGES, practiceAudioHelperPath } from '../../electron/interviewPracticeAudio.js';
 
 const RECORDING = '/tmp/synthetic-practice-call.wav';
-const ERROR_CODES = ['permission-denied', 'unsupported-locale', 'speech-assets', 'unsupported-platform', 'helper-unavailable',
+const ERROR_CODES = ['permission-denied', 'unsupported-platform', 'helper-unavailable',
   'capture-failed', 'recognition-failed', 'playback-failed', 'recording-failed'];
 
 function harness(extra = {}) {
@@ -67,7 +67,7 @@ export default [
       assert.deepEqual(h.helper.start({ recordingPath: RECORDING }), { ok: true });
       assert.equal(h.calls.length, 1);
       assert.equal(h.calls[0].command, '/tmp/synthetic-practice-helper');
-      assert.deepEqual(h.calls[0].args, ['--parent-pid', String(process.pid), '--locale', 'en-US', '--recording', RECORDING]);
+      assert.deepEqual(h.calls[0].args, ['--parent-pid', String(process.pid), '--recording', RECORDING]);
       assert.equal(h.calls[0].options.shell, false);
       assert.deepEqual(h.calls[0].options.stdio, ['pipe', 'pipe', 'pipe']);
       assert.equal(h.helper.state().status, 'starting');
@@ -117,8 +117,6 @@ export default [
         { type: 'level', rms: 0, atMs: 0 },
         { type: 'level', rms: 1, atMs: 200 },
         { type: 'vad', speaking: true, atMs: 300 },
-        { type: 'transcript', text: 'Synthetic words.', segmentId: 's1', final: false, startMs: 10, endMs: 10 },
-        { type: 'transcript', text: 'x'.repeat(4000), segmentId: 's2', final: true, startMs: 10, endMs: 900 },
         { type: 'playback', utteranceId: 'utt_1-A', state: 'started', positionMs: 0, atMs: 5 },
         { type: 'playback', utteranceId: 'utt_1-A', state: 'position', positionMs: 50, atMs: 55 },
         { type: 'playback', utteranceId: 'utt_1-A', state: 'finished', positionMs: 90, atMs: 95 },
@@ -135,12 +133,10 @@ export default [
       // The microphone dropping out (or coming back) mid-call is passed on and leaves the helper ready: the call goes on.
       h.send({ type: 'status', state: 'microphone', available: false, reason: 'failed', extra: 'x' });
       h.send({ type: 'status', state: 'microphone', available: false, reason: 'denied' });
-      h.send({ type: 'status', state: 'microphone', available: false, reason: 'rejoin' });
       h.send({ type: 'status', state: 'microphone', available: true, reason: 'denied' });
-      assert.deepEqual(h.events.slice(-4), [
+      assert.deepEqual(h.events.slice(-3), [
         { type: 'status', state: 'microphone', available: false },
         { type: 'status', state: 'microphone', available: false, reason: 'denied' },
-        { type: 'status', state: 'microphone', available: false, reason: 'rejoin' },
         { type: 'status', state: 'microphone', available: true },
       ]);
       assert.equal(h.helper.state().status, 'ready');
@@ -157,15 +153,8 @@ export default [
         { type: 'status', state: 'listening' }, { type: 'status' },
         { type: 'level', rms: 1.01, atMs: 1 }, { type: 'level', rms: -0.1, atMs: 1 }, { type: 'level', rms: '0.5', atMs: 1 },
         { type: 'level', rms: 0.5, atMs: -1 }, { type: 'level', rms: 0.5, atMs: 1.5 }, { type: 'level', rms: 0.5 },
+        { type: 'transcript', text: 'the helper no longer transcribes', segmentId: 's', final: true, startMs: 0, endMs: 1 },
         { type: 'vad', speaking: 'yes', atMs: 1 }, { type: 'vad', speaking: true, atMs: -5 },
-        { type: 'transcript', text: '', segmentId: 's', final: true, startMs: 0, endMs: 1 },
-        { type: 'transcript', text: 'x'.repeat(4001), segmentId: 's', final: true, startMs: 0, endMs: 1 },
-        { type: 'transcript', text: 'ok', segmentId: 7, final: true, startMs: 0, endMs: 1 },
-        { type: 'transcript', text: 'ok', segmentId: 's', final: 'true', startMs: 0, endMs: 1 },
-        { type: 'transcript', text: 'ok', segmentId: 's', final: true, startMs: 5, endMs: 4 },
-        { type: 'transcript', text: 'ok', segmentId: 's', final: true, startMs: -1, endMs: 4 },
-        { type: 'transcript', text: 'ok', segmentId: 's', final: true, startMs: 0 },
-        { type: 'transcript', text: 42, segmentId: 's', final: true, startMs: 0, endMs: 1 },
         { type: 'playback', utteranceId: 'bad id', state: 'started', positionMs: 0, atMs: 0 },
         { type: 'playback', utteranceId: 'a'.repeat(65), state: 'started', positionMs: 0, atMs: 0 },
         { type: 'playback', utteranceId: 'a', state: 'restarted', positionMs: 0, atMs: 0 },
@@ -202,10 +191,10 @@ export default [
       assert.deepEqual(h.events.at(-1), { type: 'vad', speaking: false, atMs: 2 });
       assert.equal(h.events.length, 2);
       // Lines split across chunks, several lines in one chunk, and multibyte text counted in bytes.
-      const line = `${JSON.stringify({ type: 'transcript', text: 'héllo wörld', segmentId: 's', final: true, startMs: 0, endMs: 5 })}\n`;
+      const line = `${JSON.stringify({ type: 'level', rms: 0.5, atMs: 5, pad: 'héllo wörld' })}\n`;
       const bytes = Buffer.from(line);
       h.raw(bytes.subarray(0, 40)); h.raw(bytes.subarray(40));
-      assert.equal(h.events.at(-1).text, 'héllo wörld');
+      assert.equal(h.events.at(-1).rms, 0.5);
       h.raw(Buffer.concat([bytes, bytes]));
       assert.equal(h.events.length, 5);
       const multibyte = JSON.stringify({ ...good, pad: 'é'.repeat(9000) });

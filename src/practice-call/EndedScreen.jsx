@@ -23,7 +23,7 @@ export default function EndedScreen({ state, onChooseFeedback }) {
         <span aria-hidden="true" className={`grid h-14 w-14 place-items-center rounded-full transition-colors duration-300 ${analysing ? 'bg-[#8ab4f8]/15 text-[#8ab4f8]' : 'bg-[#3c4043] text-[#e8eaed]'}`}>
           {analysing ? <AudioLines size={26} className="pc-breathe" /> : <PhoneOff size={24} />}
         </span>
-        <h1 className="text-2xl font-normal text-white">{analysing ? 'Preparing your feedback' : state?.interviewerLeft ? 'Call ended' : 'You left the call'}</h1>
+        <h1 className="text-2xl font-normal text-white">{analysing ? 'Preparing your feedback' : state?.interviewerLeft || state?.error ? 'Call ended' : 'You left the call'}</h1>
         <p className="inline-flex items-center gap-1.5 rounded-full bg-white/5 px-3 py-1 text-xs text-[#9aa0a6]"><Clock size={12} aria-hidden="true" />Call length {formatTime(state?.activeMs ?? state?.elapsedMs)}</p>
       </header>
       {choosing ? <section aria-label="Feedback choice" className="pc-fade space-y-4">

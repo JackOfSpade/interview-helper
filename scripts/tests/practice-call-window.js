@@ -336,6 +336,11 @@ test('a recall interview\u2019s feedback can be marked, and retried in a fresh w
   service.recallRetryArgs = async () => null;
   assert.match((await invoke('practice-call-window:retry-missed')).error, /nothing left/u);
   assert.equal(calls.start, 1);
+  // While the review of another call is being run again a start is refused: the feedback stays open and says why.
+  service.recallRetryArgs = async () => ({ nodeId: 'rehearsal-1', recall: { cardIds: ['g1'] } });
+  service.busy = () => true;
+  assert.match((await invoke('practice-call-window:retry-missed')).error, /still being written/u);
+  assert.deepEqual([calls.start, windows[1].destroyed], [1, false]);
 });
 
 export default cases;

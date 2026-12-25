@@ -23,7 +23,7 @@
     "timestamp": "none",
     "extendInfo": {
       "NSCameraUsageDescription": "Show your own camera preview during calls. Video stays on this Mac and is never recorded or sent.",
-      "NSMicrophoneUsageDescription": "Hear your answers during interview calls. Audio is transcribed on this Mac and recorded locally for your feedback."
+      "NSMicrophoneUsageDescription": "Hear your answers during interview calls. Audio is sent to ElevenLabs to be transcribed and recorded on this Mac for your feedback."
     }
   },
   "directories": {

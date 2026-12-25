@@ -174,6 +174,8 @@ export function createPracticeCallController(deps = {}) {
       try { win.show(); win.focus(); } catch { /* window is going away */ }
       return alreadyRunning();
     }
+    // A start that would be refused (an earlier call's review being run again) must not close the feedback on screen.
+    if (windowAlive() && service.busy?.()) return { ...alreadyRunning(), error: { code: 'already-running', message: 'The feedback on another call is still being written. Try again in a moment.' } };
     if (windowAlive()) closeReplayWindow();
     // The setup before the call rings (voice, sessions, microphone) takes several seconds.
     // The window opens as soon as that setup begins, so the audio check is on screen while it

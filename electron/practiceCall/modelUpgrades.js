@@ -8,6 +8,7 @@
 import nodeFs from 'node:fs';
 import { atomicWriteFile } from '../utils/atomicWrite.js';
 import { MODEL_ID } from './eleven/dialogueVoice.js';
+import { LIVE_SCRIBE_MODEL } from './eleven/liveScribe.js';
 import { SCRIBE_MODEL, SCRIBE_URL } from './eleven/scribe.js';
 import { SMART_TURN_URL, TONE_URL } from './models/modelStore.js';
 
@@ -62,6 +63,13 @@ export function newerTranscriptModels(message, current) {
     .filter(id => /^scribe_v\d+(?:_\d+)?$/u.test(id) && isNewer(id, current)).sort(newestFirst)
     .map(id => ({ id, name: transcriptName(id), costsMore: false }));
 }
+/** The live transcription models, from the same kind of refusal: "Supported models: 'scribe_v2_realtime', 'scribe_v3_live'". */
+export function newerLiveModels(message, current) {
+  const listed = /supported models:(.*)$/isu.exec(String(message ?? ''))?.[1] ?? '';
+  return [...listed.matchAll(/'([^']+)'/gu)].map(match => match[1])
+    .filter(id => /^scribe_v\d+(?:_\d+)?_(?:live|realtime)$/u.test(id) && isNewer(id, current)).sort(newestFirst)
+    .map(id => ({ id, name: `${transcriptName(id.replace(/_(?:live|realtime)$/u, ''))} Live`, costsMore: false }));
+}
 const transcriptName = id => id.replace(/^scribe_v(\d+)(?:_(\d+))?$/u, (_all, major, minor) => `Scribe v${major}${minor ? `.${minor}` : ''}`);
 
 /** The newest Smart Turn version published, as 'v3.2', from the repository names and the files in them. */
@@ -78,6 +86,7 @@ export function newestSmartTurn(repositories) {
 const PARTS = Object.freeze({
   voice: { base: MODEL_ID, use: 'the voices in practice calls' },
   transcript: { base: SCRIBE_MODEL, use: 'call transcripts' },
+  live: { base: LIVE_SCRIBE_MODEL, use: 'live transcription in calls' },
 });
 const emptyState = () => ({ version: 1, checkedAt: 0, triedAt: 0, adopted: {}, rejected: {}, notices: {}, dismissed: [] });
 const plainObject = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
@@ -105,10 +114,11 @@ function readState(filePath, fs) {
  * @param {string} options.filePath where the choice, the refusals and the notices are kept
  * @param {Function} options.readKey resolves the ElevenLabs key
  * @param {{ voice: Function, transcript: Function }} options.tests `({ id, key, transcriptModel, signal }) -> { ok, reason }`; a throw means "could not tell"
+ * @param {Function} [options.listLive] `({ key })` -> the service's list of live transcription models; without it they are not checked
  * @param {Function} [options.isBusy] true while a call window is open: nothing is checked, tested or switched then
  */
 export function createModelUpgrades({
-  filePath, readKey, tests, isBusy = () => false, fetch = globalThis.fetch, now = Date.now, logger = null, onChange = null,
+  filePath, readKey, tests, listLive = null, isBusy = () => false, fetch = globalThis.fetch, now = Date.now, logger = null, onChange = null,
   fs = nodeFs, write = atomicWriteFile,
   timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle) },
 } = {}) {
@@ -214,6 +224,7 @@ export function createModelUpgrades({
     if (key) {
       // Transcription first: the voice test listens with it.
       await attempt('transcription', async () => upgrade('transcript', newerTranscriptModels(await transcriptListing(key), modelFor('transcript')), key));
+      if (listLive) await attempt('live transcription', async () => upgrade('live', newerLiveModels(await listLive({ key }), modelFor('live')), key));
       await attempt('voices', async () => upgrade('voice', newerVoiceModels(await getJson(ELEVEN_MODELS_URL, { 'xi-api-key': key }), modelFor('voice')), key));
     }
     await attempt('Smart Turn', async () => {
@@ -255,6 +266,7 @@ export function createModelUpgrades({
     check, due, notices, reportFailure,
     voiceModel: () => modelFor('voice'),
     transcriptModel: () => modelFor('transcript'),
+    liveModel: () => modelFor('live'),
     async dismiss(id) {
       if (typeof id !== 'string' || !id || id.length > 200) throw new TypeError('That notice is not known.');
       if (!state.dismissed.includes(id)) state.dismissed = [...state.dismissed, id].slice(-100);
@@ -270,6 +282,11 @@ export function upgradingVoiceFactory(createFactory, upgrades) {
     ...options, modelId: () => upgrades.voiceModel(), fallbackModelId: MODEL_ID,
     onModelFailed: (id, code) => upgrades.reportFailure('voice', id, code),
   });
+}
+
+/** The live transcript on the model in use, falling back to the built-in one inside the same call. */
+export function upgradingLiveTranscriber(create, upgrades) {
+  return options => create({ ...options, modelId: upgrades.liveModel(), onModelFailed: (id, code) => upgrades.reportFailure('live', id, code) });
 }
 
 /** Transcription on the model in use. A failure other than the account's own is tried again on the built-in model. */

@@ -2,39 +2,19 @@
 
 Measurement probes and a live-call runner. Nothing here is imported by the app.
 
-**Recordings and transcripts stay out of the repo.** Use a scratch directory
-(`/tmp/speech-probe` below) and delete everything in it after scoring.
+**Recordings and transcripts stay out of the repo.** Use a scratch directory and delete everything in it after scoring.
 
-## A. Does Apple's on-device SpeechTranscriber keep um/uh?
+## A. How many um/uh does a transcript keep?
 
-Rule: if it keeps >= 80% of the reference um/uh, analysis stays local.
-
-Requires macOS 26+ on Apple Silicon and Xcode command line tools. The first
-`record` run asks for microphone permission for your terminal app.
+`filler-score.mjs` scores a transcript of `reading-script.md`, read aloud with every marked {um}/{uh} and [restart: ...],
+against the script. The transcript is JSON: `[{ "text": "..." }, ...]` in speaking order.
 
 ```sh
-# 1. Build into a scratch dir
-scripts/practice-probes/build-speech-probe.sh /tmp/speech-probe/SpeechProbe
-
-# 2. Record 150 s while reading scripts/practice-probes/reading-script.md aloud
-#    (say every marked {um}/{uh}, and speak the [restart: ...] words)
-/tmp/speech-probe/SpeechProbe record --seconds 150 --out /tmp/speech-probe/reading.caf
-
-# 3. Transcribe the file on-device (may download speech assets the first time)
-/tmp/speech-probe/SpeechProbe transcribe --in /tmp/speech-probe/reading.caf --out /tmp/speech-probe/words.json
-
-# 4. Score
-node scripts/practice-probes/filler-score.mjs --script scripts/practice-probes/reading-script.md --transcript /tmp/speech-probe/words.json
-
-# 5. Delete the recording and transcript
-rm -rf /tmp/speech-probe
+node scripts/practice-probes/filler-score.mjs --script scripts/practice-probes/reading-script.md --transcript /tmp/words.json
 ```
 
-Verdict: `local` (recall >= 0.8), `cloud` (recall < 0.8), or `INCONCLUSIVE`
-(empty transcript or WER > 0.5, i.e. a bad recording; re-record).
-
-Note: the SDK's SpeechTranscriber has no disfluency option (only
-`etiquetteReplacements`), so the probe passes no transcription options.
+It reports the recall of the marked fillers, or `INCONCLUSIVE` (empty transcript or WER > 0.5, i.e. a bad recording).
+Written in November to test Apple's on-device recogniser, which kept 43% of them; the app uses ElevenLabs Scribe instead.
 
 ## B. A whole live call from source, answered by chat
 
@@ -47,7 +27,7 @@ commands. It spends Claude usage and ElevenLabs credits.
 node --import ./scripts/test-stubs/register.mjs scripts/practice-probes/live-call.mjs "$PWD" /tmp/practice-live "Quick recruiter screen, about 6 minutes"
 ```
 
-It does not cover microphone capture, on-device transcription or turn-taking on real speech: those
+It does not cover microphone capture, live transcription or turn-taking on real speech: those
 need a spoken call in the built app.
 
 ## C. The acknowledgement ("opener") on the real Claude CLI
@@ -97,7 +77,7 @@ node scripts/practice-probes/main-first-sentence.mjs <call.json> --model opus --
 
 `inject-probe.mjs` launches a real Practice Audio Helper build, waits for `status ready` (checks `inject: true`), speaks
 two synthetic sentences with a 2.2 s pause (macOS `say`, converted with `afconvert` to 24 kHz PCM16) into the microphone
-signal over `inject` / `inject-audio` / `inject-end`, and prints the inject, vad, transcript and playback events with
+signal over `inject` / `inject-audio` / `inject-end`, and prints the inject, vad and playback events with
 numbers, then reads the 16 kHz recording. Run 1 also plays an interviewer line (`play`/`audio`/`end`) during the
 injected line; run 2 sends `inject-cancel` with `fadeMs` 60 after 3 s. Without microphone permission the helper runs on
 its silent microphone (level stays 0 before the line), which must still carry the injected audio. Scratch files go to

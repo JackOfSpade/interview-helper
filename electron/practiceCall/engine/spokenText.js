@@ -36,6 +36,9 @@ export function mostlySameWords(guess, final) {
 /** What was heard ends a sentence (a final or caption ending in . ? !). */
 export const endsSentence = value => /[.?!…]["'”’)\]]*$/u.test(String(value ?? '').trim());
 
+/** How many sentences of `value` are over, with words after them. */
+export const sentencesOver = value => (String(value ?? '').match(/[.?!…]["'”’)\]]*\s+(?=\S)/gu) ?? []).length;
+
 /** The last sentence heard of the answer so far; text that has no sentence end falls back to its last ~20 words. */
 export function lastSentenceOf(text) {
   const parts = String(text ?? '').split(/(?<=[.!?…])\s+/u).map(part => part.trim()).filter(Boolean);

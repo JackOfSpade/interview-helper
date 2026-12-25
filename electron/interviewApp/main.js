@@ -38,9 +38,10 @@ import { createPracticeVoiceStore, practiceVoiceState, registerPracticeVoiceHand
 import { CANDIDATE_VOICE_GENDERS } from '../practiceCall/candidateVoice.js';
 import { createDialogueVoiceFactory } from '../practiceCall/eleven/dialogueVoice.js';
 import { readElevenLabsKey } from '../practiceCall/eleven/elevenKey.js';
+import { createLiveTranscriber, listLiveModels } from '../practiceCall/eleven/liveScribe.js';
 import { transcribeVerbatim } from '../practiceCall/eleven/scribe.js';
 import { createModelSelfTests } from '../practiceCall/modelSelfTests.js';
-import { createModelUpgrades, upgradingTranscriber, upgradingVoiceFactory } from '../practiceCall/modelUpgrades.js';
+import { createModelUpgrades, upgradingLiveTranscriber, upgradingTranscriber, upgradingVoiceFactory } from '../practiceCall/modelUpgrades.js';
 import { AI_MODEL_NOTICES_CHANGED_CHANNEL, registerAiModelNoticeHandlers } from './aiModelNotices.js';
 import { parallelImageSearch, readParallelKey } from '../ipc/parallelSearch.js';
 
@@ -215,7 +216,7 @@ if (!app.requestSingleInstanceLock()) {
     // Once a day, never while a call window is open: newer voice, transcription and on-device models.
     const upgrades = createModelUpgrades({
       filePath: path.join(roots.profile, 'ai-models.json'), logger,
-      readKey: () => readElevenLabsKey(), tests: createModelSelfTests(),
+      readKey: () => readElevenLabsKey(), tests: createModelSelfTests(), listLive: listLiveModels,
       isBusy: () => Boolean(practiceCallController?.getWindow()),
       onChange: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(AI_MODEL_NOTICES_CHANGED_CHANNEL, upgrades.notices()); },
     });
@@ -418,6 +419,8 @@ if (!app.requestSingleInstanceLock()) {
           // The newest voice and transcription models that passed the app's test, with the built-in ones behind them.
           voiceFactory: upgradingVoiceFactory(createDialogueVoiceFactory, upgrades),
           transcribeVerbatim: upgradingTranscriber(transcribeVerbatim, upgrades),
+          // What the candidate says, as they say it (off in the unit suites).
+          liveTranscriber: upgradingLiveTranscriber(createLiveTranscriber, upgrades),
           candidateVoiceGender: () => practiceVoice?.read(),
           // Pictures and diagrams on the prepared shared screens (off in the unit suites).
           visualPickText: practiceVisualPickText,

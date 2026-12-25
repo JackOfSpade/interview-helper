@@ -8,7 +8,7 @@ import { parseVerdict, repeatsRecentReaction, withoutSpeakerLabel } from './prac
 import { SHARE_GAP_MIN_MS, preparedQuestion, resolvePrepared, screenDelayMs } from './practiceCall/engine/preparedScreens.js';
 import { OVERLAP_LOOKBACK_MS, createRecognisedSpeech } from './practiceCall/engine/recognisedSpeech.js';
 import {
-  chatIdsOf, endsSentence, heardByMessage, heardChars, heardFor, joinPauseMs, lastSentenceOf, nameIndex, nonSpace,
+  chatIdsOf, endsSentence, sentencesOver, heardByMessage, heardChars, heardFor, joinPauseMs, lastSentenceOf, nameIndex, nonSpace,
   sameWords, sentenceAt, sentenceBefore, spokenChars, stripAudioTags, tokens, unheardFor,
 } from './practiceCall/engine/spokenText.js';
 import { DEFAULT_CALL_THRESHOLDS } from './practiceCall/engine/thresholds.js';
@@ -338,6 +338,27 @@ export function createPracticeCallEngine({
   }
   /** `text` as the interviewer hears it, when it is the recognised speech since `fromMs`; anything else as it is. */
   const asHeard = (text, fromMs = turnStartMs) => ((injectedHeard.length || injecting?.started) && text && text === candidateText(fromMs) ? heardCandidateText(fromMs) || text : text);
+  /**
+   * The words of this turn as transcript entries: one, unless the candidate spoke and a line in their injected voice was
+   * said as well. Those are apart, so that a line written for them is never taken for their own words, or theirs for it.
+   */
+  function spokenEntries() {
+    const playing = playingLine();
+    const groups = [];
+    for (const item of speech.since(turnStartMs).sort((a, b) => a.startMs - b.startMs)) {
+      const words = item.text.trim();
+      if (!words) continue;
+      const mid = Number.isFinite(item.endMs) ? (item.startMs + item.endMs) / 2 : item.startMs;
+      const voiced = injectedHeard.some(line => mid >= line.startMs - INJECTED_MATCH_EARLY_MS && mid <= line.endMs + INJECTED_MATCH_LATE_MS)
+        || (!!playing && mid >= playing.startMs - INJECTED_MATCH_EARLY_MS);
+      const endMs = Math.max(item.startMs, Number.isFinite(item.endMs) ? item.endMs : item.startMs);
+      const last = groups.at(-1);
+      if (last?.voiced === voiced) { last.words.push(words); last.endMs = Math.max(last.endMs, endMs); } else groups.push({ voiced, words: [words], startMs: item.startMs, endMs });
+    }
+    if (!groups.length) return [];
+    if (groups.length === 1) return [{ speaker: 'candidate', text: candidateText(), ...candidateSpan() }];
+    return groups.map(group => ({ speaker: 'candidate', text: group.words.join(' '), startMs: Math.round(group.startMs), endMs: Math.round(group.endMs) }));
+  }
   // The helper's VAD onset can trail the recogniser's start, so look back a little.
   const overlapText = record => candidateText(record.startMs - OVERLAP_LOOKBACK_MS);
   const lastSpoken = () => {
@@ -1664,8 +1685,8 @@ export function createPracticeCallEngine({
 
   /**
    * The watcher chose when the person comes in (cutInInfo.when), from how they interrupt. "now": at the next breath, at
-   * most cutInHoldMs. "sentence-end": once what was heard ends a sentence (a final ending in . ? ! during the hold, or a
-   * breath after such a word), at most cutInSentenceMaxMs, after which it comes in at the next breath as "now" does.
+   * most cutInHoldMs. "sentence-end": once what was heard ends a sentence (a final ending in . ? ! during the hold, the
+   * first word after such an end, or a breath after it), at most cutInSentenceMaxMs, after which it comes in at the next breath as "now" does.
    * A cut-in the watcher asked for is ready to commit: this returns whether to. While the candidate is mid-sentence it waits
    * for the next breath (the VAD end commits it), at most cutInHoldMs; then, if more than cutInStaleWords words have been said
    * since the look began, it is about something said sentences ago: dropped unspoken, and the watcher is asked again at once.
@@ -1689,6 +1710,7 @@ export function createPracticeCallEngine({
     if (info.when === 'sentence-end' && !sentenceOver && !paused && !reply.sentenceGaveUp) {
       if (!reply.sentenceHeld && !cutInIsStale(reply)) {
         reply.sentenceHeld = true;
+        reply.heldSentences = sentencesOver(candidateText());
         reply.holdAt ??= now();
         reply.sentenceTimer = schedule(th.cutInSentenceMaxMs, () => {
           reply.sentenceTimer = null;
@@ -1766,7 +1788,7 @@ export function createPracticeCallEngine({
   function startSpokenTurn(immediate, respeculated) {
     const text = candidateText();
     beginTurn({
-      text, candidates: [{ speaker: 'candidate', text, ...candidateSpan() }], lastWordAt: lastWordClock(), immediate,
+      text, candidates: spokenEntries(), lastWordAt: lastWordClock(), immediate,
       respeculated, specTokens: tokens(text).length,
     });
   }
@@ -1781,8 +1803,12 @@ export function createPracticeCallEngine({
   }
 
   /** Answered questions, counting words and pad edits no reply has been committed for yet (a hang-up mid-answer). */
+  let answeredAtEnd = null;
   function answeredNow() {
-    const pending = tokens(candidateText()).length + pendingTyped.reduce((sum, item) => sum + tokens(item.text).length, 0);
+    if (answeredAtEnd) return [...answeredAtEnd];
+    // A reply being played has already counted the words it answers, though the turn only moves past them when it ends.
+    const spoken = current?.committed ? 0 : tokens(candidateText()).length;
+    const pending = spoken + pendingTyped.reduce((sum, item) => sum + tokens(item.text).length, 0);
     const open = answerWords + pending >= ANSWER_MIN_WORDS || Math.abs(padText.length - padAtAsk) >= ANSWER_MIN_PAD_CHARS ? openQuestions : [];
     return [...answeredQuestions, ...open.filter(number => !answeredQuestions.includes(number))];
   }
@@ -1874,12 +1900,15 @@ export function createPracticeCallEngine({
     // A cut-in on live speech: the candidate is still talking, so the words so far (more than when the look began) are
     // what the interviewer cut into. A reply with nothing to say takes nothing from the candidate.
     if (reply.liveLook && !reply.silent && candidateText()) {
-      reply.candidates = [{ speaker: 'candidate', text: candidateText(), ...candidateSpan(), interrupted: true, cutOffBy: 'interviewer',
+      const heard = spokenEntries();
+      reply.candidates = [...heard.slice(0, -1), { ...heard.at(-1), interrupted: true, cutOffBy: 'interviewer',
         // Why, and whether the candidate was still talking: an answer that had essentially finished is not one the interviewer had to stop.
         // A voice line at a breath between two of its sentences is not finished while it has more to say (call-mwua5djj: cut with
         // a tenth of the answer unsaid and reported as no cut-in).
         ...(reply.cutInInfo?.reason ? { cutInReason: reply.cutInInfo.reason } : {}), cutWhileSpeaking: !paused && (speaking || injectedMoreToSay()) }];
     }
+    // A check-in after <listen/>: the half-given answer it was waiting on is in no entry yet, and the turn moves on past it.
+    if ((reply.checkIn || reply.carryOn || reply.padProgress) && !reply.candidates.length) reply.candidates = spokenEntries();
     // Commit is the one point where a reply is certain to be delivered: a speculative reply thrown away
     // (resumed, respeculated, listen) or one the voice never spoke never gets here, so it counts nothing.
     noteAnswer(reply.candidates); // these words answer what was asked before this reply, so they are counted first
@@ -1900,7 +1929,8 @@ export function createPracticeCallEngine({
     }
     markPicturesReceived(reply);
     if (reply.candidates.length) { candidateSpoke = false; clearLiveAnswer(); }
-    if (reply.liveLook && cutEntry) openLiveCut(reply, cutEntry, fromMs);
+    // Words said after this join the entry that was cut, so with several entries it is only that one's words that are re-read.
+    if (reply.liveLook && cutEntry) openLiveCut(reply, cutEntry, reply.candidates.length > 1 ? Math.max(fromMs, cutEntry.startMs - 1) : fromMs);
     if (reply.parts.length) {
       const at = helperTimelineMs();
       reply.entry = addEntry({ speaker: 'interviewer', text: stripAudioTags(reply.parts.join(' ')), startMs: at, endMs: at, ...(reply.statement === true && (!reply.checkIn || reply.carryOn) ? { statement: true } : {}) });
@@ -2623,7 +2653,7 @@ export function createPracticeCallEngine({
     const atMs = helperTimelineMs();
     // Words the candidate already said aloud that no reply has answered stay in the turn, ahead of the typed text.
     const spokenText = candidateText();
-    const spoken = spokenText ? [{ speaker: 'candidate', text: spokenText, ...candidateSpan() }] : [];
+    const spoken = spokenEntries();
     // Lines already spoken in the candidate's voice (when a later one could not be) come first, as spoken.
     const voiced = voicedDone;
     voicedDone = [];
@@ -3149,8 +3179,10 @@ export function createPracticeCallEngine({
     if (String(event.text ?? '').trim()) resetSilence(); // the candidate actually said something
     if (liveCutProtects(current)) syncLiveCut();
     else if (candidateSpoke && speaking) armLiveLook();
-    // A cut-in waiting for the end of the sentence on live speech: a final that ends one is that moment.
-    if (current && !current.committed && current.sentenceHeld && !current.sentenceGaveUp && event.final && endsSentence(event.text)) {
+    // A cut-in waiting for the end of the sentence on live speech: a final that ends one is that moment. Speech without a
+    // pause is not settled for a long time, so a sentence that is over with the next one begun counts as well.
+    if (current && !current.committed && current.sentenceHeld && !current.sentenceGaveUp
+      && (event.final ? endsSentence(event.text) : sentencesOver(candidateText()) > current.heldSentences)) {
       current.sentenceDone = true;
       tryCommit(current);
     }
@@ -4088,8 +4120,23 @@ export function createPracticeCallEngine({
   }
 
   // ---- end of call ----------------------------------------------------------
+  /**
+   * What the candidate had said when the call ended, and no reply had taken yet, is part of the conversation: without it
+   * a call hung up right after an answer has no answer (call-my33fyxq, 2026-12-25). Words over a reply on air are not:
+   * the turn they would belong to has not begun.
+   */
+  function keepUnansweredWords() {
+    if (current?.committed || cancelling || !transcript.some(entry => entry.speaker === 'interviewer')) return;
+    if (current?.typed) { for (const entry of current.candidates) addEntry({ ...entry }); return; }
+    for (const entry of spokenEntries()) addEntry(entry);
+    for (const entry of voicedDone) addEntry({ ...entry });
+  }
+
   function end(reason, code, extra = {}) {
     if (phase === 'ended') return;
+    answeredAtEnd = answeredNow(); // while it is still known which words the reply on air has counted
+    // An interviewer who ends the call does it with a reply that has taken them, unless they gave up on a silent line.
+    if (reason !== 'interviewer' || extra.cause === 'silence') keepUnansweredWords();
     const reply = current;
     current = null;
     if (reply) {
@@ -4151,7 +4198,8 @@ export function createPracticeCallEngine({
       joinedQueue.push({ name: member.name, atMs: elapsed() });
     },
     hangUp() { end('candidate'); },
-    state: () => ({ phase, transcript: transcript.map(entry => ({ ...entry })), elapsedMs: elapsed(), paused, pausedMs: currentPauseMs(), askedQuestions: [...askedQuestions], askedTexts: askedTextsNow(), answeredQuestions: answeredNow(),
+    // `pending`: what the candidate has said that no reply has taken yet, so it is in no entry.
+    state: () => ({ phase, transcript: transcript.map(entry => ({ ...entry })), pending: phase === 'ended' || current?.committed ? '' : asHeard(candidateText()), elapsedMs: elapsed(), paused, pausedMs: currentPauseMs(), askedQuestions: [...askedQuestions], askedTexts: askedTextsNow(), answeredQuestions: answeredNow(),
       screen: screenShown ? { ...screenShown } : null, pad: { ...padState } }),
   };
 }

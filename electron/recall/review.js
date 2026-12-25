@@ -71,7 +71,7 @@ export function recallReviewPrompt({ items, callRecord, wordsByTurn = {}, transc
     number: index + 1, asked: item.asked,
     parts: item.parts.map((part, order) => ({ part: order + 1, text: part.text, exactDetails: array(part.facts) })),
   }));
-  return `A person is learning to give their own interview answers from memory, in their own words. They have just had a short practice interview. The interviewer asked each question, let them answer, and then asked about parts they had left out. Mark what they remembered, then describe how they spoke. They read this afterwards; write to them as "you", plainly and briefly.
+  return `A person is learning to give their own interview answers from memory, in their own words. They have just had a short practice interview. The interviewer asked each question and let them answer. It asks nothing about what they leave out, and only gives a place to start when they are lost. Mark what they remembered, then describe how they spoke. They read this afterwards; write to them as "you", plainly and briefly.
 
 WHAT THEY REMEMBERED: one entry for every saved answer below, in order, with one entry for every part of it.
 - turn: the interviewer turn that asked the question. -1 when it was never asked: then every part is "missed" with turn -1 and an empty note.

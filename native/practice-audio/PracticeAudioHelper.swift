@@ -1,13 +1,10 @@
 // Interview practice call audio: microphone capture, voice-processed playback
 // (one shared AVAudioEngine so the echo canceller has the playback reference),
-// on-device transcription and a local 16 kHz WAV recording.
-// Stdout is a private bounded NDJSON pipe to Electron, not a transcript log.
-// Transcript text is never written to stderr, a file or anywhere but stdout.
+// voice activity and a local 16 kHz WAV recording, which the app transcribes as it grows.
+// Stdout is a private bounded NDJSON pipe to Electron.
 import Foundation
 import AppKit
-import Speech
 import AVFoundation
-import CoreMedia
 import Darwin
 
 final class ProtocolWriter: @unchecked Sendable {
@@ -322,33 +319,8 @@ final class TimelineClock: @unchecked Sendable {
     }
 }
 
-/// Which stretches of the timeline carry an injected line. While the microphone is muted,
-/// transcripts are dropped unless they overlap one of these (the line is "spoken" on the mic).
-final class InjectSpans: @unchecked Sendable {
-    private let lock = NSLock()
-    private var spans: [(id: String, startMs: Int, endMs: Int)] = []
-
-    func open(id: String, startMs: Int) {
-        lock.lock(); defer { lock.unlock() }
-        spans.append((id, startMs, Int.max))
-        if spans.count > 32 { spans.removeFirst(spans.count - 32) }
-    }
-
-    func close(id: String, endMs: Int) {
-        lock.lock(); defer { lock.unlock() }
-        for index in spans.indices where spans[index].id == id && spans[index].endMs == Int.max {
-            spans[index].endMs = endMs
-        }
-    }
-
-    func overlaps(startMs: Int, endMs: Int) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return spans.contains { $0.startMs <= endMs && startMs <= $0.endMs }
-    }
-}
-
 /// Mic buffers arrive on the render thread; they are only copied there. All
-/// conversion, injection, VAD, analyzer feeding and WAV writing happen on `queue`.
+/// conversion, injection, VAD and WAV writing happen on `queue`. The app transcribes from the WAV.
 /// An injected line (the candidate's AI voice) is summed into the mono microphone
 /// samples at the start of `process`, so it takes exactly the path real speech takes.
 final class MicProcessor: @unchecked Sendable {
@@ -380,12 +352,9 @@ final class MicProcessor: @unchecked Sendable {
     private static let injectTailSec = 0.4
 
     private let queue = DispatchQueue(label: "practice-audio.mic", qos: .userInitiated)
-    private let analyzerFormat: AVAudioFormat?
-    private let input: AsyncStream<AnalyzerInput>.Continuation?
     private let writer: ProtocolWriter
     private let wav: WavWriter
     private let clock: TimelineClock
-    private let spans: InjectSpans
     private let fail: @Sendable (String) -> Void
     private let wavFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
                                           channels: 1, interleaved: true)!
@@ -393,14 +362,12 @@ final class MicProcessor: @unchecked Sendable {
     private let formatLock = NSLock()
     private var monoFormat: AVAudioFormat?
     // Queue-confined state.
-    private var analyzerConverter: AVAudioConverter?
     private var wavConverter: AVAudioConverter?
     private var sourceRate = 0.0
     private var timelineSec = 0.0
     private var lastArrival: TimeInterval?
     private var interrupted = false
     private var muted = false
-    private var analyzerNeedsStart = true
     private var vad = EnergyVad()
     /// Speech on the raw microphone while muted, never heard by anyone: only tells the call to show "You're muted".
     private var mutedVad = EnergyVad()
@@ -415,17 +382,10 @@ final class MicProcessor: @unchecked Sendable {
     private var lines: [InjectLine] = []
     private var injectTailUntilSec = 0.0
 
-    /// `analyzerFormat` and `input` are nil when on-device recognition is unavailable (a call
-    /// without microphone access whose speech assets could not be prepared).
-    init(analyzerFormat: AVAudioFormat?, input: AsyncStream<AnalyzerInput>.Continuation?,
-         writer: ProtocolWriter, wav: WavWriter, clock: TimelineClock, spans: InjectSpans,
+    init(writer: ProtocolWriter, wav: WavWriter, clock: TimelineClock,
          fail: @escaping @Sendable (String) -> Void) {
-        self.analyzerFormat = analyzerFormat; self.input = input; self.writer = writer
-        self.wav = wav; self.clock = clock; self.spans = spans; self.fail = fail
+        self.writer = writer; self.wav = wav; self.clock = clock; self.fail = fail
     }
-
-    /// Whether speech reaching this processor is transcribed. Without it a microphone could be heard but not understood.
-    var recognizes: Bool { input != nil }
 
     func startLevelTimer() {
         queue.async {
@@ -444,9 +404,8 @@ final class MicProcessor: @unchecked Sendable {
             queue.async {
                 self.stopped = true
                 self.timer?.cancel(); self.timer = nil
-                self.analyzerConverter = nil; self.wavConverter = nil
+                self.wavConverter = nil
                 self.lines.removeAll()
-                self.input?.finish()
                 continuation.resume()
             }
         }
@@ -465,8 +424,7 @@ final class MicProcessor: @unchecked Sendable {
                     self.levelSumSquares = 0; self.levelCount = 0
                 }
             } else {
-                self.analyzerNeedsStart = true
-                self.analyzerConverter = nil; self.wavConverter = nil; self.sourceRate = 0
+                self.wavConverter = nil; self.sourceRate = 0
             }
         }
     }
@@ -547,7 +505,6 @@ final class MicProcessor: @unchecked Sendable {
     private func cancelLine(_ line: InjectLine, fadeMs: Int) {
         guard !line.fading else { return }
         emitInject(line, "cancelled", positionMs: positionMs(line), atMs: nowMs())
-        spans.close(id: line.id, endMs: Int((timelineSec * 1000).rounded()) + 500)
         let rate = line.targetRate > 0 ? line.targetRate : (micFormat?.sampleRate ?? line.lineRate)
         let fadeFrames = Int(rate * Double(fadeMs) / 1000)
         if fadeFrames <= 0 || line.available == 0 {
@@ -644,7 +601,6 @@ final class MicProcessor: @unchecked Sendable {
             if count > 0, !line.fading, !line.started {
                 line.started = true
                 let startMs = Int((startSec * 1000).rounded())
-                spans.open(id: line.id, startMs: startMs)
                 emitInject(line, "started", positionMs: 0, atMs: startMs)
             }
             for index in 0..<frames {
@@ -672,7 +628,6 @@ final class MicProcessor: @unchecked Sendable {
             if line.ended, line.available == 0, line.pending.isEmpty {
                 let finishedSec = startSec + Double(line.lastCount) / rate
                 emitInject(line, "finished", positionMs: positionMs(line), atMs: Int((finishedSec * 1000).rounded()))
-                spans.close(id: line.id, endMs: Int((endSec * 1000).rounded()) + 500)
                 injectTailUntilSec = endSec + Self.injectTailSec
                 retired.append(line)
             } else if line.started, endSec - line.lastPositionSec >= 0.04 {
@@ -703,7 +658,7 @@ final class MicProcessor: @unchecked Sendable {
     }
 
     /// Without microphone access: a silent mic signal of `frames` samples at 16 kHz goes through
-    /// the very same processing, so an injected line still reaches the VAD, analyzer and WAV.
+    /// the very same processing, so an injected line still reaches the VAD and the WAV.
     func ingestSilence(frames: Int) {
         guard frames > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
                                                       channels: 1, interleaved: false),
@@ -798,16 +753,11 @@ final class MicProcessor: @unchecked Sendable {
                 timelineSec += gap
                 alignWav(to: timelineSec, samples: nil)
             }
-            analyzerNeedsStart = true
-            analyzerConverter = nil; wavConverter = nil; sourceRate = 0
+            wavConverter = nil; sourceRate = 0
         }
         lastArrival = arrival
-        if rate != sourceRate || wavConverter == nil || (analyzerFormat != nil && analyzerConverter == nil) {
+        if rate != sourceRate || wavConverter == nil {
             sourceRate = rate
-            if let analyzerFormat {
-                analyzerConverter = AVAudioConverter(from: mono.format, to: analyzerFormat)
-                analyzerConverter?.primeMethod = .none
-            }
             wavConverter = AVAudioConverter(from: mono.format, to: wavFormat)
             wavConverter?.primeMethod = .none
         }
@@ -823,10 +773,8 @@ final class MicProcessor: @unchecked Sendable {
         if mixing, let samples = mono.floatChannelData?[0] {
             mixInjected(into: samples, frames: frames, rate: rate, startSec: startSec)
         }
-        // Muted with nothing injected: the zeroed signal still goes through to the analyzer. The recogniser only
-        // closes a segment once it hears the silence after it, so stopping the feed here left the last sentence of an
-        // AI-voice line unfinished until the mic was unmuted or the next line played, and the interviewer waited on it
-        // (found 2026-11-21). Zeros never trip the VAD, and transcripts outside an injected line are dropped while muted.
+        // Muted with nothing injected: the zeroed signal still goes on to the recording, which the live transcript is made
+        // from: it settles a line only once it hears the silence after it (found 2026-11-21). Zeros never trip the VAD.
         if muted, !mixing, vad.speaking { emitVad(false, atSec: startSec); vad.reset() }
         // Level and VAD in ~10 ms windows.
         if let samples = mono.floatChannelData?[0] {
@@ -850,22 +798,6 @@ final class MicProcessor: @unchecked Sendable {
         guard let forWav = convert(mono, with: wavConverter, to: wavFormat) else {
             fail("capture-failed"); return
         }
-        if let analyzerFormat, let input {
-            guard let analyzerConverter, let forAnalyzer = convert(mono, with: analyzerConverter, to: analyzerFormat) else {
-                fail("capture-failed"); return
-            }
-            if forAnalyzer.frameLength > 0 {
-                let item: AnalyzerInput
-                if analyzerNeedsStart {
-                    analyzerNeedsStart = false
-                    item = AnalyzerInput(buffer: forAnalyzer, bufferStartTime:
-                        CMTime(value: Int64((startSec * 1_000_000).rounded()), timescale: 1_000_000))
-                } else {
-                    item = AnalyzerInput(buffer: forAnalyzer)
-                }
-                if case .dropped = input.yield(item) { fail("recognition-failed") } // Never silently lose speech.
-            }
-        }
         alignWav(to: timelineSec, samples: forWav)
         clock.publish(endSec: timelineSec, arrival: arrival)
     }
@@ -875,7 +807,7 @@ final class MicProcessor: @unchecked Sendable {
 /// is simply not heard. A silent 16 kHz signal is fed through the same MicProcessor a real
 /// microphone uses, so the timeline, the level events and the recording length keep moving
 /// exactly as with a silent microphone and an injected line (the candidate's AI voice) still
-/// goes through the VAD, the analyzer and the recording.
+/// goes through the VAD and the recording.
 final class SilentMic: @unchecked Sendable {
     private let queue = DispatchQueue(label: "practice-audio.silent-mic", qos: .userInitiated)
     private let processor: MicProcessor
@@ -1277,7 +1209,6 @@ final class SilentMic: @unchecked Sendable {
 @available(macOS 26.0, *)
 @MainActor final class PracticeSession {
     private let parentPID: pid_t
-    private let locale: Locale
     private let writer: ProtocolWriter
     private let wav: WavWriter
     private let finish: AsyncStream<String>.Continuation
@@ -1287,12 +1218,9 @@ final class SilentMic: @unchecked Sendable {
     private let clock = TimelineClock()
     private var playback: PlaybackController?
     private var injectMonitor: InjectMonitor?
-    private let injectSpans = InjectSpans()
     private var hasMicrophone = false
     private var mic: MicProcessor?
     private var silentMic: SilentMic?
-    private var analyzer: SpeechAnalyzer?
-    private var resultsTask: Task<Void, Never>?
     private var parentTimer: DispatchSourceTimer?
     private var configObserver: NSObjectProtocol?
     private var stopped = false
@@ -1305,9 +1233,9 @@ final class SilentMic: @unchecked Sendable {
     private static let restartsPerWindow = 4
     private static let restartWindowSec = 10.0
 
-    init(parentPID: pid_t, locale: Locale, writer: ProtocolWriter, wav: WavWriter,
+    init(parentPID: pid_t, writer: ProtocolWriter, wav: WavWriter,
          finish: AsyncStream<String>.Continuation) {
-        self.parentPID = parentPID; self.locale = locale; self.writer = writer
+        self.parentPID = parentPID; self.writer = writer
         self.wav = wav; self.finish = finish
     }
 
@@ -1337,22 +1265,15 @@ final class SilentMic: @unchecked Sendable {
         writer.send(["type": "status", "state": "preparing"])
         do {
             // Microphone permission strictly before the engine starts. Without it the call
-            // runs unheard: no capture, no transcription, and none of their set-up.
+            // runs unheard: no capture and none of its set-up.
             let granted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 AVCaptureDevice.requestAccess(for: .audio) { continuation.resume(returning: $0) }
             }
             try Task.checkCancellation()
             guard !stopped else { return }
-            guard granted else { try await startWithoutMicrophone(); return }
+            guard granted else { try startWithoutMicrophone(); return }
 
-            let prepared = try await prepareAnalysis()
-            try Task.checkCancellation()
-            guard !stopped else { return }
-
-            let continuation = try await startAnalysis(prepared)
-            try Task.checkCancellation()
-            guard !stopped else { return }
-            let micProcessor = makeMicProcessor(format: prepared.format, input: continuation)
+            let micProcessor = makeMicProcessor()
             let playbackController: PlaybackController
             do { playbackController = try buildEngine(microphone: true) }
             catch {
@@ -1479,13 +1400,9 @@ final class SilentMic: @unchecked Sendable {
         guard !stopped, !reconnecting, let mic else { return }
         // Every request is answered, so the call window never waits on a reconnect that is not happening.
         guard !hasMicrophone else { writer.send(["type": "status", "state": "microphone", "available": true]); return }
-        // Without access, or without a recogniser to hear it, a microphone would change nothing.
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             writer.send(["type": "status", "state": "microphone", "available": false, "reason": "denied"]); return
         }
-        // Recognition could not be set up when this call began (no access and no speech assets then): a microphone
-        // now would still not be understood, and only a new call can prepare it.
-        guard mic.recognizes else { writer.send(["type": "status", "state": "microphone", "available": false, "reason": "rejoin"]); return }
         reconnecting = true
         defer { reconnecting = false }
         let silent = silentMic
@@ -1506,73 +1423,8 @@ final class SilentMic: @unchecked Sendable {
         }
     }
 
-    /// Speech recognition set-up, shared by both paths: on-device assets are checked and the
-    /// analyzer is prepared. Throws a HelperFailure code on failure.
-    /// allowDownload false (no microphone): use the speech assets only if they are already installed, so a call
-    /// without microphone access never waits on a download before it is ready.
-    private func prepareAnalysis(allowDownload: Bool = true) async throws -> (transcriber: SpeechTranscriber, analyzer: SpeechAnalyzer, format: AVAudioFormat) {
-        guard SpeechTranscriber.isAvailable,
-              let supportedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-            throw HelperFailure.code("unsupported-locale")
-        }
-        let transcriber = SpeechTranscriber(locale: supportedLocale, transcriptionOptions: [],
-            reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
-        // Only language-model assets may be downloaded.
-        if await AssetInventory.status(forModules: [transcriber]) != .installed {
-            guard allowDownload else { throw HelperFailure.code("speech-assets") }
-            do {
-                if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                    try await install.downloadAndInstall()
-                } else if await AssetInventory.status(forModules: [transcriber]) != .installed {
-                    throw HelperFailure.code("speech-assets")
-                }
-            } catch { throw HelperFailure.code("speech-assets") }
-        }
-        try Task.checkCancellation()
-        guard !stopped, await AssetInventory.status(forModules: [transcriber]) == .installed,
-              let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-            throw HelperFailure.code("speech-assets")
-        }
-        let analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
-        self.analyzer = analyzer
-        try await analyzer.prepareToAnalyze(in: format)
-        try Task.checkCancellation()
-        guard !stopped else { throw CancellationError() }
-        return (transcriber, analyzer, format)
-    }
-
-    /// Feeds the analyzer from a stream the MicProcessor writes to, and forwards its results.
-    private func startAnalysis(_ prepared: (transcriber: SpeechTranscriber, analyzer: SpeechAnalyzer, format: AVAudioFormat))
-        async throws -> AsyncStream<AnalyzerInput>.Continuation {
-        let transcriber = prepared.transcriber
-        let (inputs, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
-        resultsTask = Task { [weak self] in
-            do {
-                for try await result in transcriber.results {
-                    guard let self, !self.stopped, !Task.isCancelled else { return }
-                    let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { continue }
-                    guard text.count <= 4000 else { self.fail("recognition-failed"); return }
-                    let start = result.range.start.seconds
-                    let end = CMTimeRangeGetEnd(result.range).seconds
-                    guard start.isFinite, end.isFinite, start >= 0, end >= start,
-                          end < Double(Int.max / 1000) else { self.fail("recognition-failed"); return }
-                    let startMs = Int((start * 1000).rounded())
-                    let endMs = Int((end * 1000).rounded())
-                    // A muted mic is silent, except where an injected line was mixed in.
-                    guard !self.muted || self.injectSpans.overlaps(startMs: startMs, endMs: endMs) else { continue }
-                    self.writer.send(["type": "transcript", "text": text, "segmentId": String(startMs),
-                        "final": result.isFinal, "startMs": startMs, "endMs": endMs])
-                }
-            } catch { if !Task.isCancelled { self?.fail("recognition-failed") } }
-        }
-        try await prepared.analyzer.start(inputSequence: inputs)
-        return continuation
-    }
-
-    private func makeMicProcessor(format: AVAudioFormat?, input: AsyncStream<AnalyzerInput>.Continuation?) -> MicProcessor {
-        let processor = MicProcessor(analyzerFormat: format, input: input, writer: writer, wav: wav,
-                                     clock: clock, spans: injectSpans) { [weak self] code in
+    private func makeMicProcessor() -> MicProcessor {
+        let processor = MicProcessor(writer: writer, wav: wav, clock: clock) { [weak self] code in
             // A microphone whose audio cannot be converted is dropped, not the call.
             Task { @MainActor in if code == "capture-failed" { self?.microphoneLost("conversion") } else { self?.fail(code) } }
         }
@@ -1589,30 +1441,10 @@ final class SilentMic: @unchecked Sendable {
 
     /// Microphone access was refused. The interviewer is still played and the candidate can
     /// type; the input node is never touched, so nothing here can ask for the microphone.
-    /// A silent signal still goes through the MicProcessor (VAD, analyzer when its assets are
-    /// available, recording), so a line injected in the candidate's AI voice works as with a mic.
-    private func startWithoutMicrophone() async throws {
+    /// A silent signal still goes through the MicProcessor (VAD, recording), so a line injected in the candidate's AI voice works as with a mic.
+    private func startWithoutMicrophone() throws {
         FileHandle.standardError.write(Data("practice-audio-helper: no microphone access, running without capture\n".utf8))
-        var format: AVAudioFormat?
-        var continuation: AsyncStream<AnalyzerInput>.Continuation?
-        do {
-            let prepared = try await prepareAnalysis(allowDownload: false)
-            try Task.checkCancellation()
-            guard !stopped else { return }
-            continuation = try await startAnalysis(prepared)
-            format = prepared.format
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // Recognition is optional here: the call still runs, the line is just not transcribed.
-            diagnose("speech recognition (no microphone)", error)
-            resultsTask?.cancel(); resultsTask = nil
-            await analyzer?.cancelAndFinishNow(); analyzer = nil
-            format = nil; continuation = nil
-        }
-        try Task.checkCancellation()
-        guard !stopped else { return }
-        let micProcessor = makeMicProcessor(format: format, input: continuation)
+        let micProcessor = makeMicProcessor()
         let playbackController = try buildEngine(microphone: false)
         let silent = SilentMic(processor: micProcessor)
         silentMic = silent
@@ -1701,8 +1533,6 @@ final class SilentMic: @unchecked Sendable {
         engine.stop()
         await silentMic?.stop(); silentMic = nil // Its last silence reaches the mic processor first.
         await mic?.stop(); mic = nil
-        resultsTask?.cancel(); resultsTask = nil
-        await analyzer?.cancelAndFinishNow(); analyzer = nil
         if let durationMs = wav.finalize() {
             writer.send(["type": "recording", "state": "closed", "durationMs": durationMs])
         } else {
@@ -1715,19 +1545,18 @@ final class SilentMic: @unchecked Sendable {
     static func main() async {
         let writer = ProtocolWriter()
         let arguments = Array(CommandLine.arguments.dropFirst())
-        guard arguments.count == 6, arguments[0] == "--parent-pid", arguments[2] == "--locale",
-              arguments[4] == "--recording",
-              let pid = Int32(arguments[1]), pid > 1, pid == getppid(), arguments[3] == "en-US" else {
+        guard arguments.count == 4, arguments[0] == "--parent-pid", arguments[2] == "--recording",
+              let pid = Int32(arguments[1]), pid > 1, pid == getppid() else {
             writer.send(["type": "error", "code": "capture-failed"]); return
         }
-        guard WavWriter.validate(path: arguments[5]) else {
+        guard WavWriter.validate(path: arguments[3]) else {
             writer.send(["type": "error", "code": "recording-failed"]); return
         }
         guard #available(macOS 26.0, *) else {
             writer.send(["type": "error", "code": "unsupported-platform"]); return
         }
         let wav: WavWriter
-        do { wav = try WavWriter(path: arguments[5]) }
+        do { wav = try WavWriter(path: arguments[3]) }
         catch { writer.send(["type": "error", "code": "recording-failed"]); return }
         signal(SIGPIPE, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
@@ -1752,7 +1581,7 @@ final class SilentMic: @unchecked Sendable {
             }
             finish.yield("stopped")
         }
-        let session = PracticeSession(parentPID: pid, locale: Locale(identifier: "en-US"),
+        let session = PracticeSession(parentPID: pid,
                                       writer: writer, wav: wav, finish: finish)
         let dispatcher = Task {
             for await command in commands { session.handle(command); slots.signal() }

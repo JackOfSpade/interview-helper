@@ -2,7 +2,7 @@
 // End-to-end probe of the practice audio helper's "inject" commands (candidate AI voice mixed into the
 // microphone signal). Real helper, real NDJSON protocol. Needs macOS 26, `say` and `afconvert`.
 // Usage: node scripts/practice-probes/inject-probe.mjs <helper-binary> [--out DIR]
-// Nothing is logged except counts, timings and the words of the synthetic test sentence (no real audio).
+// Nothing is logged except counts and timings (no real audio).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,7 +57,7 @@ async function run(name, { cancelAfterMs, play }) {
   const rec = path.join(OUT, `${name}-rec.wav`);
   try { fs.unlinkSync(rec); } catch { /* no recording left from an earlier run */ }
   const ev = [], t0 = Date.now(); let stderr = '';
-  const child = spawn(helperPath, ['--parent-pid', String(process.pid), '--locale', 'en-US', '--recording', rec], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(helperPath, ['--parent-pid', String(process.pid), '--recording', rec], { stdio: ['pipe', 'pipe', 'pipe'] });
   child.stderr.on('data', (d) => { stderr += d; });
   let buf = '';
   child.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { ev.push({ ...JSON.parse(l), wall: Date.now() - t0 }); } catch { ev.push({ type: 'unparsed', len: l.length, wall: Date.now() - t0 }); } } });
@@ -112,16 +112,13 @@ const summarize = (r) => {
   const started = inj.find((e) => e.state === 'started'), fin = inj.find((e) => e.state === 'finished'), canc = inj.find((e) => e.state === 'cancelled');
   const pos = inj.filter((e) => e.state === 'position');
   const vad = r.ev.filter((e) => e.type === 'vad').map((e) => `${e.speaking ? 'ON' : 'off'}@${e.atMs}`);
-  const tr = r.ev.filter((e) => e.type === 'transcript');
-  const finals = tr.filter((e) => e.final).map((e) => `[${e.startMs}-${e.endMs}] ${e.text}`);
-  const partials = tr.filter((e) => !e.final).length;
   const pb = r.ev.filter((e) => e.type === 'playback').map((e) => `${e.state}@${e.atMs}/${e.positionMs}`);
   const recEv = r.ev.find((e) => e.type === 'recording');
   const errs = r.ev.filter((e) => e.type === 'error');
   const gaps = pos.slice(1).map((e, i) => e.atMs - pos[i].atMs);
   const out = { run: r.name, readyEv: r.ready, started, finished: fin, cancelled: canc, expectedAudioMs: Math.round(r.durMs), positionEvents: pos.length,
     positionGapMs: gaps.length ? { min: Math.min(...gaps), max: Math.max(...gaps), mean: Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) } : null,
-    positionMonotonic: pos.every((e, i) => i === 0 || e.positionMs >= pos[i - 1].positionMs), vad, finals, partialCount: partials, playback: pb, recording: recEv, errors: errs, exit: r.exit, stderrBytes: r.stderr.length, stderrHead: r.stderr.slice(0, 600) };
+    positionMonotonic: pos.every((e, i) => i === 0 || e.positionMs >= pos[i - 1].positionMs), vad, playback: pb, recording: recEv, errors: errs, exit: r.exit, stderrBytes: r.stderr.length, stderrHead: r.stderr.slice(0, 600) };
   if (r.rec && fs.existsSync(r.rec)) {
     const w = readWav(r.rec), b = fs.readFileSync(r.rec);
     out.wav = { rate: w.rate, channels: b.readUInt16LE(22), bits: b.readUInt16LE(34), ms: Math.round(w.samples.length / w.rate * 1000), peak: +peak(w).toFixed(3), segs: segments(w, 0.01) };

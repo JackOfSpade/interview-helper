@@ -111,10 +111,16 @@ test('the interviewer gets private notes and rules of its own, and nothing of a 
     persona: { name: plan.lead.name, role: plan.lead.role }, brief: {}, plan: [{ question: ITEM.asked }], targetMinutes: [3, 4],
     callPlan: { people: [{ id: 'A', name: plan.lead.name, role: plan.lead.role }], questions: plan.questions.map(item => ({ ...item, askedBy: 'A' })), problems: [] }, ...extra,
   });
-  const text = build({ recall: { items: [ITEM] } });
+  const company = { name: 'Quillmere', about: 'runs a shop' };
+  const text = build({ recall: { items: [ITEM], company } });
+  assert.match(text, /^You are Adam \w+, Hiring Manager at Quillmere\./u);
+  assert.match(text, /calling from Quillmere\..*just one question today/u);
   assert.match(text, /YOUR PRIVATE NOTES/u);
-  assert.ok(text.includes(ITEM.parts[1].text));
-  assert.match(text, /THE CLOSE/u);
+  assert.ok(text.includes(ITEM.parts[1].cue) && !text.includes(ITEM.parts[1].text), 'the subjects, never what the person says about them');
+  assert.match(text, /Ask no question of your own/u);
+  assert.match(text, /end the call in that same reply/u);
+  assert.doesNotMatch(text, /THE CLOSE is|When the goodbyes are over/u);
+  assert.match(build({}), /THE CLOSE is[\s\S]*When the goodbyes are over/u, 'a mock interview still closes in full');
   assert.match(text, /CONTROL TAGS/u);
   assert.doesNotMatch(text, /HOW TO RUN THE INTERVIEW|THE PLANNED INTERVIEW|SHARED SCREEN AND CODING PAD \(/u);
   assert.doesNotMatch(text, /When an answer is vague, ask/u);
@@ -334,16 +340,21 @@ test('editing only the question, or a typo in a numbered answer, keeps the progr
   assert.equal((await service.turns(['c1'])).turns[0].prepare, null);
 });
 
-test('the interviewer speaks for the company its questions belong to, and for none when they differ', () => {
-  const lines = (...companies) => {
-    const items = companies.map(company => ({ ...ITEM, ...(company ? { company } : {}) }));
-    return [recallCompany(items), recallRunLines({ items, close: '', nameLine: '' }).join('\n')];
-  };
-  assert.deepEqual([lines('Acme', '')[0], lines('Acme', 'Globex')[0], lines('')[0]], ['Acme', '', '']);
-  assert.equal(lines('Acme', 'Acme, Inc.')[0], 'Acme', 'two spellings of one company');
-  assert.match(lines('Acme', '')[1], /a job at Acme, and you work there/u);
-  assert.match(lines('Acme', 'Globex')[1], /different companies/u);
-  assert.match(lines('')[1], /No company or job has been named/u);
+test('the interviewer is from a made-up company, unless the questions name the one they are about', () => {
+  const of = (...items) => recallCompany(items.map(item => ({ ...ITEM, ...item })), () => 0);
+  const made = of({});
+  assert.ok(made.name && made.about);
+  assert.deepEqual(of({ company: 'Acme' }), made, 'belonging to a job is not enough');
+  assert.deepEqual(of({ company: 'Acme, Inc.', asked: 'Why do you want to work at Acme?' }, {}), { name: 'Acme, Inc.', about: '' });
+  assert.equal(of({ company: 'Acme', answer: 'I like Acme’s tools.' }).name, 'Acme');
+  for (const name of ['McDonald\'s', 'Sainsbury’s']) assert.equal(of({ company: name, asked: `Why do you want to work at ${name}?` }).name, name);
+  assert.deepEqual(of({ company: 'Ace', asked: 'Which place do you like?' }), made, 'whole words only');
+  assert.deepEqual(of({ company: 'Acme', asked: 'Why Acme?' }, { company: 'Globex', asked: 'Why Globex?' }), made, 'nobody works at two');
+  assert.notEqual(recallCompany([ITEM], () => 0.99).name, made.name);
+  const lines = recallRunLines({ items: [ITEM, ITEM], company: made, nameLine: '' }).join('\n');
+  assert.ok(lines.includes(`You work at ${made.name}, a company that ${made.about}.`));
+  assert.match(lines, /no job title has been named/u);
+  assert.match(lines, /question 2, the last one/u);
 });
 
 export default cases;

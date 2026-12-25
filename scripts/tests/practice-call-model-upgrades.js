@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {
   CHECK_EVERY_MS, RETEST_AFTER_MS, RETRY_AFTER_MS, SMART_TURN_LIST_URL, TONE_LATEST_URL, TONE_RECORD_ID, ELEVEN_MODELS_URL,
-  createModelUpgrades, isNewer, modelVersion, newerTranscriptModels, newerVoiceModels, newestSmartTurn, upgradingTranscriber, upgradingVoiceFactory,
+  createModelUpgrades, isNewer, modelVersion, newerLiveModels, newerTranscriptModels, newerVoiceModels, newestSmartTurn, upgradingLiveTranscriber, upgradingTranscriber, upgradingVoiceFactory,
 } from '../../electron/practiceCall/modelUpgrades.js';
 import { SPOKEN_ANSWER, VOICE_LINES, createModelSelfTests, judgeTranscript, plainWords } from '../../electron/practiceCall/modelSelfTests.js';
 import { MODEL_ID, createDialogueVoiceFactory } from '../../electron/practiceCall/eleven/dialogueVoice.js';
+import { LIVE_SCRIBE_MODEL } from '../../electron/practiceCall/eleven/liveScribe.js';
 import { SCRIBE_MODEL, SCRIBE_URL } from '../../electron/practiceCall/eleven/scribe.js';
 import { registerAiModelNoticeHandlers } from '../../electron/interviewApp/aiModelNotices.js';
 
@@ -13,7 +14,7 @@ const speech = (id, cost = 0.5, extra = {}) => ({ model_id: id, name: id.replace
 const answer = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 const unknownModel = ids => answer({ detail: { message: `'scribe_newest' is not a valid model_id. Available models: ${ids.map(id => `'${id}'`).join(', ')}` } }, 400);
 
-function world({ voices = [speech(MODEL_ID)], scribes = [SCRIBE_MODEL], smartTurn = 'smart-turn-v3.2-gpu.onnx', tone = TONE_RECORD_ID, tests = {}, files = {}, busy = () => false, fail = {} } = {}) {
+function world({ voices = [speech(MODEL_ID)], scribes = [SCRIBE_MODEL], lives = null, smartTurn = 'smart-turn-v3.2-gpu.onnx', tone = TONE_RECORD_ID, tests = {}, files = {}, busy = () => false, fail = {} } = {}) {
   const log = { tested: [], requests: [], changes: 0 };
   const clock = { now: 1_800_000_000_000 };
   const listing = { voices, scribes, smartTurn, tone };
@@ -31,7 +32,8 @@ function world({ voices = [speech(MODEL_ID)], scribes = [SCRIBE_MODEL], smartTur
       if (url === TONE_LATEST_URL) return answer({ id: Number(listing.tone) });
       throw new Error(`unexpected ${url}`);
     },
-    tests: Object.fromEntries(['voice', 'transcript'].map(part => [part, async options => { log.tested.push(options.id); return (tests[part] ?? (() => ({ ok: true })))(options); }])),
+    ...(lives ? { listLive: async ({ key }) => { assert.equal(key, KEY); return `Supported models: ${lives.map(id => `'${id}'`).join(', ')}.`; } } : {}),
+    tests: Object.fromEntries(['voice', 'transcript', 'live'].map(part => [part, async options => { log.tested.push(options.id); return (tests[part] ?? (() => ({ ok: true })))(options); }])),
   });
   return { make, log, clock, files, listing };
 }
@@ -49,6 +51,24 @@ export default [
       assert.deepEqual(newerTranscriptModels("no. Available models: 'scribe_v3', 'scribe_v4', 'scribe_v4_5', 'scribe_v5_medical', 'scribe_v9_experimental'", 'scribe_v3').map(item => [item.id, item.name]), [['scribe_v4_5', 'Scribe v4.5'], ['scribe_v4', 'Scribe v4']]);
       assert.equal(newestSmartTurn([{ id: 'pipecat-ai/smart-turn-v3', siblings: [{ rfilename: 'smart-turn-v3.0.onnx' }, { rfilename: 'smart-turn-v3.2-gpu.onnx' }] }, { id: 'pipecat-ai/smart-turn-v2' }]), 'v3.2');
       assert.equal(newestSmartTurn({ error: 'x' }), null);
+    },
+  },
+  {
+    name: 'model upgrades: a newer live transcription model is tested, used in calls, and dropped again when it fails there',
+    async run() {
+      assert.deepEqual(newerLiveModels("Supported models: 'scribe_v2_realtime', 'scribe_v3_live', 'scribe_v4_live', 'scribe_v5', 'scribe_v4_5_realtime'.", LIVE_SCRIBE_MODEL).map(item => [item.id, item.name]),
+        [['scribe_v4_5_realtime', 'Scribe v4.5 Live'], ['scribe_v4_live', 'Scribe v4 Live']]);
+      const { make, log } = world({ lives: ['scribe_v2_realtime', LIVE_SCRIBE_MODEL, 'scribe_v40_live'] });
+      const upgrades = make();
+      assert.equal(await upgrades.check(), true);
+      assert.deepEqual(log.tested, ['scribe_v40_live']);
+      let used;
+      upgradingLiveTranscriber(options => { used = options; }, upgrades)({ path: 'a' });
+      assert.equal(used.path, 'a'); assert.equal(used.modelId, 'scribe_v40_live');
+      used.onModelFailed('scribe_v40_live', 'voice-protocol');
+      assert.equal(upgrades.liveModel(), LIVE_SCRIBE_MODEL);
+      assert.match(upgrades.notices()[0].title, /Stopped using Scribe v40 Live/u);
+      assert.equal(world().make().liveModel(), LIVE_SCRIBE_MODEL);
     },
   },
   {
@@ -261,6 +281,33 @@ export default [
       assert.match(judgeTranscript(words(undefined, word => ({ ...word, startMs: undefined }))).reason, /word times/u);
       assert.match(judgeTranscript(words(undefined, word => ({ ...word, startMs: 0, endMs: 0 }))).reason, /pause/u);
       assert.match(judgeTranscript([]).reason, /no words/u);
+    },
+  },
+  {
+    name: 'model self-test: a live model has to hear the answer in time; a lost connection or a refused key is no verdict',
+    async run() {
+      const answerWords = (lateMs = 0) => {
+        let at = -lateMs;
+        return SPOKEN_ANSWER.split(/(\[\[.*?\]\])/u).flatMap(part => {
+          if (part.startsWith('[[')) { at += 2500; return []; }
+          return part.split(/\s+/u).filter(Boolean).map(text => { at += 250; return { text, type: 'word', startMs: at - 250, endMs: at }; });
+        });
+      };
+      const run = async (play, id = 'scribe_v50_live') => {
+        let stops = 0;
+        const tests = createModelSelfTests({
+          fs: { mkdtemp: async () => '/tmp/x', rm: async () => {}, readFile: async () => Buffer.concat([Buffer.from('data0000'), Buffer.alloc(320)]) },
+          execFile: (_file, _args, _options, done) => done(null), liveTailMs: 20,
+          liveTranscriber: options => { assert.equal(options.modelId, id); assert.equal(options.fallbackModelId, id, 'the test never falls back'); return { start: () => play(options), stop: () => { stops += 1; } }; },
+        });
+        try { return await tests.live({ id, key: KEY }); } finally { assert.equal(stops, 1); }
+      };
+      assert.deepEqual(await run(options => options.onWords(answerWords())), { ok: true });
+      assert.match((await run(options => options.onWords(answerWords(60_000)))).reason, /too slow/u);
+      assert.match((await run(() => {})).reason, /no words/u);
+      assert.match((await run(options => options.onEvent({ type: 'error', cause: 'voice-protocol' }))).reason, /refused/u);
+      await assert.rejects(run(options => options.onNote('live-transcript-lost')), error => error.code === 'voice-network');
+      await assert.rejects(run(options => options.onEvent({ type: 'error', cause: 'voice-auth' })), error => error.code === 'voice-auth');
     },
   },
   {

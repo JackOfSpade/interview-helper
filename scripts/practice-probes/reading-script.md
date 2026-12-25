@@ -1,8 +1,8 @@
 # Practice-interview reading script (SYNTHETIC)
 
 This is a made-up interview answer. It contains no real person, employer or project.
-It exists only to measure whether Apple's on-device SpeechTranscriber keeps spoken
-hesitation fillers and restarts.
+It exists only to measure whether a transcription model keeps spoken hesitation fillers
+and restarts.
 
 How to read it (about 2.5 minutes):
 

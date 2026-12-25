@@ -213,8 +213,6 @@ export const presentingTests = [
         const trying = html({ ...PRESENT_STATE, microphoneUnavailable: true, microphoneFailed: true, microphoneReconnecting: true }, api);
         assert(trying.includes('Reconnecting…') && /data-mic-reconnect="true" disabled=""/u.test(trying), trying);
         assert(html({ ...PRESENT_STATE, microphoneUnavailable: true }, api).includes('>Reconnect<'), 'a refused microphone can be reconnected once allowed');
-        const rejoin = html({ ...PRESENT_STATE, microphoneUnavailable: true, microphoneNeedsRejoin: true }, api);
-        assert(rejoin.includes('data-mic-unavailable="rejoin"') && rejoin.includes('rejoin to be heard') && !rejoin.includes('>Reconnect<') && !rejoin.includes('Open settings'), rejoin);
         const hinted = html({ ...PRESENT_STATE, muted: true, mutedHint: { id: 1, reason: 'speech' } });
         assert(hinted.includes('data-muted-hint="speech"') && hinted.includes('Your mic is off'), 'talking into a muted mic gets the hint');
         assert(html({ ...PRESENT_STATE, muted: true, mutedHint: { id: 2, reason: 'wand' } }).includes("You&#x27;re muted"), 'so does the wand pressed while muted');

@@ -36,8 +36,7 @@ export function buildPracticeAudioHelper({
     run('/usr/bin/xcrun', [
       'swiftc', '-parse-as-library', '-swift-version', '5', '-O',
       '-target', 'arm64-apple-macos26.0', '-module-cache-path', moduleCache,
-      '-framework', 'AppKit', '-framework', 'AVFoundation', '-framework', 'Speech',
-      '-framework', 'CoreMedia',
+      '-framework', 'AppKit', '-framework', 'AVFoundation',
       path.join(sourceDir, 'PracticeAudioHelper.swift'), '-o', executable,
     ]);
     fs.chmodSync(executable, 0o755);

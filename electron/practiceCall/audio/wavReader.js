@@ -4,7 +4,7 @@
 // File I/O only: everything else in audio/ is pure JS on Float32Arrays.
 import nodeFs from 'node:fs';
 
-import { pcm16FrameCount, readPcm16Floats, readPcm16MonoHeader } from './wavFormat.js';
+import { pcm16FrameCount, readPcm16, readPcm16Floats, readPcm16MonoHeader } from './wavFormat.js';
 
 
 export function openGrowingWav(path, { fs = nodeFs } = {}) {
@@ -24,6 +24,8 @@ export function openGrowingWav(path, { fs = nodeFs } = {}) {
   return {
     sampleRate,
     writtenMs() { return (writtenFrames() * 1000) / sampleRate; },
+    /** Up to `count` frames from `startFrame`, as 16-bit samples: only those written so far. */
+    readPcm(startFrame, count) { return readPcm16(fd, fs, startFrame, Math.min(count, writtenFrames() - startFrame)); },
     readMs(startMs, endMs) {
       const written = writtenFrames();
       const totalMs = (written * 1000) / sampleRate;

@@ -260,7 +260,7 @@ const CANDIDATE_VOICE_OFFERS = 3;
 
 function freshState() {
   return {
-    phase: 'precheck', callId: null, persona: null, meetingTitle: '', floor: null, candidateVoicing: false, elapsedMs: 0, muted: false, mutedHint: null, microphoneUnavailable: false, microphoneFailed: false, microphoneNeedsRejoin: false, microphoneReconnecting: false, level: 0, speaking: null, candidateSpeaking: false,
+    phase: 'precheck', callId: null, persona: null, meetingTitle: '', floor: null, candidateVoicing: false, elapsedMs: 0, muted: false, mutedHint: null, microphoneUnavailable: false, microphoneFailed: false, microphoneReconnecting: false, level: 0, speaking: null, candidateSpeaking: false,
     typing: false, paused: false, chat: [], captions: [], modelDownload: null, usageWarning: null, setup: null, error: null, notice: null, analysisStage: null,
     interviewerLeft: false, connectionLost: false, feedbackRequested: true, feedbackChoice: null, missed: null, participants: [], speakingId: null, overSpeakingId: null,
     screen: null, sharing: null, pad: { open: false, lang: '', text: '', choice: '', options: [] },
@@ -273,6 +273,14 @@ const ENGINE_NOTICES = Object.freeze({
   // The candidate's voice could not say a sent message, twice: nobody heard it (it stays in the chat history).
   'candidate-voice-failed': "Your audio didn't go through. Send your message again.",
 });
+// The live transcript lost its connection: what is said meanwhile arrives late, once it is back.
+const HEARING_NOTICE = Object.freeze({ code: 'live-transcript-lost', message: 'Your connection is unstable. They may not hear you clearly.' });
+const NO_CREDIT_MESSAGE = 'Your ElevenLabs credit has run out, so your answers could no longer be heard and the call ended.';
+/** Why the audio helper or the live transcript ended the call, in words. */
+function helperErrorState(event) {
+  const code = typeof event?.code === 'string' && event.code ? event.code : 'capture-failed';
+  return errorState(code, event?.cause === 'voice-quota' ? NO_CREDIT_MESSAGE : practiceAudioMessage(code));
+}
 const RECALL_UNAVAILABLE = 'Recall practice is not available.';
 const recallReviewOf = items => recallReviewer(items, INTERVIEW_QA_STAGE_PROFILES['qa-recall-review']);
 const wordCountOf = text => String(text ?? '').trim().split(/\s+/u).filter(Boolean).length;
@@ -879,8 +887,9 @@ export function createPracticeCallService(deps = {}) {
   async function loadRecallPlan(recall) {
     if (typeof deps.recall?.load !== 'function') throw new Error(RECALL_UNAVAILABLE);
     const items = await deps.recall.load(recall);
+    const company = recallCompany(items, deps.random);
     return {
-      recall: { items }, brief: { role: { title: '', company: recallCompany(items) } }, countsKey: null, candidateName: '',
+      recall: { items, company }, brief: { role: { title: '', company: company.name } }, countsKey: null, candidateName: '',
       plan: items.map(item => ({ id: item.cardId, question: item.asked, answer: item.answer, timesAsked: 0, scope: 'foundation' })),
     };
   }
@@ -1016,6 +1025,7 @@ export function createPracticeCallService(deps = {}) {
     clearJoinTimers(self);
     clearCallTimers(self);
     try { self.engine?.hangUp?.(); } catch { /* engine already stopping */ }
+    stopLiveTranscript(self);
     closeEar(self);
     abortWork(self);
     try { await self.helper?.stop?.(); } catch { /* audio owner already stopped */ }
@@ -1063,6 +1073,7 @@ export function createPracticeCallService(deps = {}) {
     }
     if (event?.type === 'inject' && event.state !== 'position') dbg('inject', { state: event.state, utteranceId: event.utteranceId, positionMs: event.positionMs, atMs: event.atMs, ...(event.reason ? { reason: event.reason } : {}) });
     try { self.audioMirror?.helperEvent(event); } catch { /* track writer is best effort */ }
+    self.live?.helperEvent(event);
     // The recording's clock starts when capture starts, a few seconds after the helper is
     // launched. The newest helper time and when it arrived tell where that clock is now.
     if (Number.isFinite(event?.atMs)) self.helperClock = { atMs: event.atMs, at: clock.now() };
@@ -1074,8 +1085,6 @@ export function createPracticeCallService(deps = {}) {
     if (event?.type === 'status' && event.state === 'microphone') {
       state.microphoneUnavailable = !event.available;
       state.microphoneFailed = !event.available && !event.reason;
-      // Reconnecting cannot help in this call: the window says to rejoin and offers no Reconnect.
-      state.microphoneNeedsRejoin = !event.available && event.reason === 'rejoin';
       state.microphoneReconnecting = false;
       stopTimer(self, 'reconnectTimer');
       publish();
@@ -1116,6 +1125,33 @@ export function createPracticeCallService(deps = {}) {
       return;
     }
     self.engine?.helperEvent?.(event);
+  }
+
+  /**
+   * The live transcript begins when the call is answered: nothing said on the ready and ringing screens is sent anywhere.
+   * Its events take the audio helper's path, on the same clock.
+   */
+  function startLiveTranscript(self) {
+    if (typeof deps.liveTranscriber !== 'function') return; // off in the unit suites
+    const ours = fn => value => { if (call === self && !self.finished) fn(value); };
+    self.live = deps.liveTranscriber({
+      key: self.key, path: self.candidatePath, clock,
+      onEvent: ours(onHelperEvent),
+      onNote: (name, fields) => dbg(name, fields),
+      onConnection: ours(connected => {
+        self.hearingLost = !connected;
+        if (!connected) state.notice = { ...HEARING_NOTICE };
+        else if (state.notice?.code === HEARING_NOTICE.code) state.notice = null;
+        else return;
+        publish();
+      }),
+    });
+    // Already talking as the call is answered: the helper told of it before there was anyone to listen.
+    if (self.candidateVad) self.live.helperEvent({ type: 'vad', speaking: true, atMs: self.recordingLeadMs });
+    self.live.start({ fromMs: self.recordingLeadMs });
+  }
+  function stopLiveTranscript(self) {
+    try { self.live?.stop(); } catch { /* already stopped */ }
   }
 
   /** Best-effort log line: info when the logger has it, else warn. A logging fault never reaches the call. */
@@ -1697,7 +1733,7 @@ export function createPracticeCallService(deps = {}) {
     // The meeting's own name, as the calendar invite would have it: the position being interviewed for, not anyone's
     // job title (shown beside the clock, it otherwise read as the role of whoever was presenting).
     { const title = String(self.brief?.role?.title || '').trim(); const company = String(self.brief?.role?.company || '').trim();
-      state.meetingTitle = title ? `Interview: ${title}${company ? ` · ${company}` : ''}` : company ? `Interview · ${company}` : self.recall ? 'Interview' : ''; }
+      state.meetingTitle = title ? `Interview: ${title}${company ? ` · ${company}` : ''}` : company ? `Interview · ${company}` : ''; }
     // call.voice is always the factory of the voice actually used.
     self.voice = factory;
     showParticipants(self);
@@ -2026,7 +2062,7 @@ export function createPracticeCallService(deps = {}) {
       if (self) {
         if (event.phase === 'playing') {
           self.interviewerPlaying = true;
-          state.notice = null;
+          state.notice = self.hearingLost ? { ...HEARING_NOTICE } : null;
         } else if (['listening', 'speculating', 'committed', 'ended'].includes(event.phase)) { self.interviewerPlaying = false; state.speakingId = null; clearOver(); }
         refreshSpeaking(self);
       } else publish();
@@ -2221,6 +2257,9 @@ export function createPracticeCallService(deps = {}) {
         // The call is over for the interviewers from here: the engine has ended, so no line, silence check or
         // typed message reaches a session. The farewell has finished playing when 'ended' arrives.
         call.interviewerEnded = true;
+        stopLiveTranscript(call); // nobody is listening any more
+        call.hearingLost = false;
+        if (state.notice?.code === HEARING_NOTICE.code) state.notice = null;
         releaseWaitingVoices();
         call.interviewerPlaying = false;
         cancelPendingShare(call);
@@ -2237,8 +2276,14 @@ export function createPracticeCallService(deps = {}) {
           call.leftAt = Object.fromEntries([...(call.persona ? ['A'] : []), ...(call.panel || []).filter(entry => entry.joined).map(entry => entry.id)].map(id => [id, droppedAt]));
           everyoneLeft(call, droppedAt);
         } else {
-          armDepartures(call);
-          publish();
+          // A rehearsal is over with its last answer: nothing is left to say, so it goes on to its feedback by itself.
+          if (call.recall) {
+            const self = call;
+            const leftAt = Math.max(0, Math.round(clock.now() - self.startedAt));
+            self.leftAt = { A: leftAt };
+            everyoneLeft(self, leftAt);
+            self.leaveTimers = [clock.setTimeout(() => { if (call === self) finishCall('interviewer').catch(() => {}); }, LEFT_TAIL_MS)];
+          } else { armDepartures(call); publish(); }
         }
         return;
       }
@@ -2411,6 +2456,7 @@ export function createPracticeCallService(deps = {}) {
       state.elapsedMs = 0;
       self.engine.start();
       self.inCall = true;
+      startLiveTranscript(self);
       keepInterview(self);
       armJoinTimers(self);
       setPhase('in-call');
@@ -2467,18 +2513,20 @@ export function createPracticeCallService(deps = {}) {
     try {
       if (!self.inCall) {
         const quiet = reason === 'candidate' || reason === 'window-closed';
-        const code = reason === 'helper-error' ? (typeof self.helperError?.code === 'string' && self.helperError.code ? self.helperError.code : 'capture-failed') : 'call-ended';
-        const message = reason === 'helper-error' ? practiceAudioMessage(code) : 'The call ended before it started.';
-        return await abandonCall(self, quiet ? null : errorState(code, message));
+        return await abandonCall(self, quiet ? null : reason === 'helper-error' ? helperErrorState(self.helperError) : errorState('call-ended', 'The call ended before it started.'));
       }
-      const engineState = self.engine?.state?.() || { transcript: [], elapsedMs: onScreenMs(self) };
+      // Hung up first: that is when the engine files what the candidate had said and nobody had replied to yet.
       try { self.engine?.hangUp?.(); } catch { /* timers are already stopping */ }
+      stopLiveTranscript(self);
+      const engineState = self.engine?.state?.() || { transcript: [], elapsedMs: onScreenMs(self) };
       // The warm Claude sessions are finished with once the engine stops.
       closeWarmSessions(self).catch(() => {});
       state.elapsedMs = engineState.elapsedMs || onScreenMs(self);
       // The engine's elapsed time leaves pauses out already: the length the ended screen shows.
       state.pausedMs = pausedTotalMs(self);
       state.activeMs = state.elapsedMs;
+      // Ended by a fault and not by the candidate: the screen after the call says which.
+      if (self.helperError) state.error = helperErrorState(self.helperError);
       setPhase('ended');
       try { await self.helper?.stop?.(); } catch { /* audio owner already stopped */ }
       let recordingWait;
@@ -3153,7 +3201,7 @@ export function createPracticeCallService(deps = {}) {
     reconnectMicrophone: () => {
       dbg('user', { action: 'reconnect-microphone' });
       const self = call;
-      if (!self || self.finished || !state.microphoneUnavailable || state.microphoneReconnecting || state.microphoneNeedsRejoin) return snapshot();
+      if (!self || self.finished || !state.microphoneUnavailable || state.microphoneReconnecting) return snapshot();
       let sent = false;
       try { sent = self.helper?.reconnectMicrophone?.() === true; } catch { sent = false; }
       if (!sent) return snapshot();
@@ -3298,16 +3346,18 @@ export function createPracticeCallService(deps = {}) {
         const sheetNo = self.padSheetNo || 0;
         const draft = self.recall ? null : await resolve(working ? 'draftWork' : 'draftAnswer');
         const engineState = self.engine?.state?.() || { transcript: [] };
+        // What they have said of the answer so far and the interviewer is still waiting on: the reply goes on from it.
+        const transcript = engineState.pending ? [...engineState.transcript, { speaker: 'candidate', text: engineState.pending }] : engineState.transcript;
         // The context is put together by the same function the replay's example answer uses (draftContext).
         const participants = (state.participants || []).map(item => ({ id: item.id, name: item.name }));
         // In a recall interview the wand says what the person's own saved answer says, never a new answer.
         const result = self.recall ? await draftRecallAnswer({
-          callText: deps.recall.draftText, signal: abort.signal, items: self.recall.items, transcript: engineState.transcript, participants, candidateName: self.candidateName,
+          callText: deps.recall.draftText, signal: abort.signal, items: self.recall.items, transcript, participants, candidateName: self.candidateName,
         }) : await draft({
           callText: working ? deps.draftWorkText : deps.draftText, signal: abort.signal,
           ...draftContext({
             brief: self.promptBrief || promptBrief(self.brief), sources, application: self.application,
-            candidateName: self.candidateName, transcript: engineState.transcript, pad: state.pad,
+            candidateName: self.candidateName, transcript, pad: state.pad,
             participants,
             // What is on the shared screen now; when nothing is, the last screen shown (the question may still be about it).
             screen: sharedScreenForDraft(self),
@@ -3356,6 +3406,8 @@ export function createPracticeCallService(deps = {}) {
       return snapshot();
     },
     // The saved answers stay out of sight in a recall interview.
+    /** A call, or a review of an earlier one, is still being worked on: a new call would be refused. */
+    busy: () => !!(starting || finishing || (call && !call.finished)),
     getPreparedCards: () => (call?.recall ? [] : call?.plan || []).map(card => ({ ...card })),
     getReplay,
     retryAnalysis,

@@ -69,7 +69,7 @@ export function createRecognisedSpeech() {
       if (item.final) settledMs = Math.max(settledMs, Number.isFinite(item.endMs) ? item.endMs : item.startMs);
       else if (!open || item.startMs > open.startMs) { open = item; openId = id; }
     }
-    splitAt = { atMs, words: open ? tokens(`${open.text} ${segments.get(`${openId}${SPLIT_TAIL}`)?.text ?? ''}`).length : 0, fromMs: (open ? open.startMs : settledMs) - OVERLAP_LOOKBACK_MS };
+    splitAt = { atMs, words: open ? tokens(`${open.text} ${segments.get(`${openId}${SPLIT_TAIL}`)?.text ?? ''}`).length : 0, fromMs: (open ? open.heardFromMs : settledMs) - OVERLAP_LOOKBACK_MS };
   }
 
   /**
@@ -79,7 +79,8 @@ export function createRecognisedSpeech() {
   function store(event, turnStartMs) {
     dropSuperseded(event);
     let clamped = null;
-    const item = { text: String(event.text ?? ''), startMs: event.startMs, endMs: event.endMs, final: !!event.final };
+    // heardFromMs: the start as it was reported. A clamp below moves startMs, and split() has to know the sentence again.
+    const item = { text: String(event.text ?? ''), startMs: event.startMs, endMs: event.endMs, final: !!event.final, heardFromMs: event.startMs };
     // A volatile result's range starts at the end of the last finalized result, usually before the interviewer's reply:
     // counted from the turn start, so its words are part of the answer before the first final arrives.
     // A sentence the recogniser began inside a cut-off entry is divided by the split below, from its own start: it is not clamped.
@@ -97,6 +98,8 @@ export function createRecognisedSpeech() {
     const cut = splitAt;
     const tailId = `${event.segmentId}${SPLIT_TAIL}`;
     segments.delete(tailId);
+    // A guess taken back leaves nothing: an empty entry would pass for a sentence still being heard.
+    if (!item.final && !item.text.trim()) { segments.delete(event.segmentId); return clamped; }
     if (cut && item.startMs < cut.atMs && item.startMs >= cut.fromMs) {
       if (item.endMs > cut.atMs + OVERLAP_LOOKBACK_MS) {
         const words = tokens(item.text);

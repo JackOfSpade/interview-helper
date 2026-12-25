@@ -1,4 +1,4 @@
-// Filler-recall scorer for the SpeechTranscriber probe.
+// Filler-recall scorer for a transcript of reading-script.md.
 //
 // Library + CLI:
 //   node filler-score.mjs --script reading-script.md --transcript words.json

@@ -872,9 +872,10 @@ test('a call hung up while the prepared interview is loading is not brought back
   const removed = gate();
   const harness = await liveCall({ modelReady: false });
   const store = { ...harness.deps.store, remove: async callId => { await removed.wait; return harness.deps.store.remove(callId); } };
-  const service = createPracticeCallService({ ...harness.deps, store, loadCards: async () => { await cards.wait; return [CARD]; } });
+  let loading = false;
+  const service = createPracticeCallService({ ...harness.deps, store, loadCards: async () => { loading = true; await cards.wait; return [CARD]; } });
   const starting = service.start(ARGS);
-  await settle();
+  await until(() => loading);
   const leaving = service.hangUp({ feedback: false });
   cards.open();
   await starting;
@@ -984,6 +985,31 @@ test('a recall interview needs no job, is planned in code, and is reviewed on wh
   assert.deepEqual(seen.overrule, [{ callId: 'call-1', question: 0, part: 1 }]);
   assert.equal((await deps.store.readAnalysis('call-1')).feedback.changed, true);
   assert.deepEqual(await service.recallRetryArgs('call-1'), { nodeId: 'rehearsal-1', recall: { cardIds: ['g1'] } });
+});
+
+test('a rehearsal the interviewer ends goes on to its feedback by itself, under a made-up company', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-recall-ends-'));
+  let emit;
+  const timers = [];
+  const clock = { now: () => 1000, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
+  const { deps, seen, service } = recallHarness(tmp, { clock, engineFactory: options => {
+    emit = options.onEvent;
+    return { start() { emit({ type: 'phase', phase: 'listening' }); }, hangUp() {}, helperEvent() {}, state: () => ({ elapsedMs: 3000, askedQuestions: [1], transcript: [{ speaker: 'interviewer', text: 'Q', startMs: 0, endMs: 1 }, { speaker: 'candidate', text: 'I led one.', startMs: 2, endMs: 3 }] }) };
+  } });
+  const { meetingTitle } = await service.start(RECALL_ARGS);
+  const { company } = seen.instructions[0].recall;
+  assert.ok(company.name && company.about);
+  assert.equal(meetingTitle, `Interview · ${company.name}`);
+  await service.answer();
+  timers.length = 0;
+  emit({ type: 'ended', reason: 'interviewer' });
+  assert.equal(service.getState().interviewerLeft, true);
+  assert.equal(timers.length, 1);
+  timers[0].fn();
+  for (let tries = 0; tries < 400 && service.getState().phase !== 'replay'; tries += 1) await new Promise(done => { setTimeout(done, 10); });
+  assert.equal(service.getState().phase, 'replay', 'nobody had to hang up');
+  assert.deepEqual(seen.finish, ['call-1']);
+  assert.equal((await deps.store.readRecord('call-1')).reason, 'interviewer');
 });
 
 test('feedback of a recall interview is kept when its progress cannot be saved', async () => {
@@ -2288,14 +2314,81 @@ test('a microphone that stops working mid-call keeps the call going, and Reconne
   helperEvent({ type: 'status', state: 'microphone', available: false, reason: 'denied' });
   assert.equal(service.getState().microphoneFailed, false);
   assert.equal(service.getState().microphoneUnavailable, true);
-  // Only a new call can use the microphone: the window says to rejoin and Reconnect does nothing more.
-  service.reconnectMicrophone();
-  helperEvent({ type: 'status', state: 'microphone', available: false, reason: 'rejoin' });
-  assert.equal(service.getState().microphoneNeedsRejoin, true);
-  assert.equal(service.getState().microphoneFailed, false);
-  const pressed = reconnects;
-  assert.equal(service.reconnectMicrophone().microphoneReconnecting, false);
-  assert.equal(reconnects, pressed);
+});
+
+test('the live transcript starts with the answer, feeds the call like the helper does, and stops with it', async () => {
+  let helperEvent;
+  const log = [];
+  let live;
+  const { service, engineEvents, engine } = await liveCall({ deps: {
+    helperFactory: ({ onEvent }) => {
+      helperEvent = onEvent;
+      return { start: async () => ({ ok: true }), play() {}, pushAudio() {}, endUtterance() {}, cancel() {}, mute() {}, stop: async () => { log.push('helper-stop'); onEvent({ type: 'recording', state: 'closed' }); } };
+    },
+    liveTranscriber: options => {
+      live = options;
+      return { start: ({ fromMs }) => log.push(`start:${fromMs}`), stop: () => log.push('stop'), helperEvent: event => { if (event.type === 'vad') log.push(`vad:${event.speaking}`); } };
+    },
+  } });
+  await service.start(ARGS);
+  helperEvent({ type: 'vad', speaking: true, atMs: 2500 });
+  assert.equal(live, undefined, 'nothing is sent anywhere before the call is answered');
+  await service.answer();
+  assert.deepEqual(log, ['vad:true', 'start:2500'], 'speech already going on is passed on');
+  assert.equal(path.basename(live.path), 'candidate.wav');
+  assert.ok(live.key);
+  helperEvent({ type: 'vad', speaking: false, atMs: 3000 });
+  assert.equal(log.at(-1), 'vad:false');
+  live.onEvent({ type: 'transcript', text: 'Hello there.', segmentId: 's1', final: true, startMs: 2500, endMs: 3000 });
+  assert.equal(engineEvents.at(-1), 'transcript');
+  live.onConnection(false);
+  assert.match(service.getState().notice.message, /unstable/u);
+  engine()({ type: 'phase', phase: 'playing' });
+  assert.match(service.getState().notice.message, /unstable/u, 'a line that starts playing does not hide it');
+  live.onConnection(true);
+  assert.equal(service.getState().notice, null);
+  await service.hangUp({ feedback: false });
+  assert.deepEqual(log.slice(-2), ['stop', 'helper-stop'], 'it stops before the recording closes');
+  const seen = engineEvents.length;
+  live.onEvent({ type: 'transcript', text: 'late', segmentId: 's2', final: false, startMs: 3100, endMs: 3200 });
+  assert.equal(engineEvents.length, seen);
+});
+
+test('once the interviewer has ended the call, a lost live transcript is no longer reported', async () => {
+  let live;
+  let stops = 0;
+  const { service, engine } = await liveCall({ deps: { liveTranscriber: options => { live = options; return { start() {}, stop() { stops += 1; }, helperEvent() {} }; } } });
+  await service.start(ARGS);
+  await service.answer();
+  live.onConnection(false);
+  assert.ok(service.getState().notice);
+  engine()({ type: 'ended', reason: 'interviewer' });
+  assert.equal(service.getState().phase, 'in-call');
+  assert.equal(service.getState().notice, null);
+  assert.equal(stops, 1);
+  await service.hangUp({ feedback: false });
+});
+
+test('a call that ends because the ElevenLabs credit ran out says so', async () => {
+  let live;
+  const { service } = await liveCall({ deps: { liveTranscriber: options => { live = options; return { start() {}, stop() {}, helperEvent() {} }; } } });
+  await service.start(ARGS);
+  await service.answer();
+  live.onEvent({ type: 'error', code: 'recognition-failed', cause: 'voice-quota' });
+  assert.match(service.getState().error.message, /credit has run out/u);
+  await settle();
+});
+
+test('a live transcript lost for good ends the call and keeps its recording', async () => {
+  let live;
+  const { service } = await liveCall({ deps: { liveTranscriber: options => { live = options; return { start() {}, stop() {}, helperEvent() {} }; } } });
+  await service.start(ARGS);
+  await service.answer();
+  live.onEvent({ type: 'error', code: 'recognition-failed', cause: 'voice-network' });
+  assert.match(service.getState().error.message, /internet connection/u, 'and says why');
+  await settle();
+  assert.notEqual(service.getState().phase, 'in-call');
+  assert.ok((await nodeFs.readdir(path.dirname(live.path))).includes('call.json'), 'the call was saved');
 });
 
 test('the candidate tile lights for their microphone and for a line in their AI voice, even over the interviewer', async () => {
@@ -3798,6 +3891,7 @@ test('hanging up again while the call is being finished waits for the same finis
   let secondDone = false;
   const second = service.hangUp({ feedback: false }).then(state => { secondDone = true; return state; });
   await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => releaseMix);
   assert.equal(secondDone, false, 'the second call is still waiting on the first');
   releaseMix();
   assert.equal((await first).phase, 'replay');

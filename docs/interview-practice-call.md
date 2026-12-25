@@ -80,31 +80,32 @@ All settled.
   chat panel, timer             state machine)                         processing (echo cancel)
                                    |                                 - playback
                                    |-- warm CLI: opener session      - voice-activity events
-                                   |-- warm CLI: main interviewer    - live on-device SpeechAnalyzer
-                                   |-- warm CLI: classifier             transcript of the candidate
-                                   |-- warm CLI: interjection        - 16 kHz mono local recording
-                                   |     watcher (later phase)            ^
+                                   |-- warm CLI: main interviewer    - 16 kHz mono local recording
+                                   |-- warm CLI: classifier               ^
+                                   |-- warm CLI: interjection             |
+                                   |     watcher (later phase)            |
                                    |                                      | NDJSON protocol
                                    |-- ElevenLabs streaming TTS <---------+ (audio to playback)
                                    |     (WebSocket, word alignment)
-                                   '-- ElevenLabs Scribe (post-call
+                                   |-- ElevenLabs Scribe v3 Live (live
+                                   |     transcript, from the recording)
+                                   '-- ElevenLabs Scribe v3 (post-call
                                          verbatim transcript)
 ```
 
 - **Practice audio helper** is a new Swift app, separate from the Listen
   helper, which stays barred from mic and playback. It owns mic capture with
   Apple voice processing (echo cancellation) and playback, so the app hears
-  the candidate while the interviewer speaks. It emits voice-activity events,
-  a live on-device SpeechAnalyzer transcript of the candidate, and writes a
-  16 kHz mono local recording. Its NDJSON protocol mirrors the Listen
+  the candidate while the interviewer speaks. It emits voice-activity events
+  and writes a 16 kHz mono local recording. Its NDJSON protocol mirrors the Listen
   helper's discipline.
 - **Main process** holds the conversation engine, a pure state machine with
   injected clock, sessions and audio, so it can be driven by the simulation
   harness. It runs two warm Claude CLI sessions per call (opener and main
   interviewer), a warm classifier session and, in a later phase, an
   interjection watcher session. ElevenLabs streaming TTS runs over WebSocket
-  with word alignment. ElevenLabs Scribe produces the post-call verbatim
-  transcript.
+  with word alignment. ElevenLabs Scribe transcribes: v3 Live during the
+  call, v3 for the post-call verbatim transcript (see "Live transcript").
 - **Renderer** is the call window.
 
 ## Practice audio helper protocol
@@ -118,7 +119,7 @@ NDJSON over stdio: one JSON object per line, UTF-8. The Node wrapper is
 |---|---|
 | Executable (packaged) | `<resources>/practice-audio/Practice Audio Helper.app/Contents/MacOS/practice-audio-helper` |
 | Executable (dev) | `<project>/native/practice-audio/build/Practice Audio Helper.app/Contents/MacOS/practice-audio-helper` |
-| Arguments | `--parent-pid <pid> --locale en-US --recording <absolute .wav path>` |
+| Arguments | `--parent-pid <pid> --recording <absolute .wav path>` |
 | Spawn | stdio pipes, no shell; Apple Silicon and macOS 26 or later only |
 | Recording | path is absolute, ends `.wav`, must not exist; created `O_EXCL\|O_NOFOLLOW`, mode 0600; 16 kHz mono 16-bit PCM WAV; muted time is written as silence |
 | Clock | one monotonic clock, ms since mic capture start, for every `atMs`, `startMs`, `endMs` |
@@ -146,11 +147,10 @@ NDJSON over stdio: one JSON object per line, UTF-8. The Node wrapper is
 
 | Event | Fields | Notes |
 |---|---|---|
-| `status` | `state`: `preparing` or `ready`; `inject: true` | `ready` once mic capture, playback and the analyzer run. A helper that can inject says `inject: true` (an older one omits it, and the wrapper then refuses the inject commands). |
-| `inject` | `utteranceId`, `state`: `started`, `position`, `finished` or `cancelled`, `positionMs`, `atMs` | `positionMs` is how much of the line has been mixed into the microphone; `atMs` is on the mic timeline (the clock of `vad` and `transcript`). Positions about every capture buffer, at least 40 ms apart (100 ms on the silent microphone). Backpressure in the wrapper gives a local `cancelled` with `reason: 'backpressure'`. |
+| `status` | `state`: `preparing` or `ready`; `inject: true` | `ready` once mic capture and playback run. A helper that can inject says `inject: true` (an older one omits it, and the wrapper then refuses the inject commands). |
+| `inject` | `utteranceId`, `state`: `started`, `position`, `finished` or `cancelled`, `positionMs`, `atMs` | `positionMs` is how much of the line has been mixed into the microphone; `atMs` is on the mic timeline (the clock of `vad` and the live transcript). Positions about every capture buffer, at least 40 ms apart (100 ms on the silent microphone). Backpressure in the wrapper gives a local `cancelled` with `reason: 'backpressure'`. |
 | `level` | `rms` (0..1), `atMs` | Every 100 ms. |
 | `vad` | `speaking` (boolean), `atMs` | On change only. Energy-based with an adaptive noise floor; at least 100 ms to start, 200 ms to end; constants tuned in Phase 3. |
-| `transcript` | `text` (1..4000 chars), `segmentId`, `final`, `startMs`, `endMs` (≥ `startMs`) | On-device SpeechTranscriber, volatile and fast results. |
 | `playback` | `utteranceId`, `state`: `started`, `position`, `finished` or `cancelled`, `positionMs`, `atMs` | Position about every 50 ms. |
 | `recording` | `state`: `closed`, `durationMs` | After the file is finalized. |
 | `error` | `code` | Fatal; the wrapper stops the helper. |
@@ -167,11 +167,9 @@ state `cancelled` and reason `backpressure`; control lines are never dropped.
 | Code | Meaning |
 |---|---|
 | `permission-denied` | Microphone access denied. |
-| `unsupported-locale` | On-device English recognition unavailable. |
-| `speech-assets` | Speech assets could not be prepared. |
 | `unsupported-platform` | Not Apple Silicon with macOS 26 or later. |
 | `capture-failed` | Mic capture stopped; also the wrapper's code for a crash or an unknown code. |
-| `recognition-failed` | Live transcription stopped. |
+| `recognition-failed` | Not from the helper: the live transcript could not be had (see "Live transcript"). |
 | `playback-failed` | Playback failed. |
 | `recording-failed` | The recording could not be created or written; the wrapper also uses it for a bad recording path. |
 | `helper-unavailable` | Wrapper only: the helper could not be spawned or errored. |
@@ -179,6 +177,37 @@ state `cancelled` and reason `backpressure`; control lines are never dropped.
 **Privacy.** No transcript text or recording path is ever logged. The
 recording is 0600 and created exclusively, and is deleted after successful
 analysis unless "keep recording" is on.
+
+## Live transcript
+
+`electron/practiceCall/eleven/liveScribe.js` (2026-12-25, owner's request: Scribe everywhere, Apple's recogniser removed,
+no fallback to it). `scribe_v3_live` over a WebSocket for what is said during the call; `scribe_v3` still transcribes the
+recording afterwards for the review, because it is a little more exact and nobody is waiting for it.
+
+- **Audio.** It reads `candidate.wav` as the helper writes it, ten times a second, so what is heard is what is recorded
+  (muted time is silence, an AI-voice line is in it) and a place in the file is a time on the helper's clock. It starts
+  when the call is answered: nothing said on the ready and ringing screens is sent.
+- **Results** go to the engine as `transcript` events `{ text, segmentId, final, startMs, endMs }`. The service settles
+  words after half a second of silence, or after about 36 s without one. Guesses carry no times, so a guess starts where
+  the helper's voice activity began. An empty guess takes the one before it back.
+- **AI-voice lines.** One settled result can hold the candidate's own words and a line in their AI voice. It is divided
+  where the line began and ended, by word times once settled and by word count in guesses. Asking the service to settle at
+  those moments instead was tried and dropped: it hangs up on a second request that comes too soon.
+- **First guesses** on less than 0.6 s of sound are often made up ("Mm-hmm." for "Priya"), so one is held until there is
+  more, or until they stop.
+- **Lost connection.** It connects again (at once, then after 0.5, 1, 2 and 4 s) and starts from the first word not
+  settled yet, at up to eight times the speed of speech, so no words are lost. After 2.5 s the call says "Your connection
+  is unstable. They may not hear you clearly." After 30 s without being heard, or at once for a refused key, terms or an
+  empty account, the call ends with `recognition-failed`, is saved, and the screen after it says why.
+- **A cut-in for the end of a sentence** also comes in when a guess shows the next sentence has begun: speech without a
+  pause is not settled for a long time.
+- **Newer live models** are tested and taken by themselves, like the others (`ai-model-selection.md`).
+- **Cost:** $0.22 an hour of call (list price, 2026-12-25).
+
+Measured 2026-12-25 on 40 computer-voiced clips (`ai-test-runs/2026-12-25-scribe-live/`): wrong words Apple 6.1%, v3 Live
+0.8%, v3 0.1%; technical terms and names 117, 154 and 158 of 159; um/uh 86, 115 and 118 of 119; the last word is
+on screen 0.52 s (Apple) and 0.20 s (Live) after it was said. The rebuilt helper, its recording and the live service were run
+together with made-up lines and the microphone muted. Not yet tried: a person speaking, and a whole call.
 
 ## 4. Two-part replies (latency design)
 
@@ -404,7 +433,7 @@ messages, mixable with voice.
 **The candidate's voice goes through the microphone path (2026-11-21, owner's design).** So that the real
 microphone pipeline can be tested with the AI voice, a line spoken in the candidate's voice is now mixed into the
 microphone signal inside the helper, right after Apple voice processing (echo cancellation) and before level, the
-energy VAD, the on-device SpeechAnalyzer and the 16 kHz `candidate.wav`, consumed at the capture rate so it is
+energy VAD and the 16 kHz `candidate.wav` (which the live transcript is made from), consumed at the capture rate so it is
 "spoken" in real time on the mic timeline. The candidate hears it through a separate monitor player node on the same
 engine's main mixer (voice processing's echo reference, so the real microphone does not pick it back up), which can
 sound together with an interviewer. From the mix on, everything is the microphone path, unchanged: turn end from VAD,
@@ -413,7 +442,7 @@ window (section 7), the overlap and interruption rules when it talks over an int
 baseline, Scribe fillers, and the recording. Transcript entries are the recogniser's, like any speech; nothing the
 interviewer, the review or the replay sees tells them apart. With the mic muted, the real mic samples are zeroed but an
 injected line still goes through (with a 0.4 s tail). Without microphone permission the silent microphone feeds the
-same processing at 16 kHz, recognition only if the speech assets are already installed (it never waits on a download).
+same processing at 16 kHz.
 - **Giving way like a person.** When an interviewer reply starts playing over a line the candidate was already in, the
   candidate carries on for a reaction time drawn from `candidateYieldMinMs`..`candidateYieldMaxMs` (300..900 ms,
   `deps.random`), to the end of the word being said, then stops with a `candidateYieldFadeMs` (60 ms) fade. A line
@@ -917,8 +946,8 @@ nothing about mumbling, noise or a poor microphone. Run folder:
 
 **Decision:** ElevenLabs Scribe is the only speech-to-text vendor supported for the
 post-call verbatim transcript, on its newest version. AssemblyAI and Deepgram were considered and
-rejected, so one vendor holds both voice and transcription. Apple
-SpeechAnalyzer stays for the live in-call transcript.
+rejected, so one vendor holds both voice and transcription. The live in-call transcript
+moved from Apple's SpeechAnalyzer to Scribe v3 Live on 2026-12-25 (see "Live transcript").
 
 ### Known prompt gap
 

@@ -1821,6 +1821,155 @@ test('hangUp ends at once from playing, speculating and listening', async () => 
   assert.equal(listening.clock.pending(), 0);
 });
 
+test('an answer nobody has replied to when the candidate hangs up stays in the transcript, once', async () => {
+  const rig = makeRig();
+  await greet(rig);
+  await speculate(rig);
+  const [heard] = rig.sessions.opener.calls.map(call => call.message);
+  rig.engine.hangUp();
+  const spoken = rig.engine.state().transcript.filter(entry => entry.speaker === 'candidate');
+  assert.equal(spoken.length, 1);
+  assert(spoken[0].text && String(heard).includes(spoken[0].text), 'the words the interviewer was about to answer');
+  assert(spoken[0].endMs >= spoken[0].startMs);
+  rig.engine.hangUp();
+  assert.equal(rig.engine.state().transcript.length, 2);
+
+  const answered = makeRig();
+  await greet(answered);
+  await toPlaying(answered);
+  const before = answered.engine.state().transcript.filter(entry => entry.speaker === 'candidate').length;
+  answered.engine.hangUp();
+  assert.equal(answered.engine.state().transcript.filter(entry => entry.speaker === 'candidate').length, before, 'words a reply has taken are not added again');
+});
+
+test('a half-given answer the interviewer waited on is kept when a check-in speaks, and is known until then as pending', async () => {
+  const rig = makeRig({ autoOpener: true });
+  await greet(rig);
+  const spoken = () => rig.engine.state().transcript.filter(entry => entry.speaker === 'candidate').map(entry => entry.text);
+  await speculate(rig, 'I built a scheduler and then');
+  rig.sessions.main.answer('<listen/>');
+  await flush();
+  assert.deepEqual([spoken(), rig.engine.state().pending], [[], 'I built a scheduler and then'], 'waited on, so in no entry yet');
+  for (let tries = 0; tries < 60 && !/candidate silent/u.test(rig.sessions.main.calls.at(-1).message); tries += 1) {
+    await rig.clock.advance(1000);
+    if (!rig.sessions.main.calls.at(-1).settled && !/candidate silent/u.test(rig.sessions.main.calls.at(-1).message)) rig.sessions.main.answer('<listen/>');
+    await flush();
+  }
+  assert.match(rig.sessions.main.calls.at(-1).message, /candidate silent/u);
+  rig.sessions.main.answer('Take your time.');
+  rig.streams.at(-1).audio(3200);
+  await flush();
+  assert.deepEqual(spoken(), ['I built a scheduler and then']);
+  assert.equal(rig.engine.state().pending, '');
+  rig.engine.hangUp();
+  assert.deepEqual(spoken(), ['I built a scheduler and then'], 'once');
+});
+
+test('the candidate\'s own words and a line said in their injected voice are two entries', async () => {
+  const lines = [];
+  const candidateVoice = { open({ utteranceId, text }) {
+    const line = { utteranceId, text };
+    line.done = new Promise(resolve => { line.finish = resolve; });
+    lines.push(line);
+    return { sampleRate: 24000, onAudio: callback => { line.audioCb = callback; }, onWords: callback => { line.wordsCb = callback; }, cancel() {}, done: line.done };
+  } };
+  const rig = makeRig({ autoOpener: true, candidateVoice, inject: true });
+  await greet(rig);
+  await speculate(rig, 'So I built a scheduler', 'own');
+  rig.sessions.main.answer('<listen/>');
+  await flush();
+  rig.engine.typed('It cut queue time in half.', { chatId: 'm1', generated: true });
+  await flush();
+  const [line] = lines;
+  line.audioCb(Buffer.alloc(48000 * 2));
+  line.wordsCb(line.text.split(' ').map((word, index) => ({ word, startMs: index * 300, endMs: index * 300 + 280 })));
+  line.finish();
+  await flush();
+  rig.h.inject(line.utteranceId, 'started');
+  await flush();
+  rig.h.vad(true);
+  rig.h.transcript('It cut Q time in half.', 'line', rig.clock.now() + 100, false, rig.clock.now() + 1900);
+  await rig.clock.advance(1900);
+  rig.engine.hangUp();
+  assert.deepEqual(rig.engine.state().transcript.filter(entry => entry.speaker === 'candidate').map(entry => entry.text), ['So I built a scheduler', 'It cut Q time in half.']);
+});
+
+test('a cut-in on a line said after the candidate\'s own words adds the trailing words to that line only', async () => {
+  const lines = [];
+  const candidateVoice = { open({ utteranceId, text }) {
+    const line = { utteranceId, text };
+    line.done = new Promise(resolve => { line.finish = resolve; });
+    lines.push(line);
+    return { sampleRate: 24000, onAudio: callback => { line.audioCb = callback; }, onWords: callback => { line.wordsCb = callback; }, cancel() {}, done: line.done };
+  } };
+  const rig = makeRig({ autoOpener: true, candidateVoice, inject: true, thresholds: { cutInFirstMs: 3000, cutInEveryMs: 2000, cutInYieldMs: 2500 } });
+  const said = () => rig.engine.state().transcript.filter(entry => entry.speaker === 'candidate').map(entry => [entry.text, !!entry.interrupted]);
+  await greet(rig);
+  await speculate(rig, 'So I built a scheduler', 'own');
+  rig.sessions.main.answer('<listen/>');
+  await flush();
+  rig.engine.typed('It cut queue time in half for every team.', { chatId: 'm1', generated: true });
+  await flush();
+  const [line] = lines;
+  line.audioCb(Buffer.alloc(48000 * 8));
+  line.wordsCb(line.text.split(' ').map((word, index) => ({ word, startMs: index * 800, endMs: index * 800 + 700 })));
+  line.finish();
+  await flush();
+  rig.h.inject(line.utteranceId, 'started');
+  await flush();
+  const start = rig.clock.now();
+  rig.h.vad(true);
+  rig.h.transcript('It cut queue time', 'line', start + 100, false, start + 2500);
+  const before = rig.sessions.main.calls.length;
+  for (let step = 1; step <= 16 && rig.sessions.main.calls.length === before; step += 1) {
+    await rig.clock.advance(500);
+    rig.h.inject(line.utteranceId, 'position', step * 500);
+  }
+  rig.sessions.main.calls.at(-1).onDelta('Which teams were those?');
+  await flush();
+  rig.streams.at(-1).audio(3200);
+  await flush();
+  rig.sessions.main.answer('Which teams were those?');
+  await flush();
+  assert.deepEqual(said(), [['So I built a scheduler', false], ['It cut queue time', true]]);
+  rig.h.transcript('It cut queue time in half', 'line', start + 100, false, rig.clock.now());
+  assert.deepEqual(said(), [['So I built a scheduler', false], ['It cut queue time in half', true]]);
+});
+
+test('words a check-in has taken are counted once towards an answer', async () => {
+  const rig = makeRig({ autoOpener: true, createParser: askedParser });
+  await greet(rig, '<asked n="1"/>Tell me about a project you led.');
+  await speculate(rig, 'Well so there was this one time when we', 'a');
+  rig.sessions.main.answer('<listen/>');
+  await flush();
+  for (let tries = 0; tries < 60 && !/candidate silent/u.test(rig.sessions.main.calls.at(-1).message); tries += 1) {
+    await rig.clock.advance(1000);
+    if (!rig.sessions.main.calls.at(-1).settled && !/candidate silent/u.test(rig.sessions.main.calls.at(-1).message)) rig.sessions.main.answer('<listen/>');
+    await flush();
+  }
+  rig.sessions.main.answer('Take your time.');
+  rig.streams.at(-1).audio(3200);
+  await flush();
+  assert.deepEqual([rig.engine.state().askedQuestions, rig.engine.state().answeredQuestions], [[1], []]);
+  rig.engine.hangUp();
+  assert.deepEqual(rig.engine.state().answeredQuestions, []);
+});
+
+test('hanging up while the next question is being asked does not count the last answer towards it', async () => {
+  const rig = makeRig({ autoOpener: true, createParser: askedParser });
+  await greet(rig, '<asked n="1"/>Tell me about a project you led.');
+  await speculate(rig, 'I led the move of our ticket system to a new host and it took one evening with nobody noticing it', 'a');
+  rig.sessions.main.calls.at(-1).onDelta('<asked n="2"/>And what would you change?');
+  await flush();
+  rig.streams.at(-1).audio(3200);
+  await rig.clock.advance(2000);
+  rig.sessions.main.answer('<asked n="2"/>And what would you change?');
+  await flush();
+  assert.deepEqual([rig.engine.state().askedQuestions, rig.engine.state().answeredQuestions], [[1, 2], [1]]);
+  rig.engine.hangUp();
+  assert.deepEqual(rig.engine.state().answeredQuestions, [1]);
+});
+
 test('a helper error ends the call with the audio-error reason and the code', async () => {
   const rig = makeRig();
   await greet(rig);
@@ -7155,6 +7304,32 @@ test('live cut-in: words that go on past the protected window, in one recognised
   assert(!last.includes('That is my change'), 'the words in the cut-off entry are not said twice');
 });
 
+test('live cut-in: one long sentence heard in many guesses is divided once: nothing repeated, nothing lost', async () => {
+  for (const settles of [false, true]) {
+    const rig = makeRig({ autoOpener: true, thresholds: LIVE });
+    await greet(rig);
+    const began = rig.clock.now();
+    const words = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen'.split(' ');
+    const say = (count, final = false) => rig.h.transcript(words.slice(0, count).join(' '), 's1', began, final, rig.clock.now());
+    rig.h.vad(true);
+    for (let count = 1; count <= 6; count += 1) { await rig.clock.advance(500); say(count); }
+    const id = await cutInNow(rig);
+    rig.h.playback(id, 'started');
+    for (let count = 7; count <= 10; count += 1) { await rig.clock.advance(400); say(count); }
+    rig.h.playback(id, 'finished', 1600);
+    await flush();
+    for (let count = 11; count <= 14; count += 1) { await rig.clock.advance(400); say(count); }
+    if (settles) say(14, true);
+    rig.h.vad(false);
+    await rig.clock.advance(2500);
+    const cutEntry = rig.engine.state().transcript.find(entry => entry.cutOffBy === 'interviewer').text;
+    const last = mainCalls(rig).at(-1).message;
+    assert(last.includes('fourteen'), `${settles}: ${last}`);
+    assert(!last.includes('eight nine ten eleven') || !cutEntry.includes('ten'), `${settles}: the cut-off words are not sent again: ${last}`);
+    assert(cutEntry.startsWith('one two') && !cutEntry.includes('fourteen'), cutEntry);
+  }
+});
+
 test('live cut-in: a sentence cut into twice keeps the words said after the second window', async () => {
   const rig = makeRig({ autoOpener: true, thresholds: { ...LIVE, interruptWords: 100, interruptMs: 60000 } });
   await greet(rig);
@@ -7702,6 +7877,41 @@ test('watcher: a sentence-end cut-in on live speech waits through a breath mid-s
   await flush();
   assert(rig.opsOf('play').some(item => item.id === id), 'the sentence ended: it comes in');
   assert(rig.of('cut-in').some(event => event.state === 'committed'));
+});
+
+test('a guess that is taken back is not taken for a sentence still being heard', async () => {
+  const rig = makeRig({ autoOpener: false });
+  await greet(rig);
+  await speak(rig, 'it can adapt rather than be surpris', 's1');
+  await rig.clock.advance(600);
+  const from = rig.clock.now() - 900;
+  rig.h.transcript('it can adapt rather than be surprised.', 's1', from, true, from + 300);
+  const at = rig.clock.now();
+  rig.h.transcript('Mm', 's2', at, false, at + 100);
+  rig.h.transcript('', 's2', at, false, at);
+  rig.sessions.opener.answer('<listen/>');
+  await flush();
+  if (rig.sessions.main.calls.length > 1) { rig.sessions.main.answer('<listen/>'); await flush(); }
+  await rig.clock.advance(100);
+  assert.equal(rig.of('relook').length, 1, 'the corrected answer is looked at again');
+});
+
+test('watcher: a sentence-end cut-in lands in speech without a pause, once the next sentence has begun', async () => {
+  const rig = watchRig({ thresholds: { cutInStaleWords: 50 } });
+  await greet(rig);
+  await watchedAnswer(rig);
+  await rig.clock.advance(3100);
+  await watchSays(rig, 'cut:A:probe:sentence-end');
+  rig.sessions.main.answer('Sorry, how many regions?');
+  rig.streams.at(-1).audio(3200);
+  await flush();
+  const id = rig.streams.at(-1).utteranceId;
+  const came = () => rig.opsOf('play').some(item => item.id === id);
+  const hears = async text => { rig.h.transcript(text, 'a', rig.clock.now() - 3500, false, rig.clock.now()); await flush(); };
+  await hears('So the first thing we did was move every job onto one queue and shard it.');
+  assert(!came(), 'a full stop in a guess can still go away');
+  await hears('So the first thing we did was move every job onto one queue and shard it. Then');
+  assert(came(), 'the sentence is over');
 });
 
 test('watcher: a sentence-end cut-in on live speech that hears no sentence end in time comes in at the next breath', async () => {

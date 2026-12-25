@@ -3,12 +3,11 @@ import path from 'node:path';
 
 export const PRACTICE_AUDIO_MESSAGES = Object.freeze({
   'permission-denied': 'The call needs your microphone. Start the call again and choose Allow when macOS asks, or open Microphone settings and switch on Interview Helper.',
-  'unsupported-locale': 'English on-device speech recognition is unavailable on this Mac, so the call can’t continue.',
-  'speech-assets': 'English on-device speech assets could not be prepared. Check your connection, then retry the call.',
   'unsupported-platform': 'Calls require Apple Silicon and macOS 26 or later.',
   'helper-unavailable': 'The call audio helper is unavailable. Install an updated application build to start a call.',
   'capture-failed': 'Your microphone stopped working, so the call can’t continue. Check your microphone, then retry.',
-  'recognition-failed': 'Your audio stopped coming through, so the call can’t continue. Retry the call.',
+  // Not from the helper: the live transcript (practiceCall/eleven/liveScribe.js) lost its connection for good.
+  'recognition-failed': 'Your audio stopped coming through, so the call ended. Check your internet connection before the next one.',
   'playback-failed': 'The call audio could not be played. Check your sound output, then retry the call.',
   'recording-failed': 'The call recording could not be saved, so the call can’t continue. Retry the call.',
 });
@@ -44,11 +43,10 @@ function validateHelperEvent(value) {
     case 'status':
       // `microphone`: the microphone stopped working (available false; the call runs on silence) or came back after
       // a reconnect (available true). The call goes on either way.
-      // `reason`: 'denied' while access is still refused (the window points at System Settings), 'rejoin' when only a new
-      // call can use the microphone (recognition could not be prepared when this one began).
+      // `reason`: 'denied' while access is still refused (the window points at System Settings).
       if (value.state === 'microphone') {
         return typeof value.available === 'boolean'
-          ? { type: 'status', state: 'microphone', available: value.available, ...(!value.available && (value.reason === 'denied' || value.reason === 'rejoin') ? { reason: value.reason } : {}) } : null;
+          ? { type: 'status', state: 'microphone', available: value.available, ...(!value.available && value.reason === 'denied' ? { reason: value.reason } : {}) } : null;
       }
       // `inject: true` on ready: the helper can mix a line into the microphone signal. Anything else is no capability.
       // `microphone: false` on ready: macOS refused the microphone and the helper runs on silence.
@@ -63,11 +61,6 @@ function validateHelperEvent(value) {
     case 'vad':
       return typeof value.speaking === 'boolean' && isMs(value.atMs)
         ? { type: 'vad', speaking: value.speaking, atMs: value.atMs } : null;
-    case 'transcript':
-      return typeof value.text === 'string' && value.text.length >= 1 && value.text.length <= 4000
-        && typeof value.segmentId === 'string' && value.segmentId.length <= 100
-        && typeof value.final === 'boolean' && isMs(value.startMs) && isMs(value.endMs) && value.endMs >= value.startMs
-        ? { type: 'transcript', text: value.text, segmentId: value.segmentId, final: value.final, startMs: value.startMs, endMs: value.endMs } : null;
     case 'playback':
       return validId(value.utteranceId) && ['started', 'position', 'paused', 'resumed', 'finished', 'cancelled'].includes(value.state)
         && isMs(value.positionMs) && isMs(value.atMs)
@@ -230,7 +223,7 @@ export function createPracticeAudioHelper({
     const session = { token: generation, child: null, queue: [], queuedBytes: 0, blocked: false, active: null, injectActive: null, canInject: false, dropped: new Set() };
     let child;
     try {
-      child = spawn(helperPath, ['--parent-pid', String(process.pid), '--locale', 'en-US', '--recording', recordingPath], {
+      child = spawn(helperPath, ['--parent-pid', String(process.pid), '--recording', recordingPath], {
         stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
       });
     } catch { setError('helper-unavailable'); return { ok: false, code: 'helper-unavailable' }; }

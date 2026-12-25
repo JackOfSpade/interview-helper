@@ -7,12 +7,16 @@ import { promises as nodeFs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createDialogueVoiceFactory, pcmDurationMs } from './eleven/dialogueVoice.js';
+import { createLiveTranscriber } from './eleven/liveScribe.js';
 import { transcribeVerbatim } from './eleven/scribe.js';
 
 const VOICES_URL = 'https://api.elevenlabs.io/v1/voices';
 // A reply that starts later than this is heard as a pause. v4 Turbo took 0.2 s on 2026-12-21, plain v4 (not made for live use) 0.64 s.
 const MAX_FIRST_AUDIO_MS = 600;
 const LINE_TIMEOUT_MS = 30_000;
+// A live transcript has to settle an answer soon after its last word. v3 Live took 0.7 to 0.9 s on 2026-12-25.
+const MAX_SETTLE_MS = 2000;
+const LIVE_TAIL_MS = 3000;
 const withTimeout = signal => AbortSignal.any([AbortSignal.timeout(LINE_TIMEOUT_MS), ...(signal ? [signal] : [])]);
 const WORDS_KEPT = 0.9;
 
@@ -71,7 +75,7 @@ export function judgeTranscript(words) {
 
 export function createModelSelfTests({
   fetch = globalThis.fetch, execFile = nodeExecFile, fs = nodeFs, tmpdir = os.tmpdir, now = Date.now,
-  voiceFactory = createDialogueVoiceFactory, transcribe = transcribeVerbatim,
+  voiceFactory = createDialogueVoiceFactory, transcribe = transcribeVerbatim, liveTranscriber = createLiveTranscriber, liveTailMs = LIVE_TAIL_MS,
 } = {}) {
   const run = (file, args) => new Promise((resolve, reject) => { execFile(file, args, { timeout: 30_000 }, error => (error ? reject(error) : resolve())); });
   async function withFolder(work) {
@@ -79,12 +83,63 @@ export function createModelSelfTests({
     try { return await work(folder); } finally { await fs.rm(folder, { recursive: true, force: true }).catch(() => {}); }
   }
 
+  async function speakAnswer(folder) {
+    const file = path.join(folder, 'answer.wav');
+    const args = ['-r', '175', '-o', file, '--data-format=LEI16@16000', SPOKEN_ANSWER];
+    // A fixed English voice; the Mac's own default when it is not installed.
+    await run('/usr/bin/say', ['-v', 'Samantha', ...args]).catch(() => run('/usr/bin/say', args));
+    return file;
+  }
+
+  /** The same answer, heard as it is spoken: right words, and soon enough for a conversation. */
+  async function live({ id, key, signal }) {
+    return withFolder(async folder => {
+      const file = await fs.readFile(await speakAnswer(folder));
+      const pcm = file.subarray(file.indexOf('data') + 8);
+      const lengthMs = pcm.length / 32;
+      const words = []; let slowestMs = 0; let startedAt = 0; let dropped = false;
+      const elapsed = () => Math.min(lengthMs + liveTailMs, Date.now() - startedAt);
+      const failure = await new Promise((resolve, reject) => {
+        const finish = (settle, value) => { clearTimeout(timer); signal?.removeEventListener('abort', aborted); transcriber.stop(); settle(value); };
+        const stopped = () => Object.assign(new Error('the live transcription test was stopped'), { code: 'voice-network' });
+        const aborted = () => finish(reject, stopped());
+        const transcriber = liveTranscriber({
+          key, path: file, modelId: id, fallbackModelId: id,
+          // The recording as a call writes it: at the pace of speech, then silence.
+          openWav: () => ({
+            writtenMs: elapsed, close() {},
+            readPcm(startFrame, count) {
+              const frames = Math.max(0, Math.min(count, Math.floor(elapsed() * 16) - startFrame));
+              const part = pcm.subarray(startFrame * 2, (startFrame + frames) * 2);
+              return Buffer.concat([part, Buffer.alloc(frames * 2 - part.length)]);
+            },
+          }),
+          onNote: name => { if (name === 'live-transcript-lost') dropped = true; },
+          onWords: list => { words.push(...list); slowestMs = Math.max(slowestMs, Date.now() - startedAt - list.at(-1).endMs); },
+          onEvent: event => {
+            if (event.type !== 'error') return;
+            if (event.cause === 'voice-protocol') finish(resolve, failed('it refused the live connection'));
+            else finish(reject, Object.assign(new Error('the live connection could not be used'), { code: event.cause }));
+          },
+        });
+        const timer = setTimeout(() => finish(resolve, null), lengthMs + liveTailMs);
+        if (signal?.aborted) { aborted(); return; }
+        signal?.addEventListener('abort', aborted);
+        startedAt = Date.now();
+        transcriber.start({ fromMs: 0 });
+      });
+      if (failure) return failure;
+      const judged = judgeTranscript(words);
+      const verdict = judged.ok && slowestMs > MAX_SETTLE_MS ? failed(`it is too slow for a live call (${(slowestMs / 1000).toFixed(1)} s after the last word)`) : judged;
+      // A connection lost on the way says nothing about the model.
+      if (!verdict.ok && dropped) throw Object.assign(new Error('the live connection was lost during the test'), { code: 'voice-network' });
+      return verdict;
+    });
+  }
+
   async function transcript({ id, key, signal }) {
     return withFolder(async folder => {
-      const file = path.join(folder, 'answer.wav');
-      const args = ['-r', '175', '-o', file, '--data-format=LEI16@16000', SPOKEN_ANSWER];
-      // A fixed English voice; the Mac's own default when it is not installed.
-      await run('/usr/bin/say', ['-v', 'Samantha', ...args]).catch(() => run('/usr/bin/say', args));
+      const file = await speakAnswer(folder);
       let result;
       try { result = await transcribe({ path: file, key, fetch, modelId: id, signal }); } catch (error) {
         if (notTheModel(error)) throw error;
@@ -140,5 +195,5 @@ export function createModelSelfTests({
     });
   }
 
-  return Object.freeze({ transcript, voice });
+  return Object.freeze({ transcript, live, voice });
 }

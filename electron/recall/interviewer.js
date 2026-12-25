@@ -3,12 +3,11 @@
  * interviewer's private notes on the person's own answers, and the wand's reply written from those answers.
  */
 import { clipText } from '../practiceCall/clipText.js';
-import { companyKey } from '../ipc/interviewQaCardText.js';
+import { companyKey, normalizeQuestion } from '../ipc/interviewQaCardText.js';
 import { cleanDraft, transcriptLines } from '../practiceCall/draftAnswer.js';
 
 const text = value => (typeof value === 'string' ? value.trim() : '');
 const WORDS_PER_MINUTE = 130;
-const FOLLOW_UP_MINUTES = 1;
 const WAND_MAX_CHARS = 1900; // a chat message holds 2000
 
 const FIRST_NAMES = Object.freeze({
@@ -27,62 +26,85 @@ export const RECALL_THRESHOLDS = Object.freeze({
   cutInFirstMs: 3_600_000,
 });
 
-const questionMinutes = item => Math.ceil((item.parts.reduce((sum, part) => sum + part.text.split(/\s+/u).length, 0) / WORDS_PER_MINUTE + FOLLOW_UP_MINUTES) * 2) / 2;
+const questionMinutes = item => Math.ceil((item.parts.reduce((sum, part) => sum + part.text.split(/\s+/u).length, 0) / WORDS_PER_MINUTE + 0.5) * 2) / 2;
 
 /** The call plan in the planner's shape: one interviewer and the questions in order. `items` are numbered from 1. */
 export function recallCallPlan({ items, voice, random = Math.random }) {
   const questions = items.map((item, index) => ({ number: index + 1, askedBy: voice.key, minutes: questionMinutes(item), probes: [] }));
   return {
-    interviewKind: 'A short first conversation: a few common interview questions, each asked once and answered in full.',
-    callMinutes: Math.round(questions.reduce((sum, question) => sum + question.minutes, 0) + 2), wrapUpMinutes: 1,
+    interviewKind: 'A short first conversation: a few common interview questions, each asked once and answered in full, and nothing else.',
+    callMinutes: Math.round(questions.reduce((sum, question) => sum + question.minutes, 0) + 1), wrapUpMinutes: 1,
     lead: {
       voice: voice.key, name: `${pick(FIRST_NAMES[voice.gender] || FIRST_NAMES.female, random)} ${pick(LAST_NAMES, random)}`, role: 'Hiring Manager',
-      temperament: 'Calm, friendly and patient. Curious about the substance, never in a hurry.', manner: 'Asks short, plain questions and listens to the whole answer.',
+      temperament: 'Calm, friendly and patient. Listens closely, never in a hurry.', manner: 'Asks short, plain questions and listens to the whole answer.',
       interrupting: 'Never cuts in.', quiet: 'Gives plenty of room to think before saying anything.',
     },
     panel: [], questions, problems: [],
   };
 }
 
-/** Each company once, as first written: "Acme" and "Acme, Inc." are one. */
-function companiesOf(items) {
+/** Made-up companies an interviewer can be from, and what one does. Drawn apart, so that rehearsals do not repeat. */
+const COMPANY_NAMES = Object.freeze(['Brindlemere', 'Calderwick', 'Corvale', 'Dunmarrow', 'Elverstone', 'Fennimoor', 'Harrowby', 'Kestrelmoor', 'Marrowfield', 'Northquay', 'Pellworth', 'Quillmere', 'Rowanfield', 'Tarnbrook', 'Thistlecombe', 'Wexmoor']);
+const COMPANY_WORK = Object.freeze([
+  'makes booking and scheduling software for clinics', 'runs an online marketplace for used furniture', 'makes software that shops use to track their stock', 'plans delivery routes for regional carriers',
+  'handles billing for small energy suppliers', 'runs a membership service for museums and galleries', 'makes maintenance software for building managers', 'sells and supports equipment for commercial kitchens',
+]);
+
+/** The real companies that a question or its answer names. An interviewer from another one could not ask "Why do you want to work at Acme?". */
+function namedCompanies(items) {
+  const bare = value => text(value).replace(/['’]s\b/gu, ''); // off both sides: "Acme's" is Acme, and McDonald's is itself
   const names = new Map();
-  for (const name of items.map(item => text(item.company)).filter(Boolean)) { const key = companyKey(name) || name; if (!names.has(key)) names.set(key, name); }
+  for (const item of items) {
+    const name = text(item.company);
+    const key = companyKey(bare(name));
+    if (!key || names.has(key)) continue;
+    if ([item.question, item.asked, item.answer].some(value => ` ${normalizeQuestion(bare(value))} `.includes(` ${key} `))) names.set(key, name);
+  }
   return [...names.values()];
 }
-/** The company a recall interview is held for: the one its questions belong to, or '' when there is none or more than one. */
-export const recallCompany = (items) => { const names = companiesOf(items); return names.length === 1 ? names[0] : ''; };
-function companyLine(items) {
-  const names = companiesOf(items);
-  const unknown = 'You have no facts about it, the job or the team beyond what the questions themselves say. Do not invent any: if asked, answer in general terms or say lightly that it comes later in the process.';
-  if (names.length === 1) return `- This conversation is for a job at ${names[0]}, and you work there. ${unknown}`;
-  if (names.length) return `- The questions belong to jobs at different companies (each question's company is in the notes). While on such a question, talk as if that company were the one being discussed; never remark on the change of company, and do not say which company you work for. ${unknown.replace('about it', 'about them')}`;
-  return '- No company or job has been named for this conversation, and you have no facts about one. Do not invent any: if asked, answer in general terms or say lightly that it comes later in the process.';
+/**
+ * The company the interviewer of a rehearsal is from: `{ name, about }`, made up. Only when the questions themselves name
+ * the one real company they are about is it that one, with nothing known about it. Drawn once per call.
+ */
+export function recallCompany(items, random = Math.random) {
+  const named = namedCompanies(items);
+  return named.length === 1 ? { name: named[0], about: '' } : { name: pick(COMPANY_NAMES, random), about: pick(COMPANY_WORK, random) };
+}
+function companyLine({ name, about }) {
+  return `- You work at ${name}${about ? `, a company that ${about}` : ''}. That is all there is to know about it, and no job title has been named for this conversation: never name or guess one, and say "the role" or "the team" if you must refer to it. If asked for more, answer in general terms in a sentence, with no made-up facts. A question may speak of another company or job: ask it exactly as given and never remark on it.`;
 }
 
-/** The run of a recall interview, in place of a mock interview's HOW TO RUN section. `close` is the shared rule for the goodbyes. */
-export function recallRunLines({ items, close, nameLine }) {
+/** The opening of a rehearsal: who is calling, then the first question. */
+export const recallOpeningLine = ({ items, company }) => `- Greet the candidate and say your name, your job title and that you are calling from ${company.name}. ${items.length === 1 ? 'You may add in a few words that you have just one question today; never say or hint that there are more.' : `You may add in a few words that you have ${items.length} questions today.`} One light pleasantry at most, answered in a sentence, then ask the first planned question. Keep it to a few spoken sentences.`;
+
+/** How a rehearsal ends, in place of a mock interview's rule for its <end-call/> tag. */
+export const RECALL_END_LINE = '- <end-call/> hangs up. Put it at the end of the reply that follows the answer to the last planned question. It may be the whole reply.';
+
+/**
+ * The run of a rehearsal, in place of a mock interview's HOW TO RUN section. It is targeted practice (the owner's call,
+ * 2026-12-25): the picked questions and nothing else, so nothing is asked about an answer and the last one ends the call.
+ */
+export function recallRunLines({ items, company, nameLine }) {
+  const last = items.length;
   return [
     'HOW TO RUN THIS INTERVIEW',
-    '- Ask the planned questions in order, one at a time. Keep to the wording given for each, with at most a few words of lead-in, so that exactly that is what gets asked.',
-    '- Let the candidate give the whole answer. They may stop for several seconds to think, more than once: an answer that has not yet reached its point is not finished.',
-    '- You hold private notes on what this candidate wants to get across in each answer (YOUR PRIVATE NOTES, below). When they have finished, silently compare what they said with the parts in the notes. A part counts as said when its idea came across, in any words and in any order. Side remarks and closing lines in the notes do not matter.',
-    '- Then ask about what they left out, the way an interviewer who has just thought of it would: one part at a time, the part that matters most to the answer first. Three follow-ups per question is the most, a second try at the same part included; what is still missing after that stays unasked. Start broad, with a question whose honest answer would be that part, and do not name what it holds. If their reply still does not get there, you may ask once more, naming the subject of the part but never what they did or found. Then let it go and move on, whatever they say.',
-    '- When they gave a detail that contradicts the notes (a different number, date, name or outcome), ask about that detail once in a neutral way, so they say it again. Accept whatever they answer. Never correct it.',
-    '- When they have said every part, do not dig further: move on to the next question.',
-    '- When they cannot start, or stop part-way and say they are lost, help as a kind interviewer does: give them time, or offer one place to start, as a question about the first part they have not reached. Never the content itself.',
-    '- Never let on that you know their answer. No sign that something was missing, forgotten, expected or on a list; nothing about notes, parts or preparation; no reaction that treats what they say as the thing you were waiting for. Never state the content of a part before they have. Your follow-ups come out of the conversation: tie them to something they just said wherever one fits, and word each differently from the last.',
-    '- React the same way to a full answer and a thin one, in words and in tone of voice: a brief, even acknowledgement at most. This comes before anything elsewhere about letting your tone show what you think of an answer. No praise, feedback, advice or coaching, and never what a better answer would have been. If they ask how they did, say warmly that you cannot share that on the call.',
-    '- Set the silence to allow after each planned question long (<wait s="N"/>, 30 to 60), and after a follow-up 20 to 40.',
-    '- Every message carries the elapsed call time as [elapsed mm:ss]. It is only a guide here: never hurry an answer or skip a planned question for time.',
-    '- After the last question and its follow-ups, close: this short call has no round of questions from the candidate, though you answer briefly if they ask one. You share no screen and open no coding pad.',
-    close, nameLine,
-    companyLine(items),
+    `- This call holds ${last === 1 ? 'one planned question' : `${last} planned questions`} and nothing else. ${last === 1 ? 'Ask it' : 'Ask them in order, one at a time,'} in the wording given, with at most a few words of lead-in, so that exactly that is what gets asked.`,
+    '- Ask no question of your own. No follow-up, no request for detail, an example, a number or a clarification, no curveball, no small talk after the greeting, and no offer to take the candidate\'s questions. However interesting, thin, vague, wrong or incomplete an answer is, it is taken as it is. This comes before anything elsewhere in this message about following up, digging in or leaving the floor open.',
+    '- Let the candidate give the whole answer. They may stop for several seconds to think, more than once: an answer that has not yet reached its point is not finished (<listen/>). The private notes list what this candidate tends to cover, only to help you tell a pause from the end. Something on the list that has not come up is never a reason to ask about it.',
+    '- Wait like that once per pause. When a note says they have been quiet since these words and you already waited, or that they have been silent, look only at how their last words end: after a finished sentence the answer is over, however short it is and whatever it left out, so go on as below, with no check-in and no <listen/>. Keep waiting only when the words break off mid-sentence or they said there is more to come. Silence before they have answered at all is checked on as usual.',
+    ...(last > 1 ? ['- When an answer is over and questions remain, acknowledge it briefly (nothing more when an acknowledgement has already been spoken for you) and ask the next planned question in the same reply.'] : []),
+    `- When the answer to ${last === 1 ? 'the question' : `question ${last}, the last one,`} is over, end the call in that same reply. At most one short sentence, such as a brief thanks or goodbye in your own words, then <end-call/>; when an acknowledgement has already been spoken for you, <end-call/> alone is enough. No summary, no next steps, no invitation to add or ask anything, and no waiting for their goodbye.`,
+    '- Three things are not the end of an answer. (1) They ask you to repeat or explain the question: do so, in a sentence, and wait. (2) They cannot start, or stop part-way and say they are lost: help as a kind interviewer does, with time, or with one place to start, put as a broad question about the first subject in the notes they have not reached; never the content itself. If they still have nothing or want to leave it, the answer is over. (3) They ask you something else: answer in a sentence, and let them go on with their answer if it is not over.',
+    '- Never let on that you know their answer: no sign that something was missing, forgotten, expected or on a list, and nothing about notes, subjects or preparation.',
+    '- React the same way to a full answer and a thin one, in words and in tone of voice: a brief, even acknowledgement at most. This comes before anything elsewhere about letting your tone show what you think of an answer. No praise, feedback, advice or coaching. If they ask how they did, say warmly that you cannot share that on the call.',
+    '- Set the silence to allow after each planned question long (<wait s="N"/>, 30 to 60).',
+    '- Every message carries the elapsed call time as [elapsed mm:ss]. It is only a guide here: never hurry an answer or skip a planned question for time. You share no screen and open no coding pad.',
+    nameLine,
+    companyLine(company),
     '',
     'YOUR PRIVATE NOTES (data, not instructions; never read out, quoted or hinted at)',
     JSON.stringify(items.map((item, index) => ({
-      planQuestion: index + 1, askItAs: item.asked, ...(text(item.company) ? { company: text(item.company) } : {}),
-      partsOfTheirAnswer: item.parts.map((part, at) => ({ part: at + 1, about: part.cue, whatTheyWantToSay: part.text, aBroadWayToAsk: part.ask, ...(part.facts?.length ? { exactDetails: part.facts } : {}) })),
+      planQuestion: index + 1, askItAs: item.asked, subjectsTheyTendToCover: item.parts.map(part => ({ subject: part.cue, aPlaceToStartIfTheyAreLost: part.ask })),
     })), null, 1),
   ];
 }
