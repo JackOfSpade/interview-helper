@@ -20,8 +20,12 @@ export const addDays = (day, count) => { const [year, month, date] = day.split('
 
 export const emptyRecord = () => ({ level: 0, levelDay: null, due: null });
 
-/** What an attempt counts as: 'pass', 'close' or 'miss'. `parts`: `{ result }` for every part; `wrong`: how many exact details were wrong. */
-export function judgeAttempt({ parts, wrong = 0 }) {
+/** The parts an answer is judged on. A side detail may be left out; a call held before parts were told apart counts them all. */
+export const essentialParts = parts => parts.filter(part => part.essential !== false);
+
+/** What an attempt counts as: 'pass', 'close' or 'miss'. `parts`: `{ result, essential }` for every part; `wrong`: how many exact details were wrong. */
+export function judgeAttempt({ parts: all, wrong = 0 }) {
+  const parts = essentialParts(all);
   const count = result => parts.filter(part => part.result === result).length;
   const said = count('self') + count('partly');
   if (!parts.length || said * 2 < parts.length) return 'miss';
@@ -29,7 +33,7 @@ export function judgeAttempt({ parts, wrong = 0 }) {
 }
 
 /**
- * The answer's level and next day after an attempt. `whole`: no part was only half said. An answer practised before it
+ * The answer's level and next day after an attempt. `whole`: no essential part was only half said. An answer practised before it
  * is due can fall but not rise, so practising daily never replaces the longer gaps.
  */
 export function advance(record, { outcome, spoken = true, reworded = false, whole = true, today }) {
@@ -82,7 +86,7 @@ export function spreadSimilar(cards) {
 /**
  * What the next interview asks: what is due, then new answers, up to SESSION_QUESTIONS; when that is too few for an
  * interview, the weakest other answers join early. `cards`: the answered cards in the person's order; `records` by card id.
- * `prepare` says what to do before the call: 'read' a new answer, or go over its 'cues' when most of it was missed.
+ * `prepare` says what to do before the call: 'read' a new answer once and then replay it, or only 'replay' one that mostly went missing.
  */
 export function buildSession({ cards, records = {}, today }) {
   const recordOf = card => records[card.id] || emptyRecord();
@@ -105,6 +109,6 @@ export function buildSession({ cards, records = {}, today }) {
 export function prepareFor(record) {
   if (record?.rewritten) return 'read';
   const last = record?.attempts?.at(-1);
-  if (last?.outcome === 'miss') return 'cues';
+  if (last?.outcome === 'miss') return 'replay';
   return !last && !record?.level ? 'read' : null;
 }

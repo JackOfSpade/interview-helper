@@ -1,7 +1,7 @@
 /** Recall practice of the saved answers: what can be asked, what the picked questions are asked as, and what each interview did to the progress. */
 import { answerHash } from '../ipc/interviewQaProjection.js';
-import { generateRecallPlan, sentencesOf } from './plan.js';
-import { MAX_QUESTIONS, READY_LEVEL, advance, buildSession, dayOf, emptyRecord, judgeAttempt, prepareFor, saysSomethingElse, spreadSimilar } from './schedule.js';
+import { generateRecallPlan, isCurrentPlan, sentencesOf } from './plan.js';
+import { MAX_QUESTIONS, READY_LEVEL, advance, buildSession, dayOf, emptyRecord, essentialParts, judgeAttempt, prepareFor, saysSomethingElse, spreadSimilar } from './schedule.js';
 import { MAX_ATTEMPTS, loadRecall, recordOf, updateRecall } from './store.js';
 
 const CARD_ID = /^[A-Za-z0-9_-]{1,120}$/u;
@@ -17,9 +17,9 @@ export function recallCardIds(recall) {
   return ids;
 }
 
-/** The questions of a finished call with something the person did not say by themselves, or said wrong. */
+/** The questions of a finished call with something essential the person did not say by themselves, or something said wrong. */
 export const missedQuestions = feedback => (Array.isArray(feedback?.questions) ? feedback.questions : [])
-  .filter(question => question.parts.some(part => part.result !== 'self') || question.wrong.some(item => !item.dismissed));
+  .filter(question => essentialParts(question.parts).some(part => part.result !== 'self') || question.wrong.some(item => !item.dismissed));
 
 /** `loadSets()`: every set of saved cards, General first (sets.js). */
 export function createRecallService({ userDataPath, loadSets, callText, now = () => Date.now() }) {
@@ -27,7 +27,7 @@ export function createRecallService({ userDataPath, loadSets, callText, now = ()
   const planning = new Map();
   const answered = cards => cards.filter(card => typeof card.answer === 'string' && card.answer.trim());
   const answeredCards = async () => (await loadSets()).flatMap(set => answered(set.cards).map(card => ({ ...card, company: set.company })));
-  const upToDate = (record, card) => (record?.plan?.answerHash === answerHash(card.answer) && record.plan.question === card.question ? record.plan : null);
+  const upToDate = (record, card) => (record?.plan?.answerHash === answerHash(card.answer) && record.plan.question === card.question && isCurrentPlan(record.plan) ? record.plan : null);
   /** The record to go by today: once the answer was rewritten, the old progress was for another answer, so it is read again and is no longer ready. */
   const current = (record, card) => {
     if (!record?.attempts.length) return record;
@@ -82,15 +82,14 @@ export function createRecallService({ userDataPath, loadSets, callText, now = ()
       const record = (await loadRecall(at)).cards[id];
       let plan = upToDate(record, card);
       if (!plan) {
-        const cues = String(card.cues || '').split('\n').map(line => line.replace(/^\s*(?:[-•*]|\d+\.)\s*/u, '').trim()).filter(Boolean);
-        plan = { ...await generateRecallPlan({ question: card.question, answer: card.answer, cues, callText }), question: card.question, answerHash: answerHash(card.answer) };
+        plan = { ...await generateRecallPlan({ question: card.question, answer: card.answer, callText }), question: card.question, answerHash: answerHash(card.answer) };
         await updateRecall(at, (state) => { state.cards[id] = { ...current(recordOf(state, id), card), plan }; });
       }
       // On a later day the question comes in other words: readiness needs it, and so does an interview.
       const before = current(record, card);
       const reworded = (before?.level || 0) > 0 && before.levelDay !== dayOf(now());
       const asked = reworded ? plan.wordings[(before.attempts || []).filter(attempt => attempt.reworded).length % plan.wordings.length] : card.question;
-      return { cardId: id, question: card.question, asked, reworded, answer: card.answer, parts: plan.parts, ...(card.company ? { company: card.company } : {}) };
+      return { cardId: id, question: card.question, asked, reworded, answer: card.answer, event: plan.event, parts: plan.parts, ...(card.company ? { company: card.company } : {}) };
     })().finally(() => planning.delete(id));
     planning.set(id, work);
     return work;
@@ -109,10 +108,10 @@ export function createRecallService({ userDataPath, loadSets, callText, now = ()
 
   function settle(record, attempt) {
     attempt.outcome = judgeAttempt({ parts: attempt.parts, wrong: attempt.wrong });
-    Object.assign(record, advance(attempt.before, { outcome: attempt.outcome, spoken: attempt.spoken, reworded: attempt.reworded, whole: attempt.parts.every(part => part.result !== 'partly'), today: attempt.day }));
+    Object.assign(record, advance(attempt.before, { outcome: attempt.outcome, spoken: attempt.spoken, reworded: attempt.reworded, whole: essentialParts(attempt.parts).every(part => part.result !== 'partly'), today: attempt.day }));
     return { outcome: attempt.outcome, ...view(record) };
   }
-  const attemptParts = question => question.parts.map(part => ({ result: part.result }));
+  const attemptParts = question => question.parts.map(part => ({ result: part.result, ...(part.essential === false ? { essential: false } : {}) }));
   const wrongCount = question => question.wrong.filter(item_ => !item_.dismissed).length;
 
   /**

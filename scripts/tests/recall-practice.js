@@ -9,7 +9,7 @@ import { createRecallService, missedQuestions, recallCardIds, registerRecallHand
 import { createRecallSets } from '../../electron/recall/sets.js';
 import { addInterviewQaCard, bindInterviewQaPosting } from '../../electron/ipc/interviewQaStore.js';
 import { answerHash } from '../../electron/ipc/interviewQaProjection.js';
-import { loadRecall } from '../../electron/recall/store.js';
+import { loadRecall, updateRecall } from '../../electron/recall/store.js';
 import { generateRecallPlan, sentencesOf, validateRecallPlan } from '../../electron/recall/plan.js';
 import { buildInterviewerInstructions } from '../../electron/interviewPracticeCallPrompt.js';
 
@@ -19,10 +19,11 @@ const parts = (...results) => results.map(result => ({ result }));
 const TODAY = '2026-12-23';
 
 const PLAN = Object.freeze({
+  event: true,
   parts: [
-    { text: 'I moved our ticket system in 2023.', cue: 'ticket system move', ask: 'What was the project?', facts: ['2023'] },
-    { text: 'I checked every record landed once.', cue: 'every record once', ask: 'How did you know it was working?', facts: [] },
-    { text: 'The switch took one evening.', cue: 'one evening switch', ask: 'How did it end?', facts: ['one evening'] },
+    { text: 'I moved our ticket system in 2023.', essential: true, cue: 'ticket system move', ask: 'What was the project?', facts: ['2023'] },
+    { text: 'I checked every record landed once.', essential: true, cue: 'every record once', ask: 'How did you know it was working?', facts: [] },
+    { text: 'The switch took one evening.', essential: true, cue: 'one evening switch', ask: 'How did it end?', facts: ['one evening'] },
   ],
   wordings: ['Walk me through a hard project.', 'What was a tough piece of work?', 'Describe a difficult project.'],
 });
@@ -54,6 +55,9 @@ test('an attempt passes only when every part was said unprompted, and is a miss 
   assert.equal(judgeAttempt({ parts: parts('self', 'self', 'reminded') }), 'close');
   assert.equal(judgeAttempt({ parts: parts('self', 'wand', 'wand') }), 'miss');
   assert.equal(judgeAttempt({ parts: [] }), 'miss');
+  const side = result => ({ result, essential: false });
+  assert.equal(judgeAttempt({ parts: [...parts('self', 'self'), side('missed'), side('partly')] }), 'pass', 'a side detail may be left out');
+  assert.equal(judgeAttempt({ parts: [...parts('missed'), side('self'), side('self')] }), 'miss', 'and never makes up for what matters');
 });
 
 test('levels rise once a day, readiness needs speech and another wording, and a miss drops one level', () => {
@@ -83,7 +87,7 @@ test('an interview asks what is due before new answers, at most four, and says w
   };
   const session = buildSession({ cards, records, today: TODAY });
   assert.deepEqual(session.turns.map(item => item.cardId).sort(), ['a', 'b', 'c', 'f']);
-  assert.deepEqual(Object.fromEntries(session.turns.map(item => [item.cardId, item.prepare])), { f: null, a: 'cues', b: 'read', c: 'read' });
+  assert.deepEqual(Object.fromEntries(session.turns.map(item => [item.cardId, item.prepare])), { f: null, a: 'replay', b: 'read', c: 'read' });
   assert.deepEqual([session.due, session.fresh], [1, 4]);
   const ahead = buildSession({ cards: [cards[4]], records, today: TODAY });
   assert.deepEqual(ahead.turns, [{ cardId: 'e', prepare: null }]);
@@ -95,10 +99,13 @@ test('an interview asks what is due before new answers, at most four, and says w
 test('a plan keeps the person’s own sentences and refuses one that leaves some out', async () => {
   const sentences = sentencesOf(ANSWER);
   assert.equal(sentences.length, 3);
-  const good = { parts: [{ last: 1, cue: 'ticket system move', ask: 'What was it?', facts: ['2023', '1999'] }, { last: 3, cue: 'one evening', ask: 'How did it end?', facts: [] }], wordings: PLAN.wordings };
+  const good = { event: true, parts: [{ last: 1, essential: false, cue: 'ticket system move', ask: 'What was it?', facts: ['2023', '1999'] }, { last: 3, essential: true, cue: 'one evening', ask: 'How did it end?', facts: [] }], wordings: PLAN.wordings };
   const made = validateRecallPlan(good, { question: ITEM.question, sentences });
   assert.equal(made.parts.map(part => part.text).join(' '), ANSWER);
   assert.deepEqual(made.parts[0].facts, ['2023'], 'a detail that is not in the part is dropped');
+  assert.deepEqual([made.event, made.parts.map(part => part.essential)], [true, [false, true]]);
+  assert.throws(() => validateRecallPlan({ ...good, event: undefined }, { sentences }), /event must be/u);
+  assert.throws(() => validateRecallPlan({ ...good, parts: good.parts.map(part => ({ ...part, essential: false })) }, { sentences }), /must be essential/u);
   assert.throws(() => validateRecallPlan({ ...good, parts: [good.parts[0]] }, { sentences }), /last part must end/u);
   await assert.rejects(generateRecallPlan({ question: 'Q', answer: '  ', callText: async () => good }), /no answer/u);
 });
@@ -171,7 +178,7 @@ async function serviceWith({ cards = [{ id: 'c1', question: ITEM.question, answe
   const userDataPath = await mkdtemp(path.join(os.tmpdir(), 'recall-practice-'));
   const clock = { day: 23 };
   const calls = [];
-  const plan = { parts: PLAN.parts.map((part, index) => ({ last: index + 1, cue: part.cue, ask: part.ask, facts: part.facts })), wordings: PLAN.wordings };
+  const plan = { event: true, parts: PLAN.parts.map((part, index) => ({ last: index + 1, essential: part.essential, cue: part.cue, ask: part.ask, facts: part.facts })), wordings: PLAN.wordings };
   const service = createRecallService({ userDataPath, loadSets: async () => [{ id: 'general', nodeIds: [], company: '', cards }], callText: async prompt => { calls.push(prompt); return plan; }, now: () => new Date(2026, 11, clock.day, 12).getTime() });
   return { service, calls, clock, cards, userDataPath };
 }
@@ -197,12 +204,37 @@ test('a card is split once, asked in other words from its second later day, and 
   await assert.rejects(service.item('c2'), /has no answer/u);
 });
 
+test('a side detail never holds an answer back, and its mark is kept with its question', async () => {
+  const items = [{ ...ITEM, parts: ITEM.parts.map((part, index) => (index === 2 ? { ...part, essential: false } : part)) }];
+  const { review } = checkRecallReview(REPLY, { items, callRecord: CALL });
+  assert.deepEqual(review.feedback.questions[0].parts.map(part => [part.ask, part.essential]), [[PLAN.parts[0].ask, undefined], [PLAN.parts[1].ask, undefined], [PLAN.parts[2].ask, false]]);
+  const { service, userDataPath } = await serviceWith();
+  const [item] = await service.load({ cardIds: ['c1'] });
+  const feedback = feedbackOf(item, ['self', 'self', 'missed']);
+  feedback.questions[0].parts[2].essential = false;
+  assert.deepEqual(missedQuestions(feedback), []);
+  assert.equal((await service.finish({ callId: 'call-1', feedback })).questions[0].progress.outcome, 'pass');
+  assert.equal((await loadRecall({ userDataPath })).cards.c1.attempts[0].parts[2].essential, false);
+});
+
+test('a plan from before parts were told apart is made again and costs no progress', async () => {
+  const { service, calls, userDataPath } = await serviceWith();
+  const [item] = await service.load({ cardIds: ['c1'] });
+  await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'self', 'self']) });
+  await updateRecall({ userDataPath }, (state) => { const { plan } = state.cards.c1; delete plan.event; for (const part of plan.parts) delete part.essential; });
+  assert.deepEqual((await service.turns(['c1'])).turns, [{ cardId: 'c1', prepare: null }]);
+  assert.equal((await service.item('c1')).event, true);
+  assert.equal(calls.length, 2);
+  const [question] = (await service.questions()).sets[0].questions;
+  assert.deepEqual([question.level, question.due], [1, '2026-12-24']);
+});
+
 test('a call moves its answers on once, and running its review again replaces the result', async () => {
   const { service, userDataPath } = await serviceWith();
   const [item] = await service.load({ cardIds: ['c1'] });
   const first = await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'missed', 'missed']) });
   assert.deepEqual(first.questions[0].progress, { outcome: 'miss', level: 0, due: null, ready: false });
-  assert.deepEqual(await service.turns(['c1']), { turns: [{ cardId: 'c1', prepare: 'cues' }] });
+  assert.deepEqual(await service.turns(['c1']), { turns: [{ cardId: 'c1', prepare: 'replay' }] });
   const again = await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'self', 'self']) });
   assert.equal(again.questions[0].progress.level, 1);
   assert.equal((await loadRecall({ userDataPath })).cards.c1.attempts.length, 1);
@@ -303,7 +335,7 @@ test('a rehearsal can ask from General Q&A and any interview, and a card of a jo
   const sets = await loadSets();
   assert.deepEqual(sets.map(set => [set.id === 'general' ? 'general' : 'job', set.nodeIds, set.cards.length]), [['general', [], 1], ['job', ['b', 'a'], 2]], 'one posting is one set; an interview with no cards is left out');
   assert.ok(sets[1].cards.every(card => card.id.startsWith(`${sets[1].id}-`)));
-  const service = createRecallService({ userDataPath, loadSets, callText: async () => ({ parts: [{ last: 2, cue: 'led it', ask: 'What happened?', facts: [] }], wordings: PLAN.wordings }) });
+  const service = createRecallService({ userDataPath, loadSets, callText: async () => ({ event: true, parts: [{ last: 2, essential: true, cue: 'led it', ask: 'What happened?', facts: [] }], wordings: PLAN.wordings }) });
   const listed = await service.questions();
   assert.deepEqual(listed.sets.map(set => [set.questions.length, set.unanswered]), [[1, 0], [1, 1]]);
   const picked = listed.sets.flatMap(set => set.questions.map(question => question.id));

@@ -2546,7 +2546,7 @@ export default [
       for (const [key, value] of [['window', dom.window], ['document', dom.window.document], ['navigator', dom.window.navigator]]) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
       const part = (cue, result, extra = {}) => ({ cue, text: `${cue} saved line.`, result, turn: 1, note: '', ...extra });
       const question = { cardId: 'g1', question: 'Q1', asked: 'Tell me about onboarding.', answer: 'My whole answer.', reached: true, answered: true, spoken: true, turn: 2, order: 'It ran in order.', recited: '',
-        parts: [part('first step', 'self'), part('second step', 'partly', { note: 'the number' }), part('third step', 'wand'), part('fourth step', 'missed')],
+        parts: [part('first step', 'self'), part('second step', 'partly', { note: 'the number' }), part('third step', 'wand'), part('fourth step', 'missed', { ask: 'How did it end?' }), part('aside', 'missed', { essential: false, ask: 'What else?' })],
         wrong: [{ said: '2022', correct: '2023', fixed: false }], progress: { outcome: 'close', level: 0, due: null, ready: false } };
       const feedback = { kind: 'recall', questions: [question, { ...question, cardId: 'g2', asked: 'And the second?', reached: false, answered: false, turn: null, parts: [], wrong: [] }],
         delivery: { summary: 'Steady and clear.', pace: '', pauses: 'One long pause.', fillers: '', fillerCount: 0 }, progressError: 'Your progress could not be saved.' };
@@ -2560,8 +2560,10 @@ export default [
         root.render(React.createElement(Replay, { replay: { ...REPLAY_FEEDBACK, recall: true, feedback }, api: { overruleRecall: async change => { changes.push(change); return {}; }, retryMissed: async () => { retries += 1; return { error: 'Not now.' }; }, exampleAnswer: async () => ({}) } }));
         await wait();
         const page = () => dom.window.document.body.textContent;
-        assert(page().includes('1 of 4 parts said without help') && page().includes('Try it again today') && page().includes('The call ended before this one.'), `the overview, got ${page().slice(0, 600)}`);
+        assert(page().includes('1 of 4 main parts said without help') && page().includes('Try it again today') && page().includes('The call ended before this one.'), `the overview, got ${page().slice(0, 600)}`);
         assert(!page().includes('first step saved line.') && page().includes('fourth step saved line.') && page().includes('Missing: the number'), 'the saved line shows only for what was not said');
+        assert([...dom.window.document.querySelectorAll('[data-recall-part] details')].every(item => !item.open && item.textContent.includes('saved line.')) && page().includes('How did it end?') && !page().includes('What else?'), 'a missed part asks first and shows its text on a click');
+        assert(page().includes('Side detail, fine to leave out'), 'a side detail is no fault');
         assert(page().includes('Steady and clear.') && page().includes('One long pause.') && page().includes('Your progress could not be saved.'), 'how it was spoken, and the unsaved progress');
         assert(find('I did say this').length === 2, 'what the wand said cannot be claimed');
         find('I did say this')[1].click(); await wait();

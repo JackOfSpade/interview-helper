@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { needsWork } from './recallModel.js';
+import { essentialParts, needsWork } from './recallModel.js';
 
 const RING = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300';
 const RESULTS = Object.freeze({
@@ -9,6 +9,7 @@ const RESULTS = Object.freeze({
   wand: { label: 'The wand said it', tone: 'bg-sky-500/20 text-sky-100' },
   missed: { label: 'Never said', tone: 'bg-red-500/20 text-red-100' },
 });
+const SIDE_DETAIL = Object.freeze({ label: 'Side detail, fine to leave out', tone: 'bg-white/10 text-white/60' });
 const linkClass = `rounded text-sm text-violet-200 underline underline-offset-2 hover:text-violet-100 disabled:opacity-40 ${RING}`;
 
 function whenText(progress) {
@@ -19,7 +20,7 @@ function whenText(progress) {
   return `Comes back ${new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}`;
 }
 
-/** One question: what was remembered, part by part, then how the answer was put. */
+/** One question: what was remembered, part by part, then how the answer was put. What was left out is asked about first; its text is a click away. */
 export function RecallQuestion({ feedback, index, onOverrule, heading = true }) {
   const question = feedback.questions[index];
   const [busy, setBusy] = useState(false);
@@ -36,11 +37,12 @@ export function RecallQuestion({ feedback, index, onOverrule, heading = true }) 
       : !question.answered ? <p className="text-base text-white/55">You did not answer this one, so it is not counted.</p> : <>
         {question.progress && <p data-recall-when="true" className="text-sm text-white/60">{whenText(question.progress)}</p>}
         <ul className="space-y-2.5">{question.parts.map((part, at) => {
-          const shown = RESULTS[part.result] || RESULTS.missed;
+          const side = part.essential === false && part.result !== 'self';
+          const shown = side ? SIDE_DETAIL : RESULTS[part.result] || RESULTS.missed;
           return <li key={at} data-recall-part={part.result} className="space-y-1">
-            <p className="flex flex-wrap items-center gap-2 text-base text-white/90"><span className={`rounded-full px-2.5 py-0.5 text-xs ${shown.tone}`}>{shown.label}</span>{part.cue}
-              {onOverrule && (part.was || ['partly', 'reminded', 'missed'].includes(part.result)) && <button type="button" disabled={busy} className={linkClass} onClick={() => { void change({ part: at }); }}>{part.was ? 'Undo' : 'I did say this'}</button>}</p>
-            {part.result !== 'self' && <p className="border-l-2 border-white/15 pl-3 text-base leading-relaxed text-white/75">{part.note && <span className="block text-amber-100">Missing: {part.note}</span>}{part.text}</p>}
+            <p className="flex flex-wrap items-center gap-2 text-base text-white/90"><span className={`rounded-full px-2.5 py-0.5 text-xs ${shown.tone}`}>{shown.label}</span>{part.result !== 'self' && !side && part.ask ? part.ask : part.cue}
+              {onOverrule && !side && (part.was || ['partly', 'reminded', 'missed'].includes(part.result)) && <button type="button" disabled={busy} className={linkClass} onClick={() => { void change({ part: at }); }}>{part.was ? 'Undo' : 'I did say this'}</button>}</p>
+            {part.result !== 'self' && <details className="border-l-2 border-white/15 pl-3 text-base leading-relaxed text-white/75"><summary className={`cursor-pointer rounded text-sm text-white/60 ${RING}`}>Show this part of your answer</summary>{part.note && <span className="block text-amber-100">Missing: {part.note}</span>}{part.text}</details>}
           </li>;
         })}</ul>
         {question.wrong.length > 0 && <ul aria-label="Details to fix" className="space-y-1.5">{question.wrong.map((item, at) => <li key={at} className={`text-base ${item.dismissed ? 'text-white/45' : 'text-red-100'}`}>
@@ -59,7 +61,7 @@ export function RecallOverview({ feedback, onOverrule, onRetry }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
   const counted = feedback.questions.filter(question => question.reached && question.answered);
-  const parts = counted.flatMap(question => question.parts);
+  const parts = counted.flatMap(question => essentialParts(question.parts));
   const own = parts.filter(part => part.result === 'self').length;
   const retry = async () => {
     setStarting(true); setError('');
@@ -71,7 +73,7 @@ export function RecallOverview({ feedback, onOverrule, onRetry }) {
     <div className="flex flex-wrap items-center gap-4">
       <div className="min-w-0 flex-1">
         <h2 className="text-2xl font-normal text-white">What you remembered</h2>
-        <p data-recall-total="true" className="text-sm text-white/55">{parts.length ? `${own} of ${parts.length} parts said without help` : 'No question was answered on this call.'}</p>
+        <p data-recall-total="true" className="text-sm text-white/55">{parts.length ? `${own} of ${parts.length} main parts said without help.${own < parts.length ? ' For the rest, try to answer the question beside each one before you look.' : ''}` : 'No question was answered on this call.'}</p>
       </div>
       {onRetry && feedback.questions.some(needsWork) && <button type="button" onClick={() => { void retry(); }} disabled={starting} className={`rounded-full bg-[#1a73e8] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1b66c9] disabled:opacity-50 ${RING}`}>{starting ? 'Starting…' : 'Retry what I missed'}</button>}
     </div>

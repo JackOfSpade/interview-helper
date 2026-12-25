@@ -86,9 +86,9 @@ WHAT THEY REMEMBERED: one entry for every saved answer below, in order, with one
 - note: for "partly" what was missing, in a few words. Empty for every other result.
 - wrong: exact details they got wrong: what they said, and the right one copied word for word from the saved answer. Only a real contradiction (another number, date, name, tool or outcome), never a detail they left out, a rounder way of saying the same thing, or something recognition could have misheard. fixed is true when they put it right later in the call. Never from a wand turn.
 HOW THEY SPOKE: judge only their own spoken turns, never the wand's or typed ones.
-- order: for each question, whether the answer went somewhere clearly (the point first, then a sequence a listener can follow) or wandered (doubling back, details before the point, an ending that trailed off), with what showed it. Another order than the saved answer is fine. Empty when the question was not answered in speech.
+- order: for each question, whether the answer went somewhere clearly (a sequence a listener can follow, and an ending) or wandered (doubling back, a point that never came, an ending that trailed off), with what showed it. Another order than the saved answer is fine, and so is a side story or a detail the saved answer does not have: they are free to follow what comes to mind and come back. Do not mention one they came back from, or advise dropping it, unless it had nothing at all to do with the question; do mention one that was left hanging or that crowded out the rest. Empty when the question was not answered in speech.
 - recited: only when it sounded read out or learned by heart: say so and quote the few words that gave that impression. It is an impression, not a fault. Empty otherwise, which is usual.
-- delivery: summary is two or three sentences, the most useful thing to change first; pace and pauses come from the measurements, with times as mm:ss, and only where they got in the way (a pause to think is normal); fillers says which sounds or words filled the gaps and whether they distracted; fillerCount counts only sounds and words that carry no meaning where they stand. When nothing was spoken in their own voice, say so in summary and leave the rest empty, with fillerCount 0.
+- delivery: summary is two or three sentences, the most useful thing to change first (never that they told a side story they came back from); pace and pauses come from the measurements, with times as mm:ss, and only where they got in the way (a pause to think is normal); fillers says which sounds or words filled the gaps and whether they distracted; fillerCount counts only sounds and words that carry no meaning where they stand. When nothing was spoken in their own voice, say so in summary and leave the rest empty, with fillerCount 0.
 - moments: up to 8 places worth hearing again, each with a few consecutive words quoted from the turn; "filler" only for a counted filler.
 Never print a turn index in any text. Give no scores. Do not invent a number.
 Return JSON {"questions":[{"number":1,"turn":0,"parts":[{"part":1,"result":"self","turn":1,"note":""}],"wrong":[{"said":"","correct":"","turn":1,"fixed":false}],"order":"","recited":""}],"delivery":{"summary":"","pace":"","pauses":"","fillers":"","fillerCount":0},"moments":[{"turnIndex":1,"label":"","quote":"","kind":"moment"}]}.
@@ -100,6 +100,9 @@ ${wrapUntrustedText('recall-transcript', transcriptBlock(transcript, wordsByTurn
 MEASUREMENTS of their own spoken turns, by turn index:
 ${measuresBlock(transcript, callRecord.candidateProsody, at)}${transcriptionError ? '\nThe word by word transcript is not available, so fillers may be missing from the text: say nothing about how many there were, and give fillerCount 0.' : ''}${correction ? `\n\nYOUR LAST REPLY WAS REJECTED: ${clip(correction, 1500)}\nReturn the whole JSON object again, corrected.` : ''}`;
 }
+
+/** What the feedback keeps of a part: its question sends the person back to the moment before its text is shown. */
+const shownPart = ({ cue, text: said, ask, essential }) => ({ cue, text: said, ...(ask ? { ask } : {}), ...(essential === false ? { essential: false } : {}) });
 
 /** Holds the reply to the call: `{ review: { feedback, chapters, moments }, trimmed }`, or `{ error, trimmed }`. */
 export function checkRecallReview(raw, { items, callRecord }) {
@@ -115,7 +118,7 @@ export function checkRecallReview(raw, { items, callRecord }) {
     if (asked && transcript[entry.turn]?.speaker !== 'interviewer') problems.push(`question ${number}: turn ${entry.turn} is not an interviewer turn`);
     if (!asked && engineAsked.has(number)) problems.push(`question ${number}: it was asked on the call; give the turn that asked it and judge the answer`);
     const base = { cardId: item.cardId, question: item.question, asked: item.asked, reworded: item.reworded === true, answer: item.answer, reached: asked, turn: asked ? entry.turn : null };
-    if (!asked) return { ...base, spoken: false, parts: item.parts.map(part => ({ cue: part.cue, text: part.text, result: 'missed', turn: null, note: '' })), wrong: [], order: '', recited: '' };
+    if (!asked) return { ...base, spoken: false, parts: item.parts.map(part => ({ ...shownPart(part), result: 'missed', turn: null, note: '' })), wrong: [], order: '', recited: '' };
     const parts = item.parts.map((part, at) => {
       const given = array(entry.parts).find(value => value?.part === at + 1);
       if (!given || !PART_RESULTS.includes(given.result)) { problems.push(`question ${number}: part ${at + 1} needs a result`); return null; }
@@ -127,7 +130,7 @@ export function checkRecallReview(raw, { items, callRecord }) {
         if (byWand(transcript[turn])) result = 'wand';
         else if (result === 'wand') { problems.push(`question ${number}, part ${at + 1}: turn ${turn} is the candidate's own, not the wand's`); return null; }
       }
-      return { cue: part.cue, text: part.text, result, turn: result === 'missed' ? null : turn, note: result === 'partly' ? clip(given.note, NOTE) : '' };
+      return { ...shownPart(part), result, turn: result === 'missed' ? null : turn, note: result === 'partly' ? clip(given.note, NOTE) : '' };
     });
     // A detail whose right version is not in the saved answer cannot be a mistake against it.
     const wrong = array(entry.wrong).filter(item_ => text(item_?.said) && holdsWords(item.answer, item_?.correct) && !holdsWords(item_.said, item_.correct) && isAnswer(transcript[item_.turn]) && !byWand(transcript[item_.turn]))

@@ -1,6 +1,7 @@
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { DEBUG_LOG_FILE } from './callDebugLog.js';
+import { essentialParts } from '../recall/schedule.js';
 
 const CALL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 // call.m4a while it is being encoded; renamed to it once whole.
@@ -334,10 +335,10 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     return file ? readJsonIfPresent(fs, file) : null;
   }
 
-  /** A rehearsal's line in the list: how many questions it had and, once reviewed, how many parts were said without help. */
+  /** A rehearsal's line in the list: how many questions it had and, once reviewed, how many of the parts that matter were said without help. */
   function recallSummary(record, analysis) {
     if (!Array.isArray(record?.recall?.items)) return {};
-    const parts = analysis?.feedback?.kind === 'recall' ? analysis.feedback.questions.filter(question => question.reached && question.answered).flatMap(question => question.parts) : [];
+    const parts = analysis?.feedback?.kind === 'recall' ? analysis.feedback.questions.filter(question => question.reached && question.answered).flatMap(question => essentialParts(question.parts)) : [];
     return { recall: { questions: record.recall.items.length, ...(parts.length ? { parts: parts.length, own: parts.filter(part => part.result === 'self').length } : {}) } };
   }
 

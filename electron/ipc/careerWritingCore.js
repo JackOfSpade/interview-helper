@@ -26,7 +26,7 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   'qa-write': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'low' }),
   // Post-call review of an in-app practice call (judgement and writing, one call per practice). 2026-12-21 (5.6): on 7 real calls, blind-judged twice, Sonnet medium scored 7.14 over three rounds against Opus medium 7.20 over four, with the same share of flagged faults, at about half the cost, rejected replies included; Sonnet low saved nothing more and was rejected more often, and DeepSeek Flash high scored 4.93 (docs/ai-model-selection.md).
   'qa-practice-review': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'medium' }),
-  // Recall practice (electron/recall/; docs/ai-model-selection.md has the first tests). qa-recall-plan: one saved answer split into the parts it is remembered by, with a cue and a follow-up question for each, and other wordings of the question.
+  // Recall practice (electron/recall/; docs/ai-model-selection.md has the first tests). qa-recall-plan: one saved answer split into the parts a rehearsal checks, with a cue, a question and whether it is essential for each, and other wordings of the question.
   'qa-recall-plan': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
   // qa-recall-review: which parts of each saved answer the person said themselves on a recall interview, and how they spoke; one call per interview.
   'qa-recall-review': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'medium' }),

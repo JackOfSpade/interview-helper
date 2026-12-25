@@ -62,7 +62,7 @@ export default [
       const electronAPI = {
         recallQuestions: async () => ({ max: 8, suggested: ['g1', 'g2'], sets: SETS() }),
         recallTurns: async ({ cardIds }) => { turnsAsked.push(cardIds); return { turns: [...cardIds].reverse().map((cardId, index) => ({ cardId, prepare: [null, 'read'][index] ?? null })) }; },
-        recallItem: async ({ cardId }) => ({ cardId, question: `Question ${cardId}`, answer: `Answer ${cardId}`, parts: [{ cue: 'cue', text: 'x' }] }),
+        recallItem: async ({ cardId }) => ({ cardId, question: `Question ${cardId}`, answer: `Answer ${cardId}`, event: true, parts: [{ cue: 'cue', text: 'x', facts: ['2023'] }] }),
         startRecallCall: async (args) => { started.push(args); return reply; },
         listPracticeCalls: async () => (started.length ? [{ callId: 'call-1', startedAt: Date.UTC(2026, 11, 24, 12), durationMs: 300000, recall: { questions: 2, parts: 7, own: 5 } }] : []),
         openPracticeReplay: async (args) => { opened.push(args); return {}; },
@@ -87,14 +87,19 @@ export default [
         assert.equal(document.querySelector('[aria-label="Rehearsals"] [role="option"]').textContent, 'General Q&A + Acme loop');
         await click(button(document, 'Start rehearsal'));
         const dialog = () => document.querySelector('[role="alertdialog"][aria-label="Start rehearsal"]');
-        assert.ok(dialog().textContent.includes('Answer g2'), 'a new answer is read first');
+        assert.ok(dialog().textContent.includes('Answer g2') && dialog().textContent.includes('2023') && !button(dialog(), 'Start interview'), 'a new answer is read first');
+        await click(button(dialog(), 'Put it away'));
+        assert.ok(dialog().querySelector('[data-recall-replay]') && !dialog().textContent.includes('Answer g2') && !dialog().textContent.includes('cue'), 'then replayed with no text of it in view');
+        await click(button(dialog(), 'Read the answer'));
+        assert.ok(dialog().textContent.includes('Answer g2'));
+        await click(button(dialog(), 'Put it away'));
         await click(button(dialog(), 'Start interview'));
         assert.deepEqual([turnsAsked, started], [[['g2', 'a1']], [{ nodeId: session.id, cardIds: ['a1', 'g2'] }]], 'asked in the order the app gives');
         assert.equal(dialog().querySelector('[role="alert"]').textContent, 'The microphone is not available.');
         await click(button(dialog(), 'Close'));
         reply = { phase: 'ringing' };
         await click(button(document, 'Start rehearsal'));
-        await click(button(dialog(), 'Start interview'));
+        await click(button(dialog(), 'Skip to the interview'));
         assert.ok(!dialog() && started.length === 2);
         const past = document.querySelector('[aria-label="Past rehearsals"]');
         assert.match(past.textContent, /5 min · 2 questions · 5 of 7 parts remembered/u);
