@@ -49,7 +49,7 @@ const EXPECTED_FILES = Object.freeze({
 });
 
 function sameIdentity(a, b) { return a?.dev === b?.dev && a?.ino === b?.ino; }
-/** Reminders are generic coaching: on a card that has an answer they only lengthen its key points. */
+/** Reminders are generic coaching: only a card without an answer is asked about. */
 export const unansweredUnits = units => units.filter(unit => !unit.lines.length);
 
 function directoryName(value) {

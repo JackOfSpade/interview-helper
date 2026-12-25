@@ -158,8 +158,8 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
   const selectedHiddenParts = selectedRecall?.answer === selectedAnswer ? selectedRecall.hiddenParts : [];
 
   const mutate = (operation, scope, card) => change(async () => {
-    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', keyPoints: 'makeGeneralQaKeyPoints', move: 'moveGeneralQaCard', undo: 'undoGeneralQa', redo: 'redoGeneralQa' }[operation];
-    const args = operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' || operation === 'keyPoints' ? { cardId: card.id } : operation === 'move' ? card : { card };
+    const method = { save: 'saveGeneralQaCard', add: 'addGeneralQaCard', delete: 'deleteGeneralQaCard', clear: 'clearGeneralQaCards', undoClear: 'undoClearGeneralQaCards', rewrite: 'rewriteGeneralQaAnswer', move: 'moveGeneralQaCard', undo: 'undoGeneralQa', redo: 'redoGeneralQa' }[operation];
+    const args = operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? {} : operation === 'rewrite' ? { cardId: card.id, snapshotId: snapshotId || qa.careerSnapshotId } : operation === 'delete' ? { cardId: card.id } : operation === 'move' ? card : { card };
     const reply = await requestQaChange(method, args, operation, 'General Q&A editing is unavailable in this app version.');
     // A prior generation result describes the previous set. Once it is cleared,
     // that success message must not continue to imply those cards are present.

@@ -69,7 +69,6 @@ export function validateQaDeleteArgs(args) {
   strictKeys(args, ['nodeId', 'scope', 'cardId'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope) || typeof args.cardId !== 'string' || !QA_CARD_ID.test(args.cardId)) throw new TypeError('Interview Q&A requires a valid request.');
 }
-export const validateQaKeyPointsArgs = args => validateQaDeleteArgs(args);
 export function validateQaClearCardsArgs(args) {
   strictKeys(args, ['nodeId', 'scope'], 'Interview Q&A requires a valid request.');
   if (!isInterviewHelperNodeId(args.nodeId) || !QA_SCOPES.includes(args.scope)) throw new TypeError('Interview Q&A requires a valid request.');
@@ -92,7 +91,7 @@ export function validateGeneralQaMoveArgs(args) {
 // Regenerate one answer. `snapshotId` (the career data) is required.
 export function validateQaRewriteArgs(args) {
   strictKeys(args, ['nodeId', 'scope', 'cardId', 'snapshotId', 'bundleArtifactId'], 'Interview Q&A requires a valid request.');
-  validateQaKeyPointsArgs({ nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
+  validateQaDeleteArgs({ nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
   if (!isInterviewHelperSnapshotId(args.snapshotId) || (args.bundleArtifactId !== null && !ID_RE.test(args.bundleArtifactId))) throw new TypeError('Choose career data before regenerating an answer.');
 }
 export function validateGeneralQaRewriteArgs(args) {

@@ -8,8 +8,8 @@
  * A card the person edited or wrote holds a free-text `answer` (its structured
  * fields are empty and `approach` is always `[]`, so Prepare never adds reminders).
  * A generated card keeps the sealed answer-bank card shape (headline/bullets/
- * example with evidence IDs, plus optional recall `cues`). It is shown as two texts: cardAnswerText (the spoken
- * answer as prose) and cardCueText (keyword recall cues as "- " lines).
+ * example with evidence IDs). It is shown as cardAnswerText: the spoken answer as prose.
+ * Key points were removed on 2026-12-25; a card that has them keeps them, unshown (storedKeyPointsOf).
  * Every card also has `scope`, `origin`, `source`, `author` and `status`.
  *
  * Preparation writes EMPTY TABS ONLY: a set that holds any card is left
@@ -47,19 +47,13 @@ import {
 import {
   MAX_CARDS,
   MAX_QUESTION,
-  hasControl,
   normalizeQuestion,
   text,
-  approachOf,
   MAX_ANSWER,
   cardAnswerText,
-  cardCueText,
 } from './interviewQaCardText.js';
 import {
-  MAX_KEY_POINTS,
-  answerHash,
-  keyPointsOf,
-  hasStoredCues,
+  storedKeyPointsOf,
   passedOnOf,
   withPassedOn,
   MAX_SIBLING_CHARS,
@@ -69,7 +63,7 @@ import {
   generalMeta,
 } from './interviewQaProjection.js';
 
-export { normalizeQuestion, interviewQaSetOf, cardAnswerText, cardCueText, isAnsweredCard } from './interviewQaCardText.js';
+export { normalizeQuestion, interviewQaSetOf, cardAnswerText, isAnsweredCard } from './interviewQaCardText.js';
 export { interviewQaStoreKey, interviewQaPostingKey, deleteInterviewQa, bindInterviewQaPosting } from './interviewQaStorage.js';
 export { loadInterviewGeneralQa, loadInterviewQa, interviewQaTopicId } from './interviewQaProjection.js';
 export {
@@ -121,15 +115,6 @@ function userCardFromPayload(payload, { id }) {
   };
 }
 
-/** Edited key-point text as '- line' lines: bullet markers stripped, empties dropped. Throws on control characters or excess length. */
-function normalizeKeyPointsText(value) {
-  const lines = String(value).split(/\r?\n/u).map(line => line.replace(/^\s*(?:[-•*]\s*)+/u, '').trim()).filter(Boolean);
-  const joined = lines.map(line => `- ${line}`).join('\n');
-  if (hasControl(String(value))) throw new Error('These key points contain unsupported characters.');
-  if (joined.length > MAX_KEY_POINTS) throw new Error(`These key points are too long (up to ${MAX_KEY_POINTS} characters).`);
-  return joined;
-}
-
 export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card }) {
   assertScope(scope);
   return locked(userDataPath, scope, nodeId, async (historyKey) => {
@@ -143,21 +128,11 @@ export async function saveInterviewQaCard({ userDataPath, nodeId, scope, card })
       throw new Error('That question is already in this section.');
     }
     recordUndo(historyKey, store, 'Edit card');
-    // Key points survive an edit; a legacy card's cues are frozen first, tied to the old answer.
-    let keyPoints = keyPointsOf(previous);
-    let keyPointsFor = keyPoints ? previous.keyPointsFor : undefined;
     const previousAnswer = cardAnswerText(previous);
-    if (!keyPoints && hasStoredCues(previous)) { keyPoints = cardCueText(previous); keyPointsFor = answerHash(previousAnswer); }
-    // Key points the person edited: stored as '- line', tied to the answer just saved (reviewed, so not stale).
-    if (typeof card.keyPoints === 'string') {
-      const typed = normalizeKeyPointsText(card.keyPoints);
-      if (typed !== normalizeKeyPointsText(keyPoints)) { keyPoints = typed; keyPointsFor = answerHash(edited.answer); }
-    }
-    if (!edited.answer) keyPoints = '';
     // What the writer made stays on the card, so a later edit is still compared with it.
     const generatedAnswer = typeof previous.generatedAnswer === 'string' ? previous.generatedAnswer : previous.author !== 'user' ? previousAnswer : '';
     // The kind of answer the question asks for survives an edit of its words.
-    store.cards[index] = { ...edited, ...(generatedAnswer ? { generatedAnswer } : {}), ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}), ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), ...(passedOnOf(previous).length ? { passedOn: passedOnOf(previous) } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
+    store.cards[index] = { ...edited, ...(generatedAnswer ? { generatedAnswer } : {}), ...storedKeyPointsOf(previous), ...(INTERVIEW_CARD_KIND_NAMES.includes(previous.kind) ? { kind: previous.kind } : {}), ...(passedOnOf(previous).length ? { passedOn: passedOnOf(previous) } : {}), origin: previous.origin || 'catalog', source: previous.source || null };
     await writeStore(userDataPath, scope, nodeId, store);
     if (generatedAnswer) await recordAnswerEdit(userDataPath, { scope, cardId: previous.id, question: edited.question, generated: generatedAnswer, saved: edited.answer });
     return section(store, scope, historyKey);
@@ -203,37 +178,8 @@ async function writeAnswerEdit(userDataPath, { scope, cardId, question, generate
 }
 
 /**
- * Makes the key points of a card's current answer. `generate({ question, answer })` resolves to an array of
- * lines; it runs outside the lock, and the result is stored only if the answer did not change meanwhile.
- */
-export async function makeInterviewQaKeyPoints({ userDataPath, nodeId, scope, cardId, generate }) {
-  assertScope(scope);
-  const find = store => store.cards.find(item => item.id === cardId);
-  const first = find(await readStore(userDataPath, scope, nodeId));
-  if (!first) throw new Error('This Q&A card no longer exists. Reload Q&A and try again.');
-  const answer = cardAnswerText(first);
-  if (!answer.trim()) throw new Error('Write an answer before making key points.');
-  const generated = await generate({ question: first.question, answer });
-  const lines = (Array.isArray(generated) ? generated : []).map(line => String(line).replace(/^\s*(?:[-•*]\s+)/u, '').trim()).filter(Boolean);
-  const seen = new Set(lines);
-  const reminders = approachOf(first).map(item => item.text).filter(line => !seen.has(line));
-  const keyPoints = [...lines, ...reminders].map(line => `- ${line}`).join('\n');
-  if (!lines.length || keyPoints.length > MAX_KEY_POINTS || hasControl(keyPoints)) throw new Error('Could not make key points. Try again.');
-  return locked(userDataPath, scope, nodeId, async (historyKey) => {
-    const store = await readStore(userDataPath, scope, nodeId);
-    const card = find(store);
-    if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while key points were being made. Try again.');
-    recordUndo(historyKey, store, keyPointsOf(card) || hasStoredCues(card) ? 'Regenerate key points' : 'Make key points');
-    card.keyPoints = keyPoints;
-    card.keyPointsFor = answerHash(answer);
-    await writeStore(userDataPath, scope, nodeId, store);
-    return section(store, scope, historyKey);
-  });
-}
-
-/**
  * Writes one card's answer again. `generate({ question, answer, company, passedOn, siblings })` resolves to the new
- * text; like the key points it runs outside the lock and is stored only if the answer did not change meanwhile.
+ * text; it runs outside the lock and is stored only if the answer did not change meanwhile.
  * The answer it replaces is added to the card's passedOn list (newest last, all of them kept), so later rewrites differ from it.
  * If that answer was hand-edited, the generated one it was edited from is added before it.
  */
@@ -265,13 +211,9 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
     if (!card || cardAnswerText(card) !== answer) throw new Error('This answer changed while it was being written. Try again.');
     recordUndo(historyKey, store, answer ? 'Regenerate answer' : 'Write answer');
     const next = userCardFromPayload({ question: card.question, answer: written }, { id: card.id });
-    // Key points stay, marked as out of date; a legacy card's cues are frozen first.
-    let keyPoints = keyPointsOf(card);
-    let keyPointsFor = keyPoints ? card.keyPointsFor : undefined;
-    if (!keyPoints && hasStoredCues(card)) { keyPoints = cardCueText(card); keyPointsFor = answerHash(answer); }
     const history = withPassedOn(withPassedOn(passedOnOf(card), original), answer);
     store.cards[index] = { ...next, author: 'generated', generatedAnswer: next.answer, origin: card.origin || 'catalog', source: card.source || null,
-      ...(keyPoints ? { keyPoints, keyPointsFor: typeof keyPointsFor === 'string' ? keyPointsFor : '' } : {}),
+      ...storedKeyPointsOf(card),
       ...(INTERVIEW_CARD_KIND_NAMES.includes(card.kind) ? { kind: card.kind } : {}), ...(history.length ? { passedOn: history } : {}) };
     await writeStore(userDataPath, scope, nodeId, store);
     return section(store, scope, historyKey);

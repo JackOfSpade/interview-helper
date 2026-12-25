@@ -8,8 +8,6 @@ export const inputClass = 'mt-1 w-full rounded-md border border-white/15 bg-[#0f
 export const buttonClass = 'rounded-md border border-white/15 px-2 py-1 text-xs hover:bg-blue-500/10 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-blue-400';
 // What the store keeps of typed text, so a save coming back never rewrites what is still being typed.
 const savedAnswer = value => value.trim();
-const savedCues = value => value.split(/\r?\n/u).map(line => line.replace(/^\s*(?:[-•*]\s*)+/u, '').trim()).filter(Boolean).join('\n');
-const shownCues = value => value.replace(/^- (?=\d+\. )/gmu, '').replace(/^- /gmu, '• ');
 
 /** How many practice calls asked this question or topic. */
 export function PractisedCount({ count }) {
@@ -75,14 +73,12 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
   const [draft, setDraft] = useState(() => ({ ...card, answer: card.answer || '' }));
   const [error, setError] = useState('');
   const field = (key, value) => setDraft(previous => ({ ...previous, [key]: value }));
-  const hasKeyPoints = typeof card.cues === 'string' && card.cues.trim() !== '';
   const save = async event => {
     event.preventDefault();
     if (!draft.question.trim()) { setError('Write a question before saving.'); return; }
     setError('');
     try {
-      const { keyPoints, ...rest } = draft;
-      await onSave({ ...rest, ...(hasKeyPoints ? { keyPoints: keyPoints ?? card.cues } : {}), scope, author: 'user' });
+      await onSave({ ...draft, scope, author: 'user' });
     }
     catch (failure) { setError(failure?.message || 'Could not save this answer. Your text is still here; try again.'); }
   };
@@ -91,10 +87,8 @@ export function CardForm({ card, scope, onSave, onCancel, busy }) {
     <fieldset disabled={busy} className="space-y-3">
       <label className="block text-xs">Question<input autoFocus className={inputClass} value={draft.question} onChange={event => field('question', event.target.value)} /></label>
       <AnswerEditor sections={[
-        ...(hasKeyPoints ? [{ key: 'cues', title: 'Key points', value: draft.keyPoints ?? shownCues(card.cues), onChange: text => field('keyPoints', text) }] : []),
-        { key: 'answer', title: hasKeyPoints ? 'Full answer' : 'Answer', value: draft.answer || '', onChange: text => field('answer', text) },
+        { key: 'answer', title: 'Answer', value: draft.answer || '', onChange: text => field('answer', text) },
       ]} />
-      {hasKeyPoints && <p className="text-xs text-white/50">One key point per line. Emptying them removes the key points.</p>}
       {error && <p role="alert" className="text-xs text-amber-500">{error}</p>}
       <div className="flex gap-2"><button type="submit" className={buttonClass}>Save</button><button type="button" className={buttonClass} onClick={onCancel}>Cancel</button></div>
     </fieldset>
@@ -106,9 +100,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
   const answer = typeof card.answer === 'string' ? card.answer : '';
-  const cues = typeof card.cues === 'string' ? card.cues : '';
   const [draft, setDraft] = useState(answer);
-  const [keyPointsDraft, setKeyPointsDraft] = useState(() => shownCues(cues));
   const [saveStatus, setSaveStatus] = useState('');
   const [localRecall, setLocalRecall] = useState([]);
   const controlledRecall = Array.isArray(recallHiddenParts);
@@ -123,13 +115,9 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   const mutateRef = useRef(mutate);
   const readOnlyRef = useRef(readOnly);
   const draftRef = useRef(answer);
-  const keyPointsDraftRef = useRef(shownCues(cues));
   const lastPropAnswerRef = useRef(answer);
-  const lastPropCuesRef = useRef(cues);
   const lastSavedByUsRef = useRef(null);
-  const lastSavedCuesByUsRef = useRef(null);
   const justRewroteRef = useRef(false);
-  const justMadeKeyPointsRef = useRef(false);
   const timerRef = useRef(null);
   const inFlightSaveRef = useRef(null);
   const flushSaveRef = useRef(null);
@@ -160,25 +148,6 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     setSaveStatus(fromRewrite ? 'saved' : '');
   }, [answer]);
 
-  useEffect(() => {
-    if (cues === lastPropCuesRef.current) return;
-    const fromMake = justMadeKeyPointsRef.current;
-    const isEcho = !fromMake && lastSavedCuesByUsRef.current !== null && savedCues(cues) === savedCues(lastSavedCuesByUsRef.current);
-    lastPropCuesRef.current = cues;
-    lastSavedCuesByUsRef.current = null;
-    const same = savedCues(keyPointsDraftRef.current) === savedCues(cues);
-    if (!fromMake && (isEcho || same)) {
-      if (same) setSaveStatus('saved');
-      return;
-    }
-    clearTimeout(timerRef.current);
-    timerRef.current = null;
-    keyPointsDraftRef.current = shownCues(cues);
-    setKeyPointsDraft(shownCues(cues));
-    justMadeKeyPointsRef.current = false;
-    setSaveStatus(fromMake ? 'saved' : '');
-  }, [cues]);
-
   const flushSave = useCallback(async () => {
     clearTimeout(timerRef.current);
     timerRef.current = null;
@@ -187,36 +156,28 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     }
     if (readOnlyRef.current) return true;
     const textToSave = draftRef.current;
-    const cuesToSave = keyPointsDraftRef.current;
-    const answerDirty = savedAnswer(textToSave) !== savedAnswer(lastPropAnswerRef.current);
-    const cuesDirty = savedCues(cuesToSave) !== savedCues(lastPropCuesRef.current);
-    if (!answerDirty && !cuesDirty) {
+    if (savedAnswer(textToSave) === savedAnswer(lastPropAnswerRef.current)) {
       if (mountedRef.current) setSaveStatus(previous => (previous === 'unsaved' ? 'saved' : previous));
       return true;
     }
     // The next text to arrive answers this save, not an earlier Regenerate that changed nothing.
     justRewroteRef.current = false;
-    justMadeKeyPointsRef.current = false;
-    if (answerDirty) lastSavedByUsRef.current = textToSave;
-    if (cuesDirty) lastSavedCuesByUsRef.current = cuesToSave;
+    lastSavedByUsRef.current = textToSave;
     if (mountedRef.current) { setSaveStatus('saving'); setError(''); }
-    const { keyPoints: _ignored, ...rest } = cardRef.current;
-    const payload = { ...rest, answer: textToSave, ...(cuesDirty ? { keyPoints: cuesToSave } : {}), scope: scopeRef.current, author: 'user' };
+    const payload = { ...cardRef.current, answer: textToSave, scope: scopeRef.current, author: 'user' };
     const promise = mutateRef.current('save', scopeRef.current, payload);
     inFlightSaveRef.current = promise;
     try {
       await promise;
-      if (answerDirty) lastPropAnswerRef.current = textToSave;
-      if (cuesDirty) lastPropCuesRef.current = cuesToSave;
+      lastPropAnswerRef.current = textToSave;
       if (mountedRef.current) setSaveStatus('saved');
-      if ((savedAnswer(draftRef.current) !== savedAnswer(textToSave) || savedCues(keyPointsDraftRef.current) !== savedCues(cuesToSave)) && mountedRef.current) {
+      if (savedAnswer(draftRef.current) !== savedAnswer(textToSave) && mountedRef.current) {
         setSaveStatus('unsaved');
         timerRef.current = setTimeout(() => { void flushSaveRef.current?.(); }, AUTO_SAVE_DELAY_MS);
       }
       return true;
     } catch (failure) {
-      if (answerDirty) lastSavedByUsRef.current = null;
-      if (cuesDirty) lastSavedCuesByUsRef.current = null;
+      lastSavedByUsRef.current = null;
       if (mountedRef.current) {
         setSaveStatus('failed');
         setError(failure?.message || 'Could not save this answer. Your text is still here; try again.');
@@ -254,27 +215,6 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     scheduleSave();
   };
 
-  const onKeyPointsChange = nextText => {
-    keyPointsDraftRef.current = nextText;
-    setKeyPointsDraft(nextText);
-    setError('');
-    setSaveStatus('unsaved');
-    scheduleSave();
-  };
-
-  const [making, setMaking] = useState(false);
-  const makeKeyPoints = async () => {
-    const ok = await flushSave();
-    if (!ok) return;
-    setError(''); setMaking(true);
-    justMadeKeyPointsRef.current = true;
-    try {
-      await mutate('keyPoints', scope, cardRef.current);
-      if (mountedRef.current) setSaveStatus('saved');
-    }
-    catch (failure) { justMadeKeyPointsRef.current = false; setError(failure?.message || 'Could not make key points. Try again.'); }
-    finally { setMaking(false); }
-  };
   const [rewriting, setRewriting] = useState(false);
   const rewrite = async () => {
     // The box is locked first, so nothing typed during the save is overwritten by the new answer.
@@ -302,17 +242,10 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
   };
 
   const hasAnswer = draft.trim() !== '';
-  const hasCues = cues.trim() !== '';
-  // Emptied key points keep their box, so they can be typed again.
-  const [hadCues, setHadCues] = useState(hasCues);
-  if (hasCues && !hadCues) setHadCues(true);
-  const showCues = hasCues || hadCues;
   const answerHidden = hasAnswer && hiddenParts.includes('answer');
-  const cuesHidden = showCues && hiddenParts.includes('cues');
   const togglePart = part => updateRecall(hiddenParts.includes(part) ? hiddenParts.filter(item => item !== part) : [...hiddenParts, part]);
   const sections = [
-    ...(showCues ? [{ key: 'cues', title: 'Key points', value: keyPointsDraft, onChange: onKeyPointsChange, onBlur: () => { void flushSave(); }, disabled: readOnly || rewriting || making, collapsed: cuesHidden, onToggle: () => togglePart('cues') }] : []),
-    { key: 'answer', title: showCues ? 'Full answer' : 'Answer', value: draft, onChange: onAnswerChange, onBlur: () => { void flushSave(); }, disabled: readOnly || rewriting, collapsed: answerHidden, onToggle: hasAnswer ? () => togglePart('answer') : undefined },
+    { key: 'answer', title: 'Answer', value: draft, onChange: onAnswerChange, onBlur: () => { void flushSave(); }, disabled: readOnly || rewriting, collapsed: answerHidden, onToggle: hasAnswer ? () => togglePart('answer') : undefined },
   ];
 
   return <article className="rounded-lg border border-white/15" aria-label={card.question}>
@@ -325,13 +258,11 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
     {(open || alwaysOpen) && <div className="space-y-2 border-t border-white/10 p-3">
       <InterviewQaBadges card={card} details />
       {(card.status === 'needs-prep' || card.status === 'empty') && !hasAnswer && <p className="text-xs text-amber-500">{scope === 'foundation' ? 'No prepared answer yet. Write your own answer here.' : 'No prepared answer yet. Write your own answer, or Prepare to fill empty answers.'}</p>}
-      {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done. Its key points add reminders on how to carry on. If you have done it, edit the card with your real answer.</p>}
+      {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done. If you have done it, edit the card with your real answer.</p>}
       <AnswerEditor sections={sections} />
       <div className="sticky bottom-0 z-10 space-y-2 border-t border-white/10 bg-[#111018] py-2">
-        {hasAnswer && hasCues && card.keyPointsStale === true && <p className="text-xs text-amber-500">The answer changed after these key points were made.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={`${buttonClass} shrink-0`} disabled={busy || readOnly} title={hasAnswer ? 'Writes a new answer for this question only.' : 'Writes an answer for this question only.'} onClick={() => { void rewrite(); }}>{hasAnswer ? (rewriting ? 'Regenerating…' : 'Regenerate answer') : (rewriting ? 'Writing…' : 'Write answer')}</button>
-          {hasAnswer && <button type="button" className={buttonClass} disabled={busy || readOnly || making} title={hasCues ? 'Writes new key points only; the answer is not changed.' : undefined} onClick={() => { void makeKeyPoints(); }}>{making ? 'Making key points…' : !hasCues ? 'Make key points' : card.keyPointsStale === true ? 'Update key points' : 'Regenerate key points'}</button>}
           {(saveStatus === 'unsaved' || saveStatus === 'saving') && <span role="status" className="text-xs text-white/70">Saving…</span>}
           {saveStatus === 'saved' && <span role="status" className="text-xs text-emerald-300">✓ Saved</span>}
           {saveStatus === 'failed' && <span className="text-xs text-amber-500">Not saved</span>}

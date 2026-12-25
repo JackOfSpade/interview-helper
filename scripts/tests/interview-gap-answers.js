@@ -105,7 +105,6 @@ export default [
       const gap = cards.find(card => card.id === kubernetes.id);
       assert(gap.gap === true && gap.status === 'ready');
       assert.equal(gap.answer, 'I have not run Kubernetes in production. The closest I have done is running 3 Docker services on one machine.');
-      assert.equal(gap.cues, '', 'a newly written card carries no key points until the person makes them');
       assert(cards.find(card => card.question === 'Have you managed people?').gap === false, 'a question that was not a gap stays empty');
 
       const again = [];
@@ -151,7 +150,7 @@ export default [
       assert.deepEqual(first, { requested: 0, saved: 0, added: 1 });
       assert.deepEqual(seen[0], { units: [], options: { needRole: true, existing: [] } });
       const cards = (await loadInterviewQa({ userDataPath: dir, nodeId: 'h' })).company.cards;
-      assert(cards.length === 1 && cards[0].gap === true && cards[0].origin === 'posting' && cards[0].status === 'ready' && cards[0].answer === 'I have not led an incident response.' && cards[0].cues === '');
+      assert(cards.length === 1 && cards[0].gap === true && cards[0].origin === 'posting' && cards[0].status === 'ready' && cards[0].answer === 'I have not led an incident response.');
 
       let asked = 0;
       assert.deepEqual(await fillInterviewQaGaps({ userDataPath: dir, nodeId: 'h', generate: async () => { asked += 1; return { asked: true, gaps: new Map(), added: [] }; } }), { requested: 0, saved: 0, added: 0 });

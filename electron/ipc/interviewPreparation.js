@@ -44,7 +44,6 @@ import {
   loadInterviewQa,
   saveInterviewPractice,
   saveInterviewQaCard,
-  makeInterviewQaKeyPoints,
   moveInterviewQaCard,
   undoClearInterviewQaCards,
   undoClearInterviewQaTopics,
@@ -53,7 +52,6 @@ import {
   redoInterviewQa,
 } from './interviewQaStore.js';
 import { generateInterviewAnswerRewrite } from './interviewAnswerRewrite.js';
-import { generateInterviewKeyPoints } from './interviewKeyPoints.js';
 import { generateInterviewTopics } from './interviewQaTopics.js';
 import { createQuestionHistory, GENERAL_COUNTS_KEY } from '../practiceCall/questionHistory.js';
 import { ID_RE, sha256, throwIfAborted, stable, normalizeInterviewPreparationJobUrlOrNull, privateStoreRoot } from './interviewPreparationCommon.js';
@@ -81,7 +79,6 @@ import {
   validateQaTopicDeleteArgs,
   validateQaCardArgs,
   validateQaDeleteArgs,
-  validateQaKeyPointsArgs,
   validateQaClearCardsArgs,
   validateGeneralQaEmptyArgs,
   validateGeneralQaCardArgs,
@@ -357,20 +354,6 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateQaCardArgs(args, true);
     return saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card });
   }, { validateArgs: args => validateQaCardArgs(args, true) });
-  // Key points: one AI call on the card's current answer; the activity entry is removed when it ends.
-  let keyPointsRuns = 0;
-  const keyPointsFor = async ({ nodeId, scope, cardId }) => {
-    const activityKey = `interview-key-points:${Date.now().toString(36)}-${(keyPointsRuns += 1)}`;
-    try {
-      const { callText } = aiTransport.withActivity?.(activityKey, nodeId) || aiTransport;
-      return await makeInterviewQaKeyPoints({ userDataPath: appInstance.getPath('userData'), nodeId, scope, cardId,
-        generate: ({ question, answer }) => generateInterviewKeyPoints({ question, answer, callText }) });
-    } finally { standaloneClaudeActivity.remove(activityKey); }
-  };
-  registerHandler('make-interview-qa-key-points', async (_event, args) => {
-    validateQaKeyPointsArgs(args);
-    return keyPointsFor(args);
-  }, { validateArgs: validateQaKeyPointsArgs });
   // One answer written again: one AI call, from the career data and, for a job's card, its listing.
   let rewriteRuns = 0;
   const rewriteAnswer = async ({ nodeId, scope, cardId, snapshotId, bundleArtifactId = null }) => {
@@ -443,10 +426,6 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateGeneralQaCardArgs(args, true);
     return countedGeneral(await saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));
   }, { validateArgs: args => validateGeneralQaCardArgs(args, true) });
-  registerHandler('make-general-qa-key-points', async (_event, args) => {
-    validateGeneralQaDeleteArgs(args);
-    return countedGeneral(await keyPointsFor({ nodeId: null, scope: 'foundation', cardId: args.cardId }));
-  }, { validateArgs: validateGeneralQaDeleteArgs });
   registerHandler('add-general-qa-card', async (_event, args) => {
     validateGeneralQaCardArgs(args, false);
     return countedGeneral(await addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation', card: args.card }));

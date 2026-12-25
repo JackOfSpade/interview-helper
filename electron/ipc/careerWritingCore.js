@@ -49,8 +49,6 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   // qa-gap-answers (which unanswered questions the career text cannot answer, and the honest admission, closest experience and reminders for those; one call per Prepare that has unanswered cards). 2026-11-20: on 3 real prompts x 2 runs, blind-judged, Opus low tied Opus medium (7.50 vs 7.50, reruns 7.33 and 7.67) with no false gaps, at about 15% less; every Sonnet, Haiku and DeepSeek setting scored lower or called real experience a gap. 2026-12-21 (5.6): Sonnet low scored the same at half the cost, but the app's wording check dropped more of its lines, so Opus low stays (docs/ai-model-selection.md).
   'qa-gap-answers': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'low' }),
   // qa-technical-topics (the list of technical subjects a posting's interview would test, one call per posting): Sonnet low, not yet tested. Chosen by analogy with qa-disclosures, another extraction from supplied text where Sonnet low kept everything and Haiku dropped items.
-  // qa-key-points (recall cues made from one answer the person reviewed; electron/ipc/interviewKeyPoints.js): ran on Sonnet low until 2026-12-21 (docs/ai-model-selection.md).
-  'qa-key-points': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }), // [routed]
   // qa-answer-rewrite (one saved answer written again on request; electron/ipc/interviewAnswerRewrite.js): Sonnet medium. 2026-12-21 (5.6): on 8 saved answers, blind-judged, 7.75 against Opus low 7.44 and Sonnet low 7.25, which costs the same as medium (docs/ai-model-selection.md).
   'qa-answer-rewrite': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'medium' }),
   'qa-technical-topics': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }), // [routed]

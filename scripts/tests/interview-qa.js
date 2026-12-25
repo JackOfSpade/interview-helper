@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  addInterviewQaCard, cardAnswerText, cardCueText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
-  makeInterviewQaKeyPoints, loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
+  addInterviewQaCard, cardAnswerText, deleteInterviewQaCard, emptyInterviewQaScopes, fillInterviewQaFromPreparation, isAnsweredCard, interviewQaSetOf,
+  loadInterviewQa, saveInterviewQaCard, clearInterviewQaCards, fillInterviewQaGeneral, loadInterviewGeneralQa, deleteInterviewQaCard as deleteQaCard,
   rewriteInterviewQaAnswer, undoInterviewQa, redoInterviewQa, bindInterviewQaPosting, fillInterviewQaTopics,
 } from '../../electron/ipc/interviewQaStore.js';
 import { answerOverlap, generateInterviewAnswerRewrite, interviewAnswerRewritePrompt, validateInterviewAnswerRewrite } from '../../electron/ipc/interviewAnswerRewrite.js';
@@ -814,36 +814,12 @@ export default [
       approach: [{ text: 'Say what will slip', example: 'We cut a feature.' }, { text: 'Stay calm', example: '' }],
     };
     assert.equal(cardAnswerText(structured), 'I lead calmly. Split the work. Fix the riskiest part.\n\nAt Acme I fixed the import.', 'the spoken answer is prose; approach and extensions are notes, not speech');
-    assert.equal(cardCueText(structured), [
-      '- lead calmly', '- Split work', '- Fix riskiest part', '- Acme fixed import',
-      '- Say what will slip', '- Stay calm', '- Mention the rota.',
-    ].join('\n'), 'cues: one fallback cue per spoken line, then approach reminders (without their example lines) and extensions');
     assert(!/point:/u.test(cardAnswerText(structured)), 'no stage label is written');
     assert.equal(cardAnswerText({ headline: statement(''), bullets: [{ text: 'Only a bullet.' }], example: statement('') }), 'Only a bullet.', 'empty blocks are skipped');
     assert.equal(cardAnswerText({ headline: statement('Same.'), bullets: [{ text: 'Same.' }, { text: 'Other.' }], example: statement('Other.') }), 'Same. Other.', 'a line identical to an earlier one is dropped');
     assert.equal(cardAnswerText({ headline: statement('Ignored.'), bullets: [{ text: 'Ignored too.' }], answer: '  My words\n\n- one\n- two  ' }), 'My words\n\n- one\n- two', 'a written answer wins over the structured fields');
     assert.equal(cardAnswerText({ headline: statement('Used.'), answer: '   ' }), 'Used.', 'a blank answer falls back to the structured fields');
     assert.equal(cardAnswerText({ headline: statement('Thin.'), thinEvidence: true }), 'Thin.', 'thin evidence is never mentioned');
-  } },
-  { name: 'interview qa: cardCueText uses valid stored cues and falls back otherwise', run() {
-    const line = 'At Thompson School District, I built data integrations and ETL between the district\'s student information system and other third-party SaaS platforms.';
-    const base = { headline: statement(line), bullets: [{ text: 'I cut report time to two hours.' }], example: statement('') };
-    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL', 'report time → two hours'] }), '- Thompson School District: integrations, ETL\n- report time → two hours', 'valid stored cues are used');
-    const fallback = cardCueText(base).split('\n');
-    assert(fallback[0].startsWith('- Thompson School District') && !/\b(I|the|and)\b/u.test(fallback[0]), `fallback drops I/the/and and keeps the name, got ${fallback[0]}`);
-    assert.equal(fallback.length, 2, 'one cue per spoken line');
-    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: Kubernetes', 'report time → two hours'] }), cardCueText(base).split('\n')[0] + '\n- report time → two hours', 'an invented name replaces only that cue');
-    const mixed = cardCueText({ ...base, cues: ['Thompson School District → integrations, ETL, solo + shared', 'report time: 5 hours'] }).split('\n');
-    assert.equal(mixed[0], '- Thompson School District → integrations, ETL, solo + shared', 'joiners are not words and a few reworded ones are allowed');
-    assert.equal(mixed[1], fallback[1], 'a number the line lacks replaces only that cue');
-    assert.equal(cardCueText({ ...base, cues: ['connecting outside platforms, ETL', 'report time → two hours'] }).split('\n')[0], '- connecting outside platforms, ETL', 'a reworded cue that shares a word with its line is kept');
-    assert.equal(cardCueText({ ...base, cues: ['calm under pressure', 'report time → two hours'] }).split('\n')[0], fallback[0], 'a cue that shares no word with its line is replaced');
-    assert.equal(cardCueText({ ...base, cues: ['Thompson School District: integrations, ETL'] }), cardCueText(base), 'a wrong count triggers the fallback');
-    assert.equal(cardCueText({ ...base, cues: 'nope' }), cardCueText(base), 'malformed cues fall back');
-    assert.equal(cardCueText({ ...base, answer: 'Mine.' }), '', 'a written-answer card has no cues');
-    const repeated = { headline: { text: 'At Bank of Montreal I sped up a slow load.' }, bullets: [{ text: 'I split the large files.' }], example: { text: 'At Bank of Montreal I sped up a slow load.' } };
-    assert.equal(cardCueText({ ...repeated, cues: ['BMO: slow load', 'split large files', 'BMO: slow load'] }), '- BMO: slow load\n- split large files', 'a cue for the repeated example is skipped, and a short form of a name in the line is accepted');
-    assert.notEqual(cardCueText({ ...repeated, cues: ['IBM: slow load', 'split large files'] }).split('\n')[0], '- IBM: slow load', 'a short form the line does not spell out is replaced');
   } },
   { name: 'interview qa: cardAnswerText honours the card layout', run() {
     const base = { headline: statement('I start with the data.'), bullets: [{ text: 'Check the source.' }, { text: 'Compare two runs.' }, { text: 'Check the source.' }], example: statement('At Acme I fixed the import.') };
@@ -863,8 +839,7 @@ export default [
       const generated = await fillInterviewQaGeneral({ userDataPath: dir, bank: bank({ ...card('a', 'Tell me about a piece of work you are proud of?', 'I shipped a tool.'), set: 'general', kind: 'other' }) });
       const projected = generated.cards[0];
       assert.equal(projected.answer, 'I shipped a tool. I shipped a tool. bullet\n\nI shipped a tool. example');
-      assert.equal(typeof projected.cues, 'string', 'the projection carries cues as text');
-      for (const key of ['headline', 'bullets', 'example', 'extensions', 'approach', 'thinEvidence']) assert(!(key in projected), `${key} is no longer projected`);
+      for (const key of ['headline', 'bullets', 'example', 'extensions', 'approach', 'thinEvidence', 'cues']) assert(!(key in projected), `${key} is no longer projected`);
       const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'A question with only words?', answer: '  Only words.  ' } });
       const mine = added.cards.find(item => item.question === 'A question with only words?');
       assert.equal(mine.answer, 'Only words.'); assert.equal(mine.status, 'ready'); assert.equal(mine.author, 'user');
@@ -887,48 +862,6 @@ export default [
       await assert.rejects(saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...saved.cards[0], answer: 'x'.repeat(8001) } }), /too long \(up to 8000 characters\)/u);
       assert.equal((await saveInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { ...saved.cards[0], answer: 'x'.repeat(8000) } })).cards[0].answer.length, 8000, '8000 characters are accepted');
       await assert.rejects(addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Control?', answer: 'bad\u0007text' } }), /unsupported characters/u);
-    });
-  } },
-  { name: 'interview Q&A: edited key points are normalised, fresh, and an unchanged text keeps its stale marker', async run() {
-    await userData(async dir => {
-      const answer = 'I led the migration to Postgres.';
-      const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Key points edit?', answer } });
-      const id = added.cards[0].id;
-      const base = { userDataPath: dir, nodeId: null, scope: 'foundation' };
-      await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['Postgres move', 'Led team'] });
-      let shown = (await loadInterviewGeneralQa({ userDataPath: dir })).cards[0];
-      assert.equal(shown.cues, '- Postgres move\n- Led team');
-      // Changed text: bullets with and without markers, blank lines dropped, stored fresh for the new answer.
-      const answer2 = `${answer} Twice.`;
-      let saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: answer2, keyPoints: '• Postgres\n\n  * Twice\nPlain line\r\n- - Nested' } });
-      assert.equal(saved.cards[0].cues, '- Postgres\n- Twice\n- Plain line\n- Nested');
-      assert.equal('keyPointsStale' in saved.cards[0], false, 'edited key points are not stale');
-      const stored = JSON.parse(await fs.promises.readFile(path.join(dir, 'interview-helper-qa', (await fs.promises.readdir(path.join(dir, 'interview-helper-qa'))).find(name => name.includes('foundation') || name.includes('general')) ), 'utf8')).cards[0];
-      assert.equal(stored.keyPointsFor, crypto.createHash('sha256').update(answer2).digest('hex'));
-      // Unchanged text (as shown) with an edited answer: still stale.
-      shown = saved.cards[0];
-      saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: shown.cues } });
-      assert.equal(saved.cards[0].keyPointsStale, true, 'unchanged key-point text keeps the stale marker');
-      assert.equal(saved.cards[0].cues, shown.cues);
-      // Control characters are rejected.
-      await assert.rejects(saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '- bad\u0007' } }), /unsupported characters/u);
-      // Emptying removes them.
-      saved = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '  \n ' } });
-      assert.equal(saved.cards[0].cues, '');
-      assert.equal('keyPointsStale' in saved.cards[0], false);
-      const retyped = await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '• Typed again' } });
-      assert.equal(retyped.cards[0].cues, '- Typed again', 'key points typed after emptying them are kept');
-      await saveInterviewQaCard({ ...base, card: { id, question: shown.question, answer: 'A different answer.', keyPoints: '' } });
-    });
-  } },
-  { name: 'interview Q&A: emptying the answer still drops edited key points', async run() {
-    await userData(async dir => {
-      const added = await addInterviewQaCard({ userDataPath: dir, scope: 'foundation', card: { question: 'Drop?', answer: 'Some answer.' } });
-      const id = added.cards[0].id;
-      const base = { userDataPath: dir, nodeId: null, scope: 'foundation' };
-      await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['One'] });
-      const saved = await saveInterviewQaCard({ ...base, card: { id, question: 'Drop?', answer: '', keyPoints: '- Two' } });
-      assert.equal(saved.cards[0].cues, '');
     });
   } },
   { name: 'answer rewrite: a first rewrite asks for a different take and figures must come from the sources', async run() {
@@ -982,7 +915,7 @@ export default [
     await generateInterviewAnswerRewrite({ question: 'Q?', answer: current, snapshot, callText: async (_prompt, options) => { validator = options.responseValidator; return { answer: 'Something different entirely about my work on pipelines.' }; } });
     assert.throws(() => validator({ answer: current }), /repeats an earlier one/, 'the response validator applies the same rule');
   } },
-  { name: 'interview Q&A: unified undo and redo restores edits, key points, regenerated answers, deletes and clears', async run() {
+  { name: 'interview Q&A: unified undo and redo restores edits, regenerated answers, deletes and clears', async run() {
     await userData(async dir => {
       const base = { userDataPath: dir, nodeId: null, scope: 'foundation' };
       const added = await addInterviewQaCard({ ...base, card: { question: 'Undo test?', answer: 'Original answer.' } });
@@ -991,17 +924,8 @@ export default [
       assert.equal(added.canRedo, false);
       assert.equal(added.undoLabel, 'Add card');
 
-      const withPoints = await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['First cue', 'Second cue'] });
-      assert.equal(withPoints.cards[0].cues, '- First cue\n- Second cue');
-      assert.equal(withPoints.undoLabel, 'Make key points');
-
-      const regenPoints = await makeInterviewQaKeyPoints({ ...base, cardId: id, generate: async () => ['New cue'] });
-      assert.equal(regenPoints.cards[0].cues, '- New cue');
-      assert.equal(regenPoints.undoLabel, 'Regenerate key points');
-
       const rewritten = await rewriteInterviewQaAnswer({ ...base, cardId: id, generate: async () => 'Regenerated answer.' });
       assert.equal(rewritten.cards[0].answer, 'Regenerated answer.');
-      assert.equal(rewritten.cards[0].keyPointsStale, true);
       assert.equal(rewritten.undoLabel, 'Regenerate answer');
 
       const edited = await saveInterviewQaCard({ ...base, card: { id, question: 'Undo test?', answer: 'Edited answer.' } });
@@ -1014,24 +938,13 @@ export default [
       assert.equal(state.canRedo, true);
       assert.equal(state.redoLabel, 'Edit card');
 
-      // Undo regenerate answer -> original answer (with fresh key points restored!)
+      // Undo regenerate answer -> original answer
       state = await undoInterviewQa(base);
       assert.equal(state.cards[0].answer, 'Original answer.');
-      assert.equal(state.cards[0].cues, '- New cue');
-      assert.equal('keyPointsStale' in state.cards[0], false);
-
-      // Undo regenerate key points -> first key points
-      state = await undoInterviewQa(base);
-      assert.equal(state.cards[0].cues, '- First cue\n- Second cue');
-
-      // Redo regenerate key points -> new cue
-      state = await redoInterviewQa(base);
-      assert.equal(state.cards[0].cues, '- New cue');
 
       // Redo regenerate answer -> regenerated answer
       state = await redoInterviewQa(base);
       assert.equal(state.cards[0].answer, 'Regenerated answer.');
-      assert.equal(state.cards[0].keyPointsStale, true);
 
       // Undo clear all restores the card
       const cleared = await clearInterviewQaCards(base);

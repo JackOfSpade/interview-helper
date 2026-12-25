@@ -2,13 +2,11 @@
 import crypto from 'node:crypto';
 import { INTERVIEW_CARD_KIND_NAMES } from './interviewCardKinds.js';
 import { MAX_TOMBSTONES, ORIGINS, readStore, scopeHistoryKey, historyState } from './interviewQaStorage.js';
-import { hasControl, normalizeQuestion, text, cardAnswerText, cardCueText, isAnsweredCard, cardStatus } from './interviewQaCardText.js';
+import { normalizeQuestion, text, cardAnswerText, isAnsweredCard, cardStatus } from './interviewQaCardText.js';
 
-/** Public, renderer-safe projection (no evidence IDs or private quotes). */
-export const MAX_KEY_POINTS = 1500;
 export const answerHash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
-export const keyPointsOf = card => (typeof card?.keyPoints === 'string' && card.keyPoints.trim() && card.keyPoints.length <= MAX_KEY_POINTS && !hasControl(card.keyPoints) ? card.keyPoints.trim() : '');
-export const hasStoredCues = card => Array.isArray(card?.cues) && card.cues.length > 0;
+/** Key points of a card, from before the feature was removed (2026-12-25): never shown, but kept in the file through every edit. */
+export const storedKeyPointsOf = card => Object.fromEntries(['keyPoints', 'keyPointsFor', 'cues'].filter(key => card?.[key] !== undefined).map(key => [key, card[key]]));
 // Answers the candidate passed on (newest last). Never sent to the renderer; dropped when not a list of strings.
 export const passedOnOf = card => (Array.isArray(card?.passedOn) && card.passedOn.every(item => typeof item === 'string')
   ? card.passedOn.filter((item, index, all) => item.trim() && all.indexOf(item) === index) : []);
@@ -17,14 +15,11 @@ export const MAX_SIBLING_CHARS = 1500;
 export const MAX_SIBLINGS = 20;
 export const MAX_SIBLINGS_TOTAL = 20000;
 
+/** Public, renderer-safe projection (no evidence IDs, private quotes or stored key points). */
 function toQaCard(card, scope) {
-  const keyPoints = keyPointsOf(card);
-  const answer = cardAnswerText(card);
   return {
     id: card.id, scope, question: card.question,
-    answer,
-    cues: keyPoints || (hasStoredCues(card) ? cardCueText(card) : ''),
-    ...(keyPoints && card.keyPointsFor !== answerHash(answer) ? { keyPointsStale: true } : {}),
+    answer: cardAnswerText(card),
     origin: ORIGINS.has(card.origin) ? card.origin : 'catalog',
     source: card.source && typeof card.source.url === 'string' ? { url: card.source.url, date: String(card.source.date || 'unknown'), quote: String(card.source.quote || '') } : null,
     author: card.author === 'user' ? 'user' : 'generated',

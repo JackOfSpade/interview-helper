@@ -116,112 +116,17 @@ export default [
     },
   },
   {
-    name: 'general qa render: a card without key points offers Make key points; making them shows both sections, then a stale card offers Update key points',
+    name: 'general qa render: a card shows one Answer box and no key points, even when a reply still carries them',
     async run() {
       await withBundle(VIEW_PROBE, async (bundle, window) => {
-        const wait = deferred();
-        const calls = [];
-        const plain = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.' });
-        window.electronAPI = {
-          loadGeneralQa: async () => loaded([plain]),
-          makeGeneralQaKeyPoints: async args => {
-            calls.push(args); await wait.promise;
-            return calls.length === 1 ? loaded([{ ...plain, cues: '- build integrations' }]) : loaded([{ ...plain, cues: '- build integrations', keyPointsStale: false }]);
-          },
-        };
-        const root = await mountView(bundle, window);
-        try {
-          const open = () => detail(window);
-          assert([...open().querySelectorAll('h4')].length === 0 && button(open(), 'Make key points'), 'one answer section and a Make key points button');
-          assert(!open().textContent.includes('The answer changed after these key points were made.'), 'no stale note without key points');
-          await act(bundle, async () => { button(open(), 'Make key points').click(); });
-          const running = button(open(), 'Making key points…');
-          assert(running && running.disabled, 'the button is disabled and says it is working');
-          await act(bundle, async () => { wait.resolve(); });
-          await settle(bundle);
-          assert(calls.length === 1 && calls[0].cardId === 'g1' && Object.keys(calls[0]).length === 1, `one request for this card, got ${JSON.stringify(calls)}`);
-          assert([...open().querySelectorAll('h4')].map(item => item.textContent).join('|') === 'Key points|Full answer', 'both sections show after making');
-          assert(!button(open(), 'Make key points') && !button(open(), 'Update key points'), 'fresh key points offer neither button');
-        } finally { await unmount(bundle, root); }
-      });
-    },
-  },
-  {
-    name: 'general qa render: stale key points stay visible with a note and Update key points, and a failure shows in the alert',
-    async run() {
-      await withBundle(VIEW_PROBE, async (bundle, window) => {
-        const stale = card('g1', 'Tell me about yourself.', { answer: 'I build integrations, edited.', cues: '- build integrations', keyPointsStale: true, author: 'user' });
-        window.electronAPI = { loadGeneralQa: async () => loaded([stale]), makeGeneralQaKeyPoints: async () => ({ success: false, error: 'Could not make key points. Try again.' }) };
-        const root = await mountView(bundle, window);
-        try {
-          const open = () => detail(window);
-          assert([...open().querySelectorAll('h4')].map(item => item.textContent).join('|') === 'Key points|Full answer', 'an edited card keeps its key points visible');
-          assert(open().textContent.includes('The answer changed after these key points were made.') && button(open(), 'Update key points') && !button(open(), 'Make key points'), 'the stale note and Update key points show');
-          await act(bundle, async () => { button(open(), 'Update key points').click(); });
-          await settle(bundle);
-          assert(open().querySelector('[role="alert"]')?.textContent.includes('Could not make key points'), 'the failure shows in the card alert');
-          assert(button(open(), 'Update key points') && !button(open(), 'Update key points').disabled, 'the button is usable again');
-        } finally { await unmount(bundle, root); }
-      });
-    },
-  },
-  {
-    name: 'general qa render: a generated card with cues shows Key points as a list and the Full answer as prose, sharing one recall state',
-    async run() {
-      await withBundle(VIEW_PROBE, async (bundle, window) => {
-        const cards = [card('g1', 'Tell me about yourself.', { answer: 'I build integrations. I also run ETL.\n\nAt Acme I fixed imports.', cues: '- build integrations\n- run ETL\n- Acme fixed imports' })];
-        window.electronAPI = { loadGeneralQa: async () => loaded(cards) };
+        const original = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.', cues: '- build integrations', keyPointsStale: true });
+        window.electronAPI = { loadGeneralQa: async () => loaded([original]) };
         const root = await mountView(bundle, window);
         try {
           const open = detail(window);
-          const headings = [...open.querySelectorAll('h4')].map(item => item.textContent);
-          assert(headings.join('|') === 'Key points|Full answer', `two sections, got ${headings}`);
-          const [keys, full] = [...open.querySelectorAll('section')];
-          const points = () => keys.querySelector('textarea[aria-label="Key points"]');
-          assert(points()?.value === '• build integrations\n• run ETL\n• Acme fixed imports', 'Key points is an editable bulleted box of the cues');
-          assert(full.querySelector('textarea')?.value === 'I build integrations. I also run ETL.\n\nAt Acme I fixed imports.', 'Full answer is editable with the full text');
-          assert(open.querySelectorAll('[aria-label^="Hide"]').length === 2, 'one Hide button per section');
-          await act(bundle, async () => { keys.querySelector('[aria-label="Hide key points"]').click(); });
-          assert(!points() && !keys.textContent.includes('run ETL'), 'hiding key points hides all of them');
-          assert(full.querySelector('textarea')?.value.includes('I build integrations. I also run ETL.') && full.querySelector('textarea')?.value.includes('At Acme I fixed imports.'), 'the full answer stays visible');
-          await act(bundle, async () => { full.querySelector('[aria-label="Hide full answer"]').click(); });
-          assert(!full.querySelector('textarea'), 'hiding the full answer hides all of it');
-          await act(bundle, async () => { keys.querySelector('[aria-label="Show key points"]').click(); });
-          assert(points().value.includes('run ETL') && !full.querySelector('textarea'), 'each section is shown and hidden on its own');
-        } finally { await unmount(bundle, root); }
-      });
-    },
-  },
-  {
-    name: 'general qa render: edited key points save by themselves, typing is not undone by the save, and emptying them keeps the box',
-    async run() {
-      await withBundle(VIEW_PROBE, async (bundle, window) => {
-        const original = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.', cues: '- build integrations' });
-        const saves = [];
-        window.electronAPI = {
-          loadGeneralQa: async () => loaded([original]),
-          saveGeneralQaCard: async ({ card: sent }) => {
-            saves.push(sent);
-            // The store drops empty lines and bullet marks.
-            const cues = sent.keyPoints.split('\n').map(line => line.replace(/^\s*[-•*]\s*/u, '').trim()).filter(Boolean).map(line => `- ${line}`).join('\n');
-            return { status: 'ready', cards: [{ ...original, cues }] };
-          },
-        };
-        const root = await mountView(bundle, window);
-        try {
-          const points = () => detail(window).querySelector('textarea[aria-label="Key points"]');
-          const type = async value => {
-            await act(bundle, async () => { setValue(window, points(), value); });
-            assert(detail(window).querySelector('[role="status"]')?.textContent === 'Saving…', 'typing shows Saving…');
-            await act(bundle, async () => { points().dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
-            await settle(bundle);
-          };
-          await type('• build integrations\n• run ETL\n• ');
-          assert(saves.length === 1 && saves[0].keyPoints.includes('run ETL'), `the key points are saved, got ${JSON.stringify(saves)}`);
-          assert(points().value === '• build integrations\n• run ETL\n• ', 'the new empty point being typed stays');
-          assert(detail(window).querySelector('[role="status"]')?.textContent.includes('Saved'), 'the save is shown');
-          await type('');
-          assert(saves.length === 2 && points()?.value === '', 'emptied key points keep their box');
+          assert([...open.querySelectorAll('textarea')].map(item => item.getAttribute('aria-label')).join('|') === 'Answer', 'the answer is the only box');
+          assert(!/key points/iu.test(open.textContent), 'no key points section, note or button');
+          assert(button(open, 'Regenerate answer'), 'the answer can still be regenerated');
         } finally { await unmount(bundle, root); }
       });
     },
@@ -896,30 +801,6 @@ export default [
           await settle(bundle);
           assert(!rewrites.length && detail(window).querySelector('textarea').value === 'my own words' && !detail(window).querySelector('textarea').disabled, 'the text stays and no new answer is asked for');
           assert(detail(window).querySelector('[role="alert"]').textContent.includes('This answer is too long.'), 'the reason is shown');
-        } finally { await unmount(bundle, root); }
-      });
-    },
-  },
-  {
-    name: 'general qa render: after key points come back unchanged, a later save still keeps the line being typed',
-    async run() {
-      await withBundle(VIEW_PROBE, async (bundle, window) => {
-        const original = card('g1', 'Tell me about yourself.', { answer: 'I build integrations.', cues: '- build integrations' });
-        window.electronAPI = {
-          loadGeneralQa: async () => loaded([original]),
-          makeGeneralQaKeyPoints: async () => loaded([original]),
-          saveGeneralQaCard: async ({ card: sent }) => loaded([{ ...original, cues: sent.keyPoints.split('\n').map(line => line.replace(/^\s*[-•*]\s*/u, '').trim()).filter(Boolean).map(line => `- ${line}`).join('\n') }]),
-        };
-        const root = await mountView(bundle, window);
-        try {
-          await act(bundle, async () => { button(detail(window), 'Regenerate key points').click(); });
-          await settle(bundle);
-          const points = () => detail(window).querySelector('textarea[aria-label="Key points"]');
-          await act(bundle, async () => { setValue(window, points(), '• build integrations\n• '); });
-          await act(bundle, async () => { setValue(window, points(), '• build integrations\n• run ETL\n• '); });
-          await act(bundle, async () => { points().dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })); });
-          await settle(bundle);
-          assert(points().value === '• build integrations\n• run ETL\n• ', `the empty point being typed stays, got ${JSON.stringify(points().value)}`);
         } finally { await unmount(bundle, root); }
       });
     },

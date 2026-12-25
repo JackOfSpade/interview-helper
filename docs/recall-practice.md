@@ -29,7 +29,8 @@ happened and describing that, in any words, side stories included.
 - **The person decides what stays in the script**, by reviewing it themselves.
   Nothing is cut, marked or warned about.
 - The AI makes no pictures of the event: they would show its guess.
-- Rehearsals do not use key points. They stay an optional button in Q&A.
+- There are no key points. Rehearsals never used them, and they were removed from
+  Q&A on 2026-12-25: a card of cues cannot be there in the interview.
 
 **What supports it.** Two deep-research reports were checked at their sources on
 2026-12-25. No study tested this method for interview answers. Nearest: students

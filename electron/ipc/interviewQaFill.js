@@ -15,7 +15,7 @@ import {
   companyKey,
 } from './interviewQaCardText.js';
 import { MAX_LINKS, readStore, writeStore, recordUndo, recordPrepared, locked } from './interviewQaStorage.js';
-import { section, SNAPSHOT_ID, generalMeta, loadInterviewQa, topicsOf } from './interviewQaProjection.js';
+import { section, storedKeyPointsOf, SNAPSHOT_ID, generalMeta, loadInterviewQa, topicsOf } from './interviewQaProjection.js';
 
 // The tab a card is stored in says its set, so the writer's `set` is not kept; its kind is.
 function generatedCard(card, { origin = 'catalog', source = null } = {}) {
@@ -76,7 +76,7 @@ function fillCards(store, incoming) {
     const existing = store.cards[index];
     // Two incoming cards for one question: the first answer is kept.
     if (isAnsweredCard(existing)) continue;
-    store.cards[index] = { ...card, ...(Array.isArray(existing.approach) ? { approach: existing.approach } : {}), id: existing.id,
+    store.cards[index] = { ...card, ...storedKeyPointsOf(existing), ...(Array.isArray(existing.approach) ? { approach: existing.approach } : {}), id: existing.id,
       origin: existing.origin || card.origin, source: existing.source || card.source };
   }
 }

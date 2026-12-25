@@ -359,7 +359,7 @@ whose word 5-grams overlap the current or any passed-on answer by 0.5 or more
 is always rejected (`answerOverlap`).
 It is not put through the writer's repair rounds: the other check is that its
 numbers come from its sources. There is no Restore: a legacy stored `previous`
-field is ignored. Key points are kept and marked out of date.
+field is ignored.
 Channels: `rewrite-general-qa-answer` and `rewrite-interview-qa-answer`.
 A hand-added card may repeat a question already in its section: it starts with
 its own id and no history, and writing its answer does not send same-question
@@ -372,59 +372,27 @@ edits one answer in free text, not a headline, labelled points, example,
 extension points, approach reminders and a thin-evidence warning. The text uses
 a light Markdown subset (`src/components/answerFormat.js`): blank lines between
 paragraphs, `- ` bullets, `1. ` numbered items, `**bold**`, `*italic*`; no HTML
-is interpreted. The editor (`AnswerEditor.jsx`) is one box holding the key
-points and the full answer, each under a fixed divider that folds its section.
-One Bullets and Numbering toolbar (Word's names; no bold or italic buttons)
-acts on the section being typed in, Enter carries a list on, and the arrow keys
-cross the divider. A numbered key point shows without a bullet in front.
+is interpreted. The editor (`AnswerEditor.jsx`) is one box holding the answer,
+under a bar that folds it, with a Bullets and Numbering toolbar (Word's names;
+no bold or italic buttons). Enter carries a list on.
 - An edit saves `answer` with the structured fields emptied and
   `approach: []`, so no approach reminder is written into it later.
 - The answer writer still stores the structured shape, so its fact checks
   and repair rounds work as before. **Full answer**: `cardAnswerText` in
   `interviewQaStore.js` returns the word-for-word spoken answer as prose with
   no list markers: headline and bullets in one paragraph, the example as a
-  second paragraph. **Key points are made by the person, after they have
-  reviewed and edited the answer** (owner's request, 2026-12-14). The writer no
-  longer returns `cues` (its schema and prompts do not ask for them; the
-  validator still accepts the field because stored banks have it), so a new
-  card shows only the full answer and a "Make key points" button. The button
-  calls `make-interview-qa-key-points` / `make-general-qa-key-points`, which run
-  one `qa-key-points` call (DeepSeek Flash since 2026-12-21; `interviewKeyPoints.js`: one cue per beat of the answer,
-  usually 3 or 4 bare triggers of 2–4 words; hard limits 7 points, 5 words, 60
-  characters; speaking order, no invented number; a cue that lists two ideas after a
-  comma keeps the first) on the current answer and store
-  the result as `keyPoints` with `keyPointsFor`, the sha256 of the answer they
-  were made from (`makeInterviewQaKeyPoints`; the AI call runs outside the
-  store lock and is stored only if the answer is unchanged). Approach reminders
-  of the card (text only) are appended. The projection sends `cues` (the stored
-  key points) and `keyPointsStale: true` when the answer has since changed; an
-  edit keeps the key points, which show with "The answer changed after these key
-  points were made." and an "Update key points" button. A card written before
-  this change with stored `cues` still shows them (`cardCueText`, unchanged:
-  stored cues are used only when there is one per spoken line and each passes
-  the number/name check, else a deterministic cue), and the first edit freezes
-  them into `keyPoints`, stale. An edit that empties the answer drops them.
-  **Edit and regenerate key points (2026-12-15, owner's request).** The Edit form
-  shows a "Key points" section when the card has key points (one per line, with
-  or without a leading `-`, `•` or `*`) and sends it as `card.keyPoints`.
-  `saveInterviewQaCard` normalises it to `- line` lines (limit `MAX_KEY_POINTS`,
-  control characters rejected). A changed text is stored with `keyPointsFor` = hash of the
-  saved answer, so it is not stale; an unchanged text keeps the old
-  `keyPointsFor`; an emptied box removes the key points. A card with fresh key
-  points also shows "Regenerate key points", which replaces only the key points
-  (never the answer, `generatedAnswer` or the restore data).
-  Research basis:
-  public-speaking texts (Stand Up, Speak Out; Toastmasters) say cue cards hold
-  keywords, not sentences, in speaking order, led by the distinctive trigger
-  word (a name, system, number or outcome); the counts above (3 or 4 cues of
-  2–4 words) are this app's own choice, set by the measurement below. Careers
-  services (Oxford, LSE, MIT) say to memorise the points and keep a full script
-  only as a reference. The practice call and its review read raw fields
+  second paragraph. The practice call and its review read raw fields
   (`preparedAnswerText` prefers `answer`).
-  2026-12-14: measured on 32 saved answers with a blind Claude judge, the new
-  prompt was preferred over the old on 29 of 32, cue-card words per
-  answer fell from 31 to 22, facts recallable from the cues fell from 97% to
-  90%.
+- **Key points were removed (2026-12-25, owner's decision).** A card had a
+  "Key points" section of short cues, made by one `qa-key-points` call, to
+  glance at mid-interview. They cannot be there in a real interview, and
+  rehearsals ([recall-practice.md](recall-practice.md)) do the memorising
+  without them. The section, its buttons, channels and AI call are gone. Points
+  made before stay in the card's file (`keyPoints`, `keyPointsFor`, and `cues`
+  of older cards) through every edit and rewrite, but are never sent to the
+  window (`storedKeyPointsOf`). Approach reminders, and the reminders of an
+  honest-gap answer, were shown only there, so they are still stored but no
+  longer shown.
 - **Measured 2026-12-13** on two career texts, three General sets each per
   version, with a Claude judge: key-point faults fell from about 24 severity
   points a set to under 3 (this measured the writer-made cues, which the
@@ -432,11 +400,8 @@ cross the divider. A numbered key point shows without a bullet in front.
   name one particular case (won 10 of 12 blind comparisons). Asking for varied
   story endings cut stock "What I took from it" closings but made stories
   thinner (6 of 12, then 3 of 12), so it was not kept.
-- **Recall practice.** Answer cards start fully revealed. A card with key points (made, or stored cues of an older card, whoever
-  edited it) has
-  one fold arrow on the divider for all its key points and one for the whole full
-  answer; any other answer has a single arrow (owner's request, 2026-12-13: no button
-  per line). On General Q&A, each card keeps what is hidden while other
+- **Recall practice.** Answer cards start fully revealed, and one arrow folds the
+  whole answer. On General Q&A, each card keeps what is hidden while other
   questions are selected during the open page.
 - **Edit log (2026-12-14).** When an edit changes the answer of a generated
   card, `interview-helper-qa/answer-edits.json` keeps
