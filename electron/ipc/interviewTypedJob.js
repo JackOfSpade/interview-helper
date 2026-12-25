@@ -34,6 +34,8 @@ const MESSAGES = Object.freeze({
   'typed-job-generation-failed': 'A listing could not be written for that role. Try again.',
 });
 
+const SEARCH_PAUSED_MESSAGE = 'Web research is paused: the free Parallel Search has reached its limit and the paid key cannot be used. No listing is generated without it. The notice in the app says what to do; press Resume now there, then try again.';
+
 function typedJobError(code, userMessage, cause) {
   const error = new Error(userMessage || MESSAGES[code] || code);
   error.code = code;
@@ -326,7 +328,8 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
     researchText = await runCall(callText, { prompt: researchPrompt({ company, role, location, description: inferred ? typed : '', specifics, lookForPosting }), claudeStage: TYPED_JOB_STAGES.research, task: TYPED_JOB_STAGES.research }, signal);
   } catch (error) {
     if (isAbort(error, signal)) throw error;
-    if (error?.code === 'PARALLEL_SEARCH_EXHAUSTED') throw typedJobError('typed-job-search-unavailable', undefined, error);
+    if (error?.code === 'PARALLEL_SEARCH_EXHAUSTED') throw typedJobError('typed-job-search-unavailable', SEARCH_PAUSED_MESSAGE, error);
+    if (error?.code === 'CLAUDE_MCP_UNAVAILABLE') throw typedJobError('typed-job-search-unavailable', undefined, error);
     throw error;
   }
   // Keep the tail: the RESULT line is the last line, so a long reply must lose its beginning, not its end.

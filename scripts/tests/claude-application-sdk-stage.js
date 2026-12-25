@@ -820,6 +820,19 @@ export default [
     },
   },
   {
+    name: 'claude SDK: a required tool server that did not connect ends the stage; without the requirement it goes on',
+    async run() {
+      const init = status => ({ type: 'system', subtype: 'init', mcp_servers: [{ name: 'other', status: 'failed' }, { name: 'parallel', status }] });
+      const mcpServers = { parallel: { type: 'http', url: 'https://mcp.example.test' } };
+      await assert.rejects(stage(fakeQuery([init('failed'), assistant([{ type: 'text', text: 'From memory.' }]), result()]).queryImpl, { mcpServers, requireMcpServers: true }),
+        error => error.code === 'CLAUDE_MCP_UNAVAILABLE');
+      await assert.rejects(stage(fakeQuery([init('pending'), assistant([{ type: 'text', text: 'From memory.' }]), result()]).queryImpl, { mcpServers, requireMcpServers: true }),
+        error => error.code === 'CLAUDE_MCP_UNAVAILABLE', 'still connecting, with no tools offered');
+      assert.ok(await stage(fakeQuery([init('connected'), assistant([{ type: 'text', text: 'ok' }]), result()]).queryImpl, { mcpServers, requireMcpServers: true }));
+      assert.ok(await stage(fakeQuery([init('failed'), assistant([{ type: 'text', text: 'ok' }]), result()]).queryImpl, { mcpServers }));
+    },
+  },
+  {
     name: 'claude SDK: a throwing onToolResult interrupts the stage with exactly that error',
     async run() {
       const limit = Object.assign(new Error('Parallel Search is out of usage. Research is paused.'), { code: 'PARALLEL_SEARCH_EXHAUSTED' });

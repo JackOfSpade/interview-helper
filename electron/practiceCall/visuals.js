@@ -4,8 +4,8 @@
  *
  * The planner decides, per screen part, whether a visual would make the question clearer or set its scene
  * (a real place, animal or object to picture; never decoration on code or abstract questions) and asks for one of two kinds:
- * - picture: a photo found by Parallel's image search across the web (the owner's Parallel account,
- *   2026-11-21: the app is for personal use, so licences do not limit the choice), topped up from Wikimedia
+ * - picture: a photo found by Parallel's image search across the web (free first, the owner's
+ *   Parallel key while that is limited; 2026-11-21: the app is for personal use, so licences do not limit the choice), topped up from Wikimedia
  *   Commons when the web gives too few. Several candidates are downloaded and Claude looks at them with the
  *   question beside them, keeping one only if it really fits the question and helps.
  * - diagram: a chart or diagram Claude draws as SVG from the screen's own content. The SVG is checked

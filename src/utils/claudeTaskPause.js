@@ -8,7 +8,7 @@ export const CLAUDE_PAUSE_COPY = Object.freeze({
     CLAUDE_NOT_SIGNED_IN: 'Claude Code is not signed in. Run claude in a terminal and sign in with your Claude subscription; work continues on its own.',
     CLAUDE_CLI_MISSING: 'Claude Code is not installed or not on PATH. Install it and sign in; work continues on its own.',
     OFFLOAD_CREDIT_EXHAUSTED: 'DeepSeek credit is exhausted, so AI work is paused. Queued work is saved. Top up DeepSeek, then press Resume.',
-    PARALLEL_SEARCH_EXHAUSTED: 'Parallel Search is out of usage, so web research is paused. Queued work is saved. Add credits or an API key at platform.parallel.ai, then press Resume.',
+    PARALLEL_SEARCH_EXHAUSTED: 'The free Parallel Search has reached its limit, and the paid key is out of usage, rejected or missing, so web research is paused. Finished work is saved. Add credits or replace the key at platform.parallel.ai, then press Resume.',
   }),
 });
 
@@ -22,7 +22,7 @@ export function claudePauseNotice(status) {
 /** The notice for a limited web-search service (Parallel Search), or null. Research waits for Parallel; it never uses built-in search. */
 export function searchLimitNotice(status) {
   const reason = typeof status?.searchNotice === 'string' ? status.searchNotice.trim() : '';
-  return reason ? { headline: 'Web search is limited', reason } : null;
+  return reason ? { headline: 'Web search needs attention', reason } : null;
 }
 
 const LIMIT_HEADLINES = Object.freeze({

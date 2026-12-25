@@ -552,7 +552,8 @@ test('the transport answers research through Parallel and keeps the other stages
     model: researchProfile.model,
     effort: researchProfile.effort,
     tools: [...PARALLEL_RESEARCH_TOOLS],
-    mcpServers: parallelMcpServers(PARALLEL_TEST_KEY),
+    // The app asks the free server first, even with a key stored.
+    mcpServers: parallelMcpServers(''),
     maxTurns: 24,
     persistSession: false,
   }]);

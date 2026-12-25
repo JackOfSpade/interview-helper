@@ -18,9 +18,10 @@
  * Research (qa-research, and typed-job-research for a typed company and role) is Parallel Search only: the Parallel MCP server and
  * its six tools, through the SDK stage. Measured 2026-11-14 on 4 briefs with a
  * blind judge (out of 5): built-in 3.43, Parallel 4.05, both merged 3.85. There
- * is no built-in fallback: no stage here is offered WebSearch or WebFetch, and
- * when Parallel is exhausted (off, rate-limited, or a limit in a tool result)
- * research fails loudly with code PARALLEL_SEARCH_EXHAUSTED so the work waits.
+ * is no built-in fallback: no stage here is offered WebSearch or WebFetch.
+ * Research runs on Parallel's free search first; when that reports its limit the
+ * same call runs again at once on the paid key, which costs no attempt. Only when
+ * neither can answer does research fail loudly with code PARALLEL_SEARCH_EXHAUSTED.
  */
 import crypto from 'node:crypto';
 import os from 'node:os';
@@ -28,8 +29,8 @@ import path from 'node:path';
 import { claudeChildEnv, resolveClaudeBinary, runClaudeStage } from './claudeApplicationRunner.js';
 import { runClaudeSdkStage } from './claudeApplicationSdkStage.js';
 import {
-  PARALLEL_RESEARCH_TOOLS, isParallelLimitSignal, isParallelToolName, noteParallelLimit, parallelBlocked,
-  parallelExhaustedError, parallelMcpServers, readParallelKey,
+  PARALLEL_EXHAUSTED_CODE, PARALLEL_TOOL_GUIDE, parallelResearchTools, isParallelToolName, noteParallelLimit,
+  parallelExhaustedError, parallelKeyAccepted, parallelMcpServers, parallelPath, parallelPathDown, readParallelKey,
 } from './parallelSearch.js';
 import { reportClaudeUsageLimit, trackClaudeCall, waitForClaudeRelease, waitForClaudeUsage } from './claudePause.js';
 import { standaloneClaudeActivity } from './claudeTaskActivity.js';
@@ -129,7 +130,8 @@ export function createInterviewClaudeTransport({
   runStage = runClaudeStage,
   // Research runs through the SDK runner: the CLI runner has no MCP option.
   runResearchStage = runClaudeSdkStage,
-  parallel = { enabled: async () => !parallelBlocked(), readKey: readParallelKey },
+  // `enabled` answering false turns Parallel off (tests); which path answers is parallelPath's to say.
+  parallel = { readKey: readParallelKey, keyAccepted: parallelKeyAccepted, pathDown: parallelPathDown },
   resolveBinary = () => resolveClaudeBinary({ env: process.env, homedir: os.homedir() }),
   env = process.env,
   cwd = os.tmpdir(),
@@ -153,20 +155,30 @@ export function createInterviewClaudeTransport({
     return bound;
   };
 
-  /** False while Parallel is out of usage (or cannot be checked): research then fails loudly. */
-  async function parallelAvailable() {
-    try { return typeof parallel?.enabled === 'function' ? (await parallel.enabled()) !== false : true; } catch { return false; }
+  /**
+   * How research can run now: { path, key }, free first, or null when neither Parallel path is usable
+   * (research then fails loudly). `key` is what the MCP server gets: '' on the free path.
+   */
+  async function parallelRoute(signal) {
+    try { if (typeof parallel?.enabled === 'function' && (await parallel.enabled()) === false) return null; } catch { return null; }
+    let key = '';
+    try { key = (await parallel?.readKey?.()) || ''; } catch { key = ''; }
+    let path = parallelPath(key, now());
+    // A rejected key would start a paid research call with no search tool at all, so ask first.
+    if (path === 'paid' && typeof parallel?.keyAccepted === 'function' && !(await parallel.keyAccepted({ key, signal, now }))) path = parallelPath(key, now());
+    return path ? { path, key: path === 'paid' ? key : '' } : null;
   }
 
   /**
-   * The research stage's tool-result callback. A Parallel tool reporting a limit means research
-   * cannot go on anywhere, so the limit is noted (the dock and the next call see it) and the
-   * exhaustion error ends the stage: this call fails with PARALLEL_SEARCH_EXHAUSTED, no fallback.
+   * One research call's tool-result callback. A limit is noted for the path that call was started on,
+   * even if others have moved on meanwhile, and the exhaustion error ends the stage; the attempt loop
+   * then runs it again on the other path, or fails with PARALLEL_SEARCH_EXHAUSTED.
    */
-  function parallelToolResult({ toolName, isError, text }) {
-    if (!isParallelToolName(toolName) || isError !== true || !isParallelLimitSignal({ text })) return;
-    noteParallelLimit({ text }, now());
-    throw parallelExhaustedError();
+  function parallelToolResult(path) {
+    return ({ toolName, isError, text }) => {
+      if (!isParallelToolName(toolName) || isError !== true || !noteParallelLimit(path, { text }, now())) return;
+      throw parallelExhaustedError();
+    };
   }
 
   async function call(prompt, opts = {}, { json, scope = null }) {
@@ -179,7 +191,7 @@ export function createInterviewClaudeTransport({
     // Ultracode is off by default: only an explicit opt-in (call or stage profile) is forwarded.
     const ultracode = opts.ultracode === true || (opts.ultracode !== false && profile.ultracode === true);
     let sessionId = crypto.randomUUID();
-    const originalText = `${prompt}${json ? schemaInstruction(responseSchema) : ''}`;
+    const originalText = `${prompt}${research ? `\n\n${PARALLEL_TOOL_GUIDE}` : ''}${json ? schemaInstruction(responseSchema) : ''}`;
     // The text the next Claude attempt sends; a resumed session gets only the rejection.
     let text = originalText;
     let lastError = null;
@@ -188,8 +200,11 @@ export function createInterviewClaudeTransport({
     // Research never routes: interviewStageMayOffload excludes it, so it has no offload mode.
     const route = interviewStageMayOffload(stage) ? routeFor(stage) : null;
     const mode = route ? 'offload' : 'claude';
-    // Parallel only: with it exhausted before the first attempt, Claude is never called.
-    if (research && !(await parallelAvailable())) throw parallelExhaustedError();
+    // Parallel only: with neither path usable, Claude is never called.
+    let searchRoute = research ? await parallelRoute(signal) : null;
+    if (research && !searchRoute) throw parallelExhaustedError();
+    // The Parallel paths that reported a limit during the current attempt: each gets one try.
+    const limitedPaths = new Set();
     const messages = handoffMessages({ text: originalText });
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const started = Date.now();
@@ -217,8 +232,15 @@ export function createInterviewClaudeTransport({
       }
       if (mode === 'claude') {
         if (scope) {
+          const waitingSince = now();
           await waitForClaudeUsage(signal);
           await waitForClaudeRelease(scope.key, signal);
+          if (research && now() - waitingSince >= 1000) {
+            // The wait may have outlasted a Parallel limit, so the path is chosen afresh, free first.
+            limitedPaths.clear();
+            searchRoute = await parallelRoute(signal);
+            if (!searchRoute) throw parallelExhaustedError();
+          }
           standaloneClaudeActivity.begin(scope.key, { nodeId: scope.nodeId, model: profile.model, effort: profile.effort });
           noteStep(scope, task, attempt);
         }
@@ -226,13 +248,11 @@ export function createInterviewClaudeTransport({
         let ranCliStage = false;
         try {
           if (research) {
-            // Read the key per attempt: a rejected key is dropped without failing research.
-            let key = '';
-            try { key = (await parallel.readKey?.()) || ''; } catch { key = ''; }
-            attemptTools = PARALLEL_RESEARCH_TOOLS.join(',');
+            const tools = parallelResearchTools(searchRoute.key);
+            attemptTools = tools.join(',');
             reply = await runResearchStage({ ...binding(), text, signal, model: profile.model, effort: profile.effort, sessionId, resume: false,
-              tools: [...PARALLEL_RESEARCH_TOOLS], mcpServers: parallelMcpServers(key), maxTurns: INTERVIEW_RESEARCH_MAX_TURNS,
-              persistSession: false, ultracode: false, onToolResult: parallelToolResult,
+              tools, mcpServers: parallelMcpServers(searchRoute.key), maxTurns: INTERVIEW_RESEARCH_MAX_TURNS,
+              persistSession: false, ultracode: false, requireMcpServers: true, onToolResult: parallelToolResult(searchRoute.path),
               ...(scope ? { onActivity: event => standaloneClaudeActivity.event(scope.key, event) } : {}) });
           } else {
             ranCliStage = true;
@@ -242,6 +262,19 @@ export function createInterviewClaudeTransport({
               ...(scope ? { onActivity: event => standaloneClaudeActivity.event(scope.key, event) } : {}) });
           }
         } catch (error) {
+          // A server that never connected is a limit only when that path says so; otherwise the call just failed.
+          const limited = research && !signal?.aborted && (error?.code === PARALLEL_EXHAUSTED_CODE
+            || (error?.code === 'CLAUDE_MCP_UNAVAILABLE' && await parallel?.pathDown?.({ path: searchRoute.path, key: searchRoute.key, signal, now })));
+          if (limited) {
+            limitedPaths.add(searchRoute.path);
+            const next = await parallelRoute(signal);
+            if (signal?.aborted) throw error;
+            if (!next || limitedPaths.has(next.path)) throw parallelExhaustedError();
+            searchRoute = next;
+            // The same research again on the other path: not a failed attempt.
+            attempt -= 1;
+            continue;
+          }
           if (error?.code !== 'CLAUDE_USAGE_LIMIT' || signal?.aborted) throw error;
           const { paused } = reportClaudeUsageLimit({
             resetsAt: error.detail?.resetsAt ?? (scope ? standaloneClaudeActivity.view(scope.key)?.rateLimitResetsAt : null) ?? null,
@@ -337,6 +370,11 @@ export function createInterviewClaudeTransport({
         // A Parallel session is never persisted, so the next Parallel call cannot
         // resume it: it carries the original prompt plus the rejection text.
         text = `${originalText}\n\n${lastRejection}`;
+        if (attempt + 1 < maxAttempts) {
+          limitedPaths.clear();
+          searchRoute = await parallelRoute(signal);
+          if (!searchRoute) throw parallelExhaustedError();
+        }
       } else text = lastRejection;
     }
     // Every attempt was a reply rejection (unparseable or invalid), not a

@@ -11,9 +11,9 @@ import {
 import { answerOverlap, generateInterviewAnswerRewrite, interviewAnswerRewritePrompt, validateInterviewAnswerRewrite } from '../../electron/ipc/interviewAnswerRewrite.js';
 import { groundedDisclosures, mapInterviewDisclosures, validateDisclosureMapping } from '../../electron/ipc/interviewQaDisclosures.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport, firstJsonObject, interviewClaudeStage, interviewStageMayOffload, INTERVIEW_RESEARCH_MAX_TURNS } from '../../electron/ipc/interviewClaudeTransport.js';
-import { clearClaudeUsageLimit, setClaudeAccountLayerForTest } from '../../electron/ipc/claudePause.js';
+import { clearClaudeUsageLimit, holdClaude, releaseClaude, setClaudeAccountLayerForTest } from '../../electron/ipc/claudePause.js';
 import { routedCall } from '../../electron/ipc/aiCallProviders.js';
-import { PARALLEL_RESEARCH_TOOLS, PARALLEL_EXHAUSTED_CODE, parallelBlocked, parallelExhaustedError, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
+import { PARALLEL_RESEARCH_TOOLS, PARALLEL_TOOL_GUIDE, PARALLEL_EXHAUSTED_CODE, noteParallelLimit, parallelBlocked, parallelExhaustedError, parallelFreeLimited, parallelKeyAccepted, parallelPaidLimited, parallelPath, parallelPathDown, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
 import { planInterviewPracticeOrder, validatePracticeOrder } from '../../electron/ipc/interviewQaPractice.js';
 
 const statement = (text, evidenceIds = ['career-1']) => ({ text, evidenceIds, quotes: [] });
@@ -466,9 +466,10 @@ export default [
     const request = research[0];
     assert.deepEqual(request.tools, [...PARALLEL_RESEARCH_TOOLS]);
     assert.equal(request.tools.length, 6);
+    assert.ok(request.text.startsWith(`RESEARCH\n\n${PARALLEL_TOOL_GUIDE}`), 'Claude is told it may choose any of the tools');
     assert.equal(request.tools.some(name => name === 'WebSearch' || name === 'WebFetch'), false);
     assert.equal(request.mcpServers.parallel.url, 'https://mcp.parallel.ai/mcp');
-    assert.deepEqual(request.mcpServers.parallel.headers, { Authorization: 'Bearer pk-test-key-0123456789' });
+    assert.equal(request.mcpServers.parallel.headers, undefined, 'the free search goes first, even with a key stored');
     assert.equal(typeof request.onToolResult, 'function');
     assert.equal(request.maxTurns, INTERVIEW_RESEARCH_MAX_TURNS);
     assert.equal(request.maxTurns, 24);
@@ -515,10 +516,11 @@ export default [
       routeFor: () => null });
     assert.deepEqual(await transport.callText('ORIGINAL', { task: 'interview-brief-research', responseValidator: validator }), { ok: true });
     assert.equal(research.length, 2, 'the rejection is retried, not abandoned');
-    assert.equal(research[0].text, 'ORIGINAL');
+    assert.equal(research[0].text, `ORIGINAL\n\n${PARALLEL_TOOL_GUIDE}`);
     assert.equal(research[1].resume, false, 'a Parallel session is never persisted, so it cannot be resumed');
     assert.equal(research[1].persistSession, false);
-    assert.match(research[1].text, /^ORIGINAL\n\nYOUR PREVIOUS REPLY WAS REJECTED BY THE APP[\s\S]*ok must be true$/u);
+    assert.ok(research[1].text.startsWith(`${research[0].text}\n\nYOUR PREVIOUS REPLY WAS REJECTED BY THE APP`));
+    assert.match(research[1].text, /ok must be true$/u);
     assert.equal(runs.length, 0, 'the retry is another Parallel call, never the built-in runner');
     const spent = [];
     const exhausted = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, maxAttempts: 1,
@@ -575,6 +577,120 @@ export default [
       assert.equal(parallelBlocked(), true, 'the limit is noted for the dock and the next call');
     } finally { resetParallelLimit(); }
   } },
+  { name: 'interview Claude transport: a free limit reruns the same research on the paid key at once, costs no attempt, and free waits an hour', async run() {
+    const KEY = 'pk-test-key-0123456789';
+    const FREE_LIMIT = "You've hit the free-tier rate limit for Parallel MCP.";
+    const NO_CREDIT = 'Error executing tool web_search: 402: Insufficient credit in account, add credits';
+    let clock = 1_000_000; let reads = []; let limited = { free: FREE_LIMIT };
+    const pathOf = args => (args.mcpServers.parallel.headers?.Authorization === `Bearer ${KEY}` ? 'paid' : 'free');
+    const make = (parallel = {}, options = {}) => createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, maxAttempts: 1, now: () => clock,
+      parallel: { readKey: async () => KEY, keyAccepted: async () => true, ...parallel },
+      runStage: async () => { throw new Error('runStage must not run for research'); },
+      runResearchStage: async args => {
+        const path = pathOf(args); reads.push([path, args.text, args.tools.includes('mcp__parallel__web_research')]);
+        if (limited[path]) args.onToolResult({ toolName: 'mcp__parallel__web_search', isError: true, text: limited[path] });
+        return { text: '{"ok":true}', model: 'claude-parallel' };
+      },
+      routeFor: () => null, ...options });
+    const ask = transport => transport.callText('R', { task: 'interview-brief-research' });
+    const paths = () => { const seen = reads.map(([path]) => path); reads = []; return seen; };
+    resetParallelLimit();
+    try {
+      assert.deepEqual(await ask(make()), { ok: true }, 'one attempt is allowed, and the rerun does not use it');
+      assert.deepEqual(reads.map(([, text]) => text.startsWith('R\n\n') && !text.includes('REJECTED')), [true, true], 'no rejection added');
+      assert.equal(reads[0][1], reads[1][1], 'the same request');
+      assert.deepEqual(reads.map(([, , research]) => research), [false, true], 'web_research is offered on the paid path only');
+      assert.deepEqual(paths(), ['free', 'paid']);
+      assert.equal(parallelBlocked(clock), false);
+      limited = {};
+      clock += 59 * 60_000; await ask(make());
+      assert.deepEqual(paths(), ['paid'], 'no return to free within the hour');
+      clock += 2 * 60_000; await ask(make());
+      assert.deepEqual(paths(), ['free'], 'free again after it');
+
+      limited = { free: FREE_LIMIT, paid: NO_CREDIT };
+      await assert.rejects(ask(make()), error => error.code === PARALLEL_EXHAUSTED_CODE);
+      assert.deepEqual(paths(), ['free', 'paid'], 'each path is tried once');
+      await assert.rejects(ask(make()), error => error.code === PARALLEL_EXHAUSTED_CODE);
+      assert.deepEqual(paths(), [], 'both out: Claude is not called');
+      resetParallelLimit(); limited = {}; await ask(make());
+      assert.deepEqual(paths(), ['free'], 'Resume forgets both limits');
+
+      // A missing or rejected key never stops the free search, only the step to paid.
+      const rejected = { keyAccepted: options => parallelKeyAccepted({ ...options, fetch: async () => ({ ok: false, status: 401, text: async () => 'Invalid API key' }) }) };
+      for (const parallel of [{ readKey: async () => '' }, rejected]) {
+        resetParallelLimit(); limited = {}; await ask(make(parallel));
+        assert.deepEqual(paths(), ['free']);
+        limited = { free: FREE_LIMIT };
+        await assert.rejects(ask(make(parallel)), error => error.code === PARALLEL_EXHAUSTED_CODE);
+        assert.deepEqual(paths(), ['free'], 'no paid research starts without a working key');
+      }
+    } finally { resetParallelLimit(); }
+  } },
+  { name: 'interview Claude transport: a Parallel server that did not connect moves to paid when that was a limit, and fails loudly when it was an outage', async run() {
+    const KEY = 'pk-test-key-0123456789';
+    for (const status of [429, 503]) {
+      const seen = [];
+      resetParallelLimit();
+      const transport = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, maxAttempts: 1,
+        parallel: { readKey: async () => KEY, keyAccepted: async () => true, pathDown: options => parallelPathDown({ ...options, fetch: async () => ({ ok: false, status, text: async () => '' }) }) },
+        runStage: async () => { throw new Error('runStage must not run for research'); },
+        runResearchStage: async args => {
+          assert.equal(args.requireMcpServers, true);
+          const paid = Boolean(args.mcpServers.parallel.headers); seen.push(paid);
+          if (!paid) throw Object.assign(new Error('down'), { code: 'CLAUDE_MCP_UNAVAILABLE' });
+          return { text: '{"ok":true}', model: 'claude-parallel' };
+        },
+        routeFor: () => null });
+      try {
+        const call = transport.callText('R', { task: 'interview-brief-research' });
+        if (status === 429) assert.deepEqual(await call, { ok: true });
+        else await assert.rejects(call, error => error.code === 'CLAUDE_MCP_UNAVAILABLE');
+        assert.deepEqual(seen, status === 429 ? [false, true] : [false]);
+      } finally { resetParallelLimit(); }
+    }
+  } },
+  { name: 'interview Claude transport: after a long wait for Claude the search path is chosen afresh, so a passed free limit is over', async run() {
+    const KEY = 'pk-test-key-0123456789'; const HOLD = 'interview:parallel-wait'; let clock = 1_000_000; const seen = [];
+    const transport = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, maxAttempts: 1, now: () => clock,
+      parallel: { readKey: async () => KEY, keyAccepted: async () => true },
+      runStage: async () => { throw new Error('runStage must not run for research'); },
+      runResearchStage: async args => { seen.push(args.mcpServers.parallel.headers ? 'paid' : 'free'); return { text: '{"ok":true}', model: 'claude-parallel' }; },
+      routeFor: () => null });
+    resetParallelLimit();
+    holdClaude(HOLD);
+    try {
+      noteParallelLimit('free', { status: 429 }, clock);
+      const pending = transport.withActivity(HOLD).callText('R', { task: 'interview-brief-research' });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(seen, []);
+      clock += 2 * 60 * 60_000;
+      releaseClaude(HOLD);
+      await pending;
+      assert.deepEqual(seen, ['free']);
+    } finally { releaseClaude(HOLD); resetParallelLimit(); }
+  } },
+  { name: 'interview Claude transport: a late free limit from an overlapping call never marks paid as limited', async run() {
+    const KEY = 'pk-test-key-0123456789'; const research = [];
+    const transport = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {}, parallel: { readKey: async () => KEY, keyAccepted: async () => true },
+      runStage: async () => { throw new Error('runStage must not run for research'); },
+      runResearchStage: async args => { research.push(args); return { text: '{"ok":true}', model: 'claude-parallel' }; },
+      routeFor: () => null });
+    const limit = { toolName: 'mcp__parallel__web_search', isError: true, text: 'free-tier rate limit' };
+    resetParallelLimit();
+    try {
+      await transport.callText('A', { task: 'interview-brief-research' });
+      noteParallelLimit('free', { status: 429 });
+      await transport.callText('B', { task: 'interview-brief-research' });
+      assert.equal(research[1].mcpServers.parallel.headers.Authorization, `Bearer ${KEY}`);
+      assert.throws(() => research[0].onToolResult(limit), error => error.code === PARALLEL_EXHAUSTED_CODE);
+      assert.equal(parallelFreeLimited(), true);
+      assert.equal(parallelPaidLimited(), false, 'the late error belongs to the free call');
+      assert.equal(parallelPath(KEY), 'paid');
+      assert.throws(() => research[1].onToolResult(limit));
+      assert.equal(parallelPaidLimited(), true);
+    } finally { resetParallelLimit(); }
+  } },
   { name: 'interview Claude transport: recorded samples name the Parallel tools research used', async run() {
     const samples = []; const research = [];
     const replies = ['{"ok":false}', '{"ok":true}'];
@@ -593,7 +709,8 @@ export default [
       ['qa-brief', null],
     ]);
     assert.deepEqual(samples.map(sample => sample.outcome), ['rejected', 'accepted', 'accepted']);
-    assert.match(samples[1].text, /^ORIGINAL\n\nYOUR PREVIOUS REPLY WAS REJECTED BY THE APP/u);
+    assert.match(samples[1].text, /^ORIGINAL\n\n[\s\S]*\n\nYOUR PREVIOUS REPLY WAS REJECTED BY THE APP/u);
+    assert.equal(samples[2].text.includes(PARALLEL_TOOL_GUIDE), false, 'only research is told about the search tools');
     assert.equal(samples.some(sample => String(sample.tools || '').includes('WebSearch')), false);
   } },
   { name: 'interview Q&A: a General card written by Prepare takes its id from its question, so counts kept by id never move to another question', async run() {

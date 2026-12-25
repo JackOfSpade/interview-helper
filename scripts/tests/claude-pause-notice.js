@@ -6,6 +6,7 @@ import path from 'node:path';
 import { bundleComponent, withDom } from './fixtures/practice-connector/mountComponent.js';
 import { BUNDLE_TIMEOUT_MS, withTimeout } from './fixtures/practice-connector/harness.js';
 import { CLAUDE_TASK_STATUS_CHANNEL, claudeTaskWorkerStatus, registerClaudeTaskStatusHandler } from '../../electron/ipc/claudeTaskWorker.js';
+import { noteParallelLimit, parallelPath, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
 import { CLAUDE_PAUSE_COPY, claudePauseNotice, claudeUsageLimitNotice, searchLimitNotice } from '../../src/utils/claudeTaskPause.js';
 import { normalizeClaudeTaskActivity } from '../../src/utils/claudeTaskActivityStore.js';
 import { claudeAccountAddMessage } from '../../src/utils/claudeAccountsActions.js';
@@ -21,6 +22,26 @@ export default [
     name: 'claude pause notice: the status never reports a paused queue',
     run() {
       assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null });
+    },
+  },
+  {
+    name: 'claude pause notice: web search is reported paused only when free and paid are both out, and Resume clears both',
+    run() {
+      resetParallelLimit();
+      try {
+        noteParallelLimit('free', { status: 429 });
+        parallelPath('pk-test-key-0123456789');
+        assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null }, 'paid still answers: nothing to say');
+        noteParallelLimit('paid', { text: 'Error executing tool web_search: 402: Insufficient credit in account' });
+        const status = claudeTaskWorkerStatus();
+        assert.equal(status.searchPaused, true);
+        assert.match(status.searchNotice, /free Parallel Search has reached its limit and the paid account is out of usage/u);
+        assert(status.searchNotice.length <= 300, 'the renderer cuts at 300 characters');
+        assert(source('src/components/ClaudePauseNotice.jsx').includes('status?.searchPaused === true'), 'the notice offers Resume');
+        resetParallelLimit();
+        assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null });
+        assert.equal(parallelPath('pk-test-key-0123456789'), 'free');
+      } finally { resetParallelLimit(); }
     },
   },
   {
@@ -58,7 +79,7 @@ export default [
       assert.equal(searchLimitNotice({ searchNotice: '   ' }), null);
       assert.equal(searchLimitNotice({ searchNotice: 42 }), null);
       const notice = searchLimitNotice({ searchNotice: ' Parallel Search looks rate-limited. ' });
-      assert.deepEqual(notice, { headline: 'Web search is limited', reason: 'Parallel Search looks rate-limited.' });
+      assert.deepEqual(notice, { headline: 'Web search needs attention', reason: 'Parallel Search looks rate-limited.' });
       let calls = 0;
       const stop = subscribeClaudeTaskStatus(() => { calls += 1; });
       try {
@@ -66,8 +87,12 @@ export default [
         applyClaudeTaskStatus({ paused: false, pauseCode: null, searchNotice: 'Limited.' });
         assert.equal(calls, 1, 'an unchanged notice does not notify again');
         assert.equal(getClaudeTaskStatus().searchNotice, 'Limited.');
+        applyClaudeTaskStatus({ paused: false, pauseCode: null, searchNotice: 'Limited.', searchPaused: true });
+        assert.equal(calls, 2, 'a pause behind the same words still notifies');
+        assert.equal(getClaudeTaskStatus().searchPaused, true, 'so the notice can offer Resume');
         applyClaudeTaskStatus({ paused: false, pauseCode: null });
         assert.equal(getClaudeTaskStatus().searchNotice, null, 'the notice clears when the worker stops reporting it');
+        assert.equal(getClaudeTaskStatus().searchPaused, false);
         applyClaudeTaskStatus(null);
       } finally { stop(); }
       assert(source('src/components/ClaudePauseNotice.jsx').includes('searchLimitNotice(status)'), 'the dock notice renders it');
@@ -235,7 +260,7 @@ export default [
       const notice = claudePauseNotice({ active: true, paused: true, pauseCode: 'PARALLEL_SEARCH_EXHAUSTED' });
       assert.equal(notice.headline, CLAUDE_PAUSE_COPY.headline);
       assert.equal(notice.reason, CLAUDE_PAUSE_COPY.reasons.PARALLEL_SEARCH_EXHAUSTED);
-      assert(notice.reason.includes('Parallel Search is out of usage, so web research is paused. Queued work is saved.'));
+      assert(notice.reason.includes('so web research is paused. Finished work is saved.'));
       assert(notice.reason.includes('platform.parallel.ai'), 'the message names where to add credits or a key');
       assert(notice.reason.includes('then press Resume'));
       assert.equal(/built-in search/u.test(notice.reason), false, 'no built-in fallback is ever mentioned');

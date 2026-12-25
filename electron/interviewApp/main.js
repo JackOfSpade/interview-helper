@@ -422,7 +422,7 @@ if (!app.requestSingleInstanceLock()) {
           // Pictures and diagrams on the prepared shared screens (off in the unit suites).
           visualPickText: practiceVisualPickText,
           diagramText: practiceDiagramText,
-          // Pictures are searched for on the web with Parallel's image search (the Keychain key signs it in).
+          // Pictures are searched for on the web with Parallel's image search (free first, the Keychain key while that is limited).
           imageSearch: async ({ objective, queries, signal } = {}) => {
             return parallelImageSearch({ objective, queries, key: await readParallelKey(), signal });
           },

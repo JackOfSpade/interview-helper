@@ -363,6 +363,8 @@ export const InterviewHelperPanel = React.memo(function InterviewHelperPanel({ i
     setPrepareNotice(null);
     let failureCode = null;
     try {
+      // Resuming a run that web search stopped asks again now, so both Parallel limits are forgotten first.
+      if (resumableRunId && data.interviewHelperPreparation?.code === 'PARALLEL_SEARCH_EXHAUSTED') await window.electronAPI.resumeClaudeUsageNow?.()?.catch?.(() => {});
       // A first Prepare may reuse what another interview for the same posting already prepared. "Prepare again" runs,
       // unless both Q&A tabs hold cards and the same inputs were already prepared: then there is nothing to write.
       const reply = await window.electronAPI.prepareInterviewBrief({ nodeId: id, snapshotId: activeSnapshotId, jobUrl, bundleArtifactId: bundle.artifactId, manualAiRunId, reuseExisting: !prepBrief });

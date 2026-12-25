@@ -10,7 +10,7 @@ import {
 import { claudeUsageLimit, clearClaudeUsageLimit, drainClaudeCalls, heldClaudeKeys, holdClaude, isClaudeHeld, isClaudePauseKey, recheckClaudeUsageAfterAccountChange, releaseClaude, subscribeClaudeHolds } from './claudePause.js';
 import { standaloneClaudeActivity, subscribeStandaloneClaudeActivity } from './claudeTaskActivity.js';
 import { configureAiRecording } from './aiReplaySamples.js';
-import { parallelSearchNotice, resetParallelLimit } from './parallelSearch.js';
+import { parallelBlocked, parallelSearchNotice, resetParallelLimit } from './parallelSearch.js';
 
 const ACTIVITY_NOTIFY_MS = 500;
 
@@ -20,10 +20,10 @@ const CLAUDE_TASK_ACTIVITY_EVENT = 'claude-task:activity';
 
 let current = null;
 
-/** What the dock may show: only that web search is limited. Waits show through the activity feed. */
+/** What the dock may show: only that web search needs attention, and whether it is paused so Resume can help. Waits show through the activity feed. */
 export function claudeTaskWorkerStatus() {
   const searchNotice = parallelSearchNotice();
-  return Object.freeze({ paused: false, pauseCode: null, ...(searchNotice ? { searchNotice } : {}) });
+  return Object.freeze({ paused: false, pauseCode: null, ...(searchNotice ? { searchNotice } : {}), ...(parallelBlocked() ? { searchPaused: true } : {}) });
 }
 
 /** Let the renderer ask whether AI work is paused. */
@@ -61,7 +61,7 @@ export function registerClaudePauseHandlers({ ipcMain } = {}) {
   ipcMain.removeHandler?.('claude-usage:resume-now');
   ipcMain.handle('claude-usage:resume-now', () => {
     clearClaudeUsageLimit('resume-now');
-    // Resume also drops the Parallel block, so research retries Parallel at once.
+    // Resume also forgets both Parallel limits and a rejected key, so the next research tries at once, free first.
     resetParallelLimit();
     return { resumed: true };
   });

@@ -7,7 +7,7 @@ import {
   diagramPrompt, findCommonsImages, makeVisuals, pickPrompt, safeSvg,
 } from '../../electron/practiceCall/visuals.js';
 import { MAX_PLAN_VISUALS, PLAN_SCHEMA, buildPlanPrompt, validatePlan } from '../../electron/practiceCall/callPlanner.js';
-import { parallelImageSearch } from '../../electron/ipc/parallelSearch.js';
+import { noteParallelLimit, parallelImageSearch, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
 import { careerWritingStageProfile } from '../../electron/ipc/careerWritingCore.js';
 import { createReplayHandler } from '../../electron/practiceCall/replayProtocol.js';
 import { draftAnswerPrompt, draftCandidateAnswer } from '../../electron/practiceCall/draftAnswer.js';
@@ -238,7 +238,8 @@ test('the protocol serves a call\'s visuals folder only: plain files, known type
   }
 });
 
-test('Parallel image search is signed in with the key, and only https image links come back', async () => {
+test('Parallel image search runs free first, signs in only while free is limited, and only https image links come back', async () => {
+  resetParallelLimit();
   const sent = [];
   const fetch = async (url, options) => {
     sent.push({ url, headers: options.headers, body: JSON.parse(options.body) });
@@ -253,14 +254,23 @@ test('Parallel image search is signed in with the key, and only https image link
   const found = await parallelImageSearch({ objective: 'The lunar surface.', queries: ['lunar surface', '', 'moon craters'], key, fetch });
   assert.deepEqual(found, [{ title: 'Lunar surface', imageUrl: 'https://images.example/moon.jpg', pageUrl: 'https://pages.example/moon', width: 1600, height: 1000 }]);
   assert.equal(sent[0].url, 'https://mcp.parallel.ai/mcp');
-  assert.equal(sent[0].headers.Authorization, `Bearer ${key}`, 'the key goes in the header');
-  assert(!sent[0].url.includes(key) && !JSON.stringify(sent[0].body).includes(key), 'never in the URL or body');
+  assert.equal(sent[0].headers.Authorization, undefined, 'the free search goes first');
   assert.equal(sent[0].body.params.name, 'image_search');
   assert.deepEqual(sent[0].body.params.arguments.search_queries, ['lunar surface', 'moon craters']);
-  await parallelImageSearch({ objective: 'x', queries: ['moon'], key: '', fetch });
-  assert.equal(sent[1].headers.Authorization, undefined, 'no key, the free search');
-  assert.deepEqual(await parallelImageSearch({ queries: [], fetch }), [], 'nothing to search, no call');
-  assert.equal(sent.length, 2);
+  try {
+    // The free limit arrives as an error inside an HTTP 200; the same search is redone on the key at once.
+    const limitedOnce = async (url, options) => (options.headers.Authorization ? fetch(url, options)
+      : { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: "You've hit the free-tier rate limit for Parallel MCP." } }) });
+    assert.equal((await parallelImageSearch({ objective: 'x', queries: ['moon'], key, fetch: limitedOnce })).length, 1);
+    assert.equal(sent[1].headers.Authorization, `Bearer ${key}`, 'the key goes in the header');
+    assert(!sent[1].url.includes(key) && !JSON.stringify(sent[1].body).includes(key), 'never in the URL or body');
+    await parallelImageSearch({ objective: 'x', queries: ['moon'], key, fetch });
+    assert.equal(sent[2].headers.Authorization, `Bearer ${key}`, 'free is left alone within the hour');
+    noteParallelLimit('paid', { status: 402 });
+    assert.deepEqual(await parallelImageSearch({ objective: 'x', queries: ['moon'], key, fetch }), [], 'both out: nothing is asked');
+    assert.deepEqual(await parallelImageSearch({ queries: [], fetch }), [], 'nothing to search, no call');
+    assert.equal(sent.length, 3);
+  } finally { resetParallelLimit(); }
 });
 
 test('pictures come from the web first, Commons only tops up, and a web picture carries no credit line', async () => {

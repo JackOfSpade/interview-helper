@@ -1334,7 +1334,7 @@ export function createPracticeCallService(deps = {}) {
       const makeVisuals = await resolve('visuals');
       return await makeVisuals({
         parts, fetch: deps.fetch ?? globalThis.fetch, clock, signal: self.visualsAbort.signal,
-        // Parallel's image search, passed in by the app (signed in with the owner's key); without it, Commons alone.
+        // Parallel's image search, passed in by the app (free first, the owner's key while that is limited); without it, Commons alone.
         searchImages: typeof deps.imageSearch === 'function' ? deps.imageSearch : null,
         pickText: typeof deps.visualPickText === 'function' ? deps.visualPickText : null,
         diagramText: typeof deps.diagramText === 'function' ? deps.diagramText : null,

@@ -77,6 +77,9 @@ export async function runClaudeSdkStage({
   // which is how a web research task stops when Parallel is out of usage. The
   // result text is handed over for that decision only and is never logged here.
   onToolResult = null,
+  // Set by a call that is worthless without its MCP servers: one that did not connect ends the
+  // stage with CLAUDE_MCP_UNAVAILABLE instead of letting Claude answer from memory.
+  requireMcpServers = false,
   setTimeoutImpl = globalThis.setTimeout,
   clearTimeoutImpl = globalThis.clearTimeout,
 } = {}) {
@@ -271,6 +274,16 @@ export async function runClaudeSdkStage({
           usage: message.usage ?? null,
           costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : null,
         };
+      } else if (requireMcpServers && message.type === 'system' && message.subtype === 'init') {
+        // One still connecting ('pending') when the call starts offers no tools either.
+        const offered = name => (Array.isArray(message.tools) ? message.tools : []).some(tool => String(tool).startsWith(`mcp__${name}__`));
+        const down = (Array.isArray(message.mcp_servers) ? message.mcp_servers : [])
+          .find(server => Object.hasOwn(servers, server?.name) && server.status !== 'connected' && !offered(server.name));
+        if (down) {
+          const error = Object.assign(new Error('A tool server this Claude call needs did not connect.'), { code: 'CLAUDE_MCP_UNAVAILABLE' });
+          interrupt(error);
+          throw error;
+        }
       } else if (message.type === 'system' &&
         (message.subtype === 'model_refusal_no_fallback' || (message.subtype === 'model_refusal_fallback' && message.scope !== 'local'))) {
         refuse = {

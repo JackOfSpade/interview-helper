@@ -21,9 +21,11 @@ export function applyClaudeTaskStatus(raw) {
       pauseCode: typeof raw.pauseCode === 'string' ? raw.pauseCode : null,
       // A line about a web-search service that is limited (Parallel Search), shown beside the pause notice.
       searchNotice: typeof raw.searchNotice === 'string' && raw.searchNotice.trim() ? raw.searchNotice.trim().slice(0, 300) : null,
+      // Neither Parallel path is usable, so the notice offers Resume.
+      searchPaused: raw.searchPaused === true,
     })
     : IDLE;
-  if (next.paused === snapshot.paused && next.pauseCode === snapshot.pauseCode && next.searchNotice === snapshot.searchNotice) return snapshot;
+  if (next.paused === snapshot.paused && next.pauseCode === snapshot.pauseCode && next.searchNotice === snapshot.searchNotice && next.searchPaused === snapshot.searchPaused) return snapshot;
   snapshot = next;
   for (const listener of [...listeners]) { try { listener(); } catch { /* one subscriber cannot stop the rest */ } }
   return snapshot;

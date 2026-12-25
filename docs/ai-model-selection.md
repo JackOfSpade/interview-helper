@@ -234,3 +234,7 @@ The six calls proven in infinite-canvas were compared prompt by prompt against t
 - The weekly Claude usage limit stopped the first `qa-write` confirmation and three `practice-call-plan` Opus cells. After an account change, the `qa-write` confirmation was finished and `typed-job-research` was re-run on 10 targets with Haiku added. **Changed:** `qa-write` → Sonnet medium, `typed-job-research` → Sonnet high.
 - Spend: about $64 at list price, most of it on `qa-write`, `typed-job-research` and `practice-call-plan`. DeepSeek was a few dollars.
 - Runs: `~/Library/Application Support/Interview Helper/ai-test-runs/2026-11-20-policy-audit/`.
+
+## 2026-12-25: research is told it may use every Parallel tool (prompt wording only; models and effort unchanged)
+
+Owner decision, not measured. `qa-research` and `typed-job-research` now end with `PARALLEL_TOOL_GUIDE` (parallelSearch.js), which says what each tool is for and that all are approved. On the paid path only, `web_research` is offered too.

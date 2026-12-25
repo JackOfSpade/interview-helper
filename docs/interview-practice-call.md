@@ -523,9 +523,10 @@ spoken question a picture would help (living a year in a moon colony, with a
 photo of the lunar surface) may get a one-part screen just for that.
 
 - **Pictures** come first from Parallel's image search across the web (the
-  `image_search` tool of the Parallel MCP server, signed in with the owner's
-  Keychain key so it runs Parallel's "advanced" mode; without a key, the free
-  "fast" mode). The owner chose this on 2026-11-21: the app is for personal use,
+  `image_search` tool of the Parallel MCP server, free first in Parallel's
+  "fast" mode; signed in with the owner's Keychain key, which runs the better
+  "advanced" mode, for the hour after the free search reaches its limit; the
+  order changed 2026-12-25). The owner chose this on 2026-11-21: the app is for personal use,
   so licences do not narrow the choice. A probe that day returned direct image
   links with their pages and sizes in 1.4 s (anonymous mode: three Alamy stock
   previews, which the pick step rejects for watermarks). No watermarked picture
