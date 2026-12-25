@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { assert } from './testHelpers.js';
+import { recallSetPrefix } from '../../electron/recall/sets.js';
 import { deleteInterviewData } from '../../electron/interviewApp/deleteInterviewData.js';
 
 const id = letter => letter.repeat(64);
@@ -46,6 +47,9 @@ export default [
       await write(at('practice-question-history.json'), { version: 1, jobs: { a: { counts: { q: 1 } }, b: { counts: { q: 2 } } } });
       await write(at('interview-helper-qa/answer-edits.json'), { version: 1, entries: [{ scope: 'company', cardId: 'card-a' }, { scope: 'company', cardId: 'card-b' }] });
 
+      const [goneCard, keptCard] = ['a', 'b'].map(node => `${recallSetPrefix(node)}card-${node}`);
+      await write(at('interview-helper-qa/recall.json'), { version: 1, cards: { [goneCard]: { level: 1 }, [keptCard]: { level: 1 }, 'g-1': { level: 1 } } });
+
       await deleteInterviewData({ userDataPath: root, session: { id: 'a', data: data(id('1'), id('3')) },
         state: { sessions: [{ id: 'b', data: data(id('2'), id('4')) }] } });
 
@@ -55,6 +59,8 @@ export default [
       assert(Object.keys(history.jobs).join() === 'b', JSON.stringify(history));
       const edits = JSON.parse(await fs.promises.readFile(at('interview-helper-qa/answer-edits.json'), 'utf8'));
       assert(edits.entries.map(entry => entry.cardId).join() === 'card-b', JSON.stringify(edits));
+      const recall = JSON.parse(await fs.promises.readFile(at('interview-helper-qa/recall.json'), 'utf8'));
+      assert(Object.keys(recall.cards).join() === `${keptCard},g-1`, 'its rehearsal progress goes, that of others stays');
     } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
   } },
   { name: 'interview delete: career data General Q&A uses stays, and a listed interview is refused', async run() {

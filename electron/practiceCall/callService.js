@@ -19,7 +19,7 @@ import { createRecordingFiles } from './recordingFiles.js';
 import { GENERAL_COUNTS_KEY } from './questionHistory.js';
 import { createSavedInterviewStore, isSavedInterviewId } from './savedInterviews.js';
 import { DEFAULT_CALL_THRESHOLDS } from '../interviewPracticeCallEngine.js';
-import { RECALL_THRESHOLDS, draftRecallAnswer, recallCallPlan } from '../recall/interviewer.js';
+import { RECALL_THRESHOLDS, draftRecallAnswer, recallCallPlan, recallCompany } from '../recall/interviewer.js';
 import { recallReviewer } from '../recall/review.js';
 import { INTERVIEW_QA_STAGE_PROFILES } from '../ipc/careerWritingCore.js';
 import { padLanguageNames, padLanguageKey } from '../../src/practice-call/padLanguages.js';
@@ -273,8 +273,6 @@ const ENGINE_NOTICES = Object.freeze({
   // The candidate's voice could not say a sent message, twice: nobody heard it (it stays in the chat history).
   'candidate-voice-failed': "Your audio didn't go through. Send your message again.",
 });
-/** Every recall interview is filed under this id: it belongs to no job. */
-export const RECALL_NODE_ID = 'general-qa-recall';
 const RECALL_UNAVAILABLE = 'Recall practice is not available.';
 const recallReviewOf = items => recallReviewer(items, INTERVIEW_QA_STAGE_PROFILES['qa-recall-review']);
 const wordCountOf = text => String(text ?? '').trim().split(/\s+/u).filter(Boolean).length;
@@ -875,14 +873,14 @@ export function createPracticeCallService(deps = {}) {
   }
 
   /**
-   * A recall interview (electron/recall/): the person's own saved answers, with no job, company or prepared brief.
+   * A recall interview (electron/recall/): the person's own saved answers, with no job or prepared brief.
    * `deps.recall` ({ load, finish, overrule, reviewText, draftText }) is off unless the app passes it in.
    */
   async function loadRecallPlan(recall) {
     if (typeof deps.recall?.load !== 'function') throw new Error(RECALL_UNAVAILABLE);
     const items = await deps.recall.load(recall);
     return {
-      recall: { items }, brief: { role: { title: '', company: '' } }, countsKey: null, candidateName: '',
+      recall: { items }, brief: { role: { title: '', company: recallCompany(items) } }, countsKey: null, candidateName: '',
       plan: items.map(item => ({ id: item.cardId, question: item.asked, answer: item.answer, timesAsked: 0, scope: 'foundation' })),
     };
   }
@@ -2805,7 +2803,9 @@ export function createPracticeCallService(deps = {}) {
   async function recallRetryArgs(callId) {
     const analysis = typeof callId === 'string' && callId ? await store.readAnalysis(callId) : null;
     const recall = analysis?.feedback?.kind === 'recall' ? await deps.recall?.retry?.(analysis.feedback) : null;
-    return recall ? { nodeId: RECALL_NODE_ID, recall } : null;
+    // Filed with the rehearsal it came from.
+    const nodeId = recall ? (await store.readRecord(callId))?.nodeId : null;
+    return nodeId ? { nodeId, recall } : null;
   }
 
   /** Each analysis step lands in debug.jsonl; failures and rejected reviews also go to the app log. */

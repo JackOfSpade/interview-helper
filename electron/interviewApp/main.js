@@ -15,7 +15,7 @@ import { createPracticeCallController, createReplayHandler } from '../practiceCa
 import { createPracticeAudioHelper, practiceAudioHelperPath } from '../interviewPracticeAudio.js';
 import { createMicrophoneAccess } from '../practiceCall/microphoneAccess.js';
 import { createRecallService, registerRecallHandlers } from '../recall/service.js';
-import { loadInterviewGeneralQa } from '../ipc/interviewQaProjection.js';
+import { createRecallSets } from '../recall/sets.js';
 import { getInterviewPracticeRegistry } from '../ipc/interviewPracticeRegistry.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport } from '../ipc/interviewClaudeTransport.js';
 import { claudeUsageLimit, recheckClaudeUsageAfterWake } from '../ipc/claudePause.js';
@@ -25,7 +25,7 @@ import { claudeTaskWorkerActivity, claudeTaskWorkerStatus, registerClaudePauseHa
 import { isRendererSensitivePath, registerRendererPrivateAppRoot } from '../utils/pathSafety.js';
 import { deleteInterviewData } from './deleteInterviewData.js';
 import { createQuitGate } from './quitGate.js';
-import { MAX_STATE_BYTES, createInterviewSessionStore, decodeInterviewStateFile, encodeInterviewStateFile, saveWindowStateNow } from './sessionStore.js';
+import { MAX_STATE_BYTES, createInterviewSessionStore, decodeInterviewStateFile, describeSessions, encodeInterviewStateFile, saveWindowStateNow } from './sessionStore.js';
 import { interviewAppDataRoots } from './dataRoots.js';
 import { migrateInterviewDataFromCanvas } from './migrateFromCanvas.js';
 import { createCareerFileConversionService, registerCareerConversionHandlers } from './careerFileConversion.js';
@@ -289,10 +289,9 @@ if (!app.requestSingleInstanceLock()) {
       const loaded = decodeInterviewStateFile(await fs.promises.readFile(result.filePaths[0], 'utf8'));
       await sessions.flush();
       const current = await sessions.load();
-      const count = list => `${list.length} interview${list.length === 1 ? '' : 's'}`;
       const answer = await dialog.showMessageBox(mainWindow, {
         type: 'warning', buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1,
-        message: `Replace the ${count(current.sessions)} in this window with the ${count(loaded.sessions)} in "${path.basename(result.filePaths[0])}"?`,
+        message: `Replace the ${describeSessions(current.sessions)} in this window with the ${describeSessions(loaded.sessions)} in "${path.basename(result.filePaths[0])}"?`,
         detail: 'The list as it is now is kept as a backup file in the app\'s data folder. Saved Q&A, career data and recordings are not touched.',
       });
       if (answer.response !== 0) return { cancelled: true };
@@ -301,7 +300,7 @@ if (!app.requestSingleInstanceLock()) {
       // The loaded file is now the current save: the next Save or Load starts there.
       await rememberSaveLocation(result.filePaths[0]);
       // The folder is this machine's setting; a file from elsewhere must not point it at a missing path.
-      return { state: await sessions.save({ ...loaded, appliedJobsFolder: current.appliedJobsFolder || loaded.appliedJobsFolder }) };
+      return { loaded: describeSessions(loaded.sessions), state: await sessions.save({ ...loaded, appliedJobsFolder: current.appliedJobsFolder || loaded.appliedJobsFolder }) };
     }));
     ipcMain.handle('interview-app:choose-career-files', guarded(async () => {
       const result = await dialog.showOpenDialog(mainWindow, {
@@ -373,8 +372,8 @@ if (!app.requestSingleInstanceLock()) {
       const practiceCandidateTagText = ({ prompt, signal } = {}) => reviewTransport.callRaw(prompt, {
         signal, task: 'practice-candidate-voice', claudeStage: 'practice-call-candidate-voice',
       });
-      // Recall practice: interviews on the person's own General Q&A answers.
-      const recall = createRecallService({ userDataPath: roots.data, loadGeneral: loadInterviewGeneralQa, callText: (prompt, options) => reviewTransport.callText(prompt, options) });
+      // Rehearsals: interviews on the person's own saved answers, from General Q&A and from any interview in the list.
+      const recall = createRecallService({ userDataPath: roots.data, loadSets: createRecallSets({ userDataPath: roots.data, listSessions: async () => (await sessions.load()).sessions }), callText: (prompt, options) => reviewTransport.callText(prompt, options) });
       registerRecallHandlers({ registerHandler: handleSafe, service: recall });
       const helperPath = practiceAudioHelperPath({ packaged: app.isPackaged, projectDir: app.getAppPath() || process.cwd() });
       // An earlier "Don't Allow" is cleared only for the installed app and its helper; a

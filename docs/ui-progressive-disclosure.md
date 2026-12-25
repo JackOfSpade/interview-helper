@@ -142,6 +142,15 @@ explanation paragraphs go (the company-set sharing note and the topics
 explanation become `title` tooltips on the headings). Empty-tab hints stay,
 shortened. The General Q&A line stays.
 
+## Rehearsal page (2026-12-24)
+
+- **No saved questions**: one sentence and `Open General Q&A`.
+- **Questions, none picked**: the question sets only. General Q&A is open, the
+  interviews are closed. `Pick for me` is drawn while it would change the picks.
+- **Some picked**: the second panel appears with `Start rehearsal` on top, then
+  the picked questions. `Pick all` on a set only when all of it still fits.
+- **Past rehearsals**: listed in that panel once there are any.
+
 ## Unchanged
 
 Data, IPC, saving, run/recovery logic, bug-report event capture (buttons keep

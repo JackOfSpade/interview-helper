@@ -7,8 +7,10 @@ export const PART_RESULTS = Object.freeze(['self', 'partly', 'reminded', 'wand',
 export const READY_LEVEL = 3;
 export const MAX_LEVEL = 4;
 const INTERVAL_DAYS = Object.freeze([1, 1, 2, 4, 7]);
-/** Questions in one interview: short enough that the feedback comes while the answers are still in mind. */
+/** Questions the app picks for one interview: short enough that the feedback comes while the answers are still in mind. */
 export const SESSION_QUESTIONS = 4;
+/** The most a person can pick for one: what one review can mark (RECALL_REVIEW_SCHEMA). */
+export const MAX_QUESTIONS = 8;
 const FEWEST_QUESTIONS = 3;
 
 const pad = value => String(value).padStart(2, '0');
@@ -91,14 +93,11 @@ export function buildSession({ cards, records = {}, today }) {
   const due = learned.filter(card => dueOf(card) <= today).sort(byNeed);
   const fresh = cards.filter(card => levelOf(card) === 0);
   const picked = [...due, ...fresh].slice(0, SESSION_QUESTIONS);
-  const ahead = !picked.length;
   const early = learned.filter(card => !picked.includes(card)).sort((left, right) => levelOf(left) - levelOf(right) || byNeed(left, right));
   picked.push(...early.slice(0, Math.max(0, FEWEST_QUESTIONS - picked.length)));
   return {
     turns: spreadSimilar(picked).map(card => ({ cardId: card.id, prepare: prepareFor(recordOf(card)) })),
-    due: due.length, fresh: fresh.length, ahead,
-    ready: cards.filter(card => levelOf(card) >= READY_LEVEL).length, total: cards.length,
-    nextDue: learned.map(dueOf).filter(day => day > today).sort()[0] || null,
+    due: due.length, fresh: fresh.length,
   };
 }
 

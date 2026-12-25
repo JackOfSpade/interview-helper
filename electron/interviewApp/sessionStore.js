@@ -11,7 +11,16 @@ const INTERVIEW_SESSIONS_VERSION = 1;
 // The only limit on the list: past it a save fails with a message. The list is never shortened to fit.
 export const MAX_STATE_BYTES = 4 * 1024 * 1024;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,160}$/u;
-const DATA_KEY = /^(?:interviewHelper[A-Za-z]{1,60}|practiceSteering)$/u;
+const DATA_KEY = /^(?:interviewHelper[A-Za-z]{1,60}|practiceSteering|rehearsalPicks|rehearsalSources)$/u;
+/** What an entry of the list is when it is not an interview: a rehearsal of saved answers. */
+export const REHEARSAL_KIND = 'rehearsal';
+/** How many of each a list holds, in words: "2 interviews and 1 rehearsal". */
+export function describeSessions(sessions) {
+  const rehearsals = sessions.filter(session => session.kind === REHEARSAL_KIND).length;
+  const interviews = sessions.length - rehearsals;
+  const count = (number, name) => `${number} ${name}${number === 1 ? '' : 's'}`;
+  return [interviews || !rehearsals ? count(interviews, 'interview') : '', rehearsals ? count(rehearsals, 'rehearsal') : ''].filter(Boolean).join(' and ');
+}
 
 const isRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value, limit) => (typeof value === 'string' && value.length <= limit ? value : '');
@@ -44,6 +53,7 @@ function normalizeSession(value) {
   if (!isRecord(value) || !SESSION_ID.test(value.id || '')) return null;
   return {
     id: value.id,
+    ...(value.kind === REHEARSAL_KIND ? { kind: REHEARSAL_KIND } : {}),
     title: text(value.title, 200).trim(),
     createdAt: Number.isFinite(value.createdAt) ? value.createdAt : 0,
     data: interviewSessionData(value.data),

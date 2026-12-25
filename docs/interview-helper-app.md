@@ -298,10 +298,15 @@ arrow keys move through it) beside the selected card in full, with Edit,
 Delete, Add card and Clear all. Card components shared with the interview panel
 are in `src/components/QaCards.jsx`.
 
-**Practise from memory (2026-12-23, owner's request).** The same page starts a
-recall interview on the saved answers: the interviewer holds them, asks about
-what you left out without saying so, and the feedback is about what you
-remembered. See [recall-practice.md](recall-practice.md).
+**Rehearsals (2026-12-23, own page 2026-12-24, owner's request).** "New
+rehearsal", under "New interview" in the sidebar, adds an entry with its own page
+(`src/interview-app/RehearsalPanel.jsx`): pick up to 8 answered questions from
+General Q&A, from any interview, or a mix, and say the answers from memory in a
+recall interview. The interviewer holds the saved answers, asks about what you
+left out without saying so, and the feedback is about what you remembered. See
+[recall-practice.md](recall-practice.md).
+
+The General set:
 
 - **One set for every interview** (`interview-helper-qa/foundation.json`, internal
   scope `foundation`), not part of any interview: deleting an interview never

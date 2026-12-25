@@ -1,6 +1,6 @@
 /**
  * Removes everything saved for a deleted interview: its practice calls, saved practice
- * interviews, practice counts, Q&A, research, answer sets, job listing and career data.
+ * interviews, practice counts, Q&A with its rehearsal progress, research, answer sets, job listing and career data.
  * What a listed interview or General Q&A still uses is kept.
  */
 import fs from 'node:fs';
@@ -8,6 +8,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { atomicWriteFile } from '../utils/atomicWrite.js';
 import { deleteInterviewQa, interviewQaStoreKey } from '../ipc/interviewQaStore.js';
+import { recallSetPrefix } from '../recall/sets.js';
+import { removeRecall } from '../recall/store.js';
 import { createQuestionHistory } from '../practiceCall/questionHistory.js';
 
 const HASH = /^[a-f0-9]{64}$/u;
@@ -143,4 +145,9 @@ export async function deleteInterviewData({ userDataPath, session, state }) {
 
   await removeListings(userDataPath, new Set([...gone.artifacts].filter(id => !kept.artifacts.has(id))));
   await removeCareerData(userDataPath, new Set([...gone.snapshots].filter(id => !kept.snapshots.has(id))), kept.snapshots);
+  // Last: a damaged progress file fails here, with everything else already gone.
+  if (!keys.includes(key)) {
+    const prefix = recallSetPrefix(key);
+    await removeRecall({ userDataPath }, cardId => cardId.startsWith(prefix));
+  }
 }

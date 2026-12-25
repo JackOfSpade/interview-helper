@@ -334,8 +334,16 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     return file ? readJsonIfPresent(fs, file) : null;
   }
 
+  /** A rehearsal's line in the list: how many questions it had and, once reviewed, how many parts were said without help. */
+  function recallSummary(record, analysis) {
+    if (!Array.isArray(record?.recall?.items)) return {};
+    const parts = analysis?.feedback?.kind === 'recall' ? analysis.feedback.questions.filter(question => question.reached && question.answered).flatMap(question => question.parts) : [];
+    return { recall: { questions: record.recall.items.length, ...(parts.length ? { parts: parts.length, own: parts.filter(part => part.result === 'self').length } : {}) } };
+  }
+
   function summarize(callId, record, analysis) {
     return {
+      ...recallSummary(record, analysis),
       callId,
       startedAt: typeof record?.startedAt === 'number' ? record.startedAt : null,
       durationMs: typeof record?.durationMs === 'number' ? record.durationMs : 0,

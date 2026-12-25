@@ -7,7 +7,7 @@ import { wrapUntrustedText } from '../ipc/promptSafety.js';
 import { activeClock } from '../practiceCall/analysis/activeTime.js';
 import { prosodyByEntry } from '../practiceCall/audio/callMetrics.js';
 import { holdsWords } from './plan.js';
-import { PART_RESULTS } from './schedule.js';
+import { MAX_QUESTIONS, PART_RESULTS } from './schedule.js';
 
 export const RECALL_REVIEW_STAGE = 'qa-recall-review';
 const NONE = -1;
@@ -30,7 +30,7 @@ export const RECALL_REVIEW_SCHEMA = Object.freeze(object({
     }), 6),
     wrong: list(object({ said: string(120), correct: string(120), turn: { type: 'integer', minimum: 0 }, fixed: { type: 'boolean' } }), 6),
     order: string(LINE), recited: string(LINE),
-  }), 8),
+  }), MAX_QUESTIONS),
   delivery: object({ summary: string(700), pace: string(LINE), pauses: string(LINE), fillers: string(LINE), fillerCount: { type: 'integer', minimum: 0 } }),
   moments: list(object({ turnIndex: { type: 'integer', minimum: 0 }, label: string(200), quote: string(200), kind: { type: 'string', enum: ['moment', 'filler'] } }), 30),
 }));

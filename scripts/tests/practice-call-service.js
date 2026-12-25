@@ -958,7 +958,7 @@ function recallHarness(tmp, overrides = {}) {
   } });
   return { deps, seen, service: createPracticeCallService(deps) };
 }
-const RECALL_ARGS = Object.freeze({ nodeId: 'general-qa-recall', recall: { cardIds: ['g1'] } });
+const RECALL_ARGS = Object.freeze({ nodeId: 'rehearsal-1', recall: { cardIds: ['g1'] } });
 
 test('a recall interview needs no job, is planned in code, and is reviewed on what was remembered', async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-recall-'));
@@ -983,7 +983,7 @@ test('a recall interview needs no job, is planned in code, and is reviewed on wh
   assert.deepEqual(await service.overruleRecall('call-1', { question: 0, part: 1 }), {});
   assert.deepEqual(seen.overrule, [{ callId: 'call-1', question: 0, part: 1 }]);
   assert.equal((await deps.store.readAnalysis('call-1')).feedback.changed, true);
-  assert.deepEqual(await service.recallRetryArgs('call-1'), { nodeId: 'general-qa-recall', recall: { cardIds: ['g1'] } });
+  assert.deepEqual(await service.recallRetryArgs('call-1'), { nodeId: 'rehearsal-1', recall: { cardIds: ['g1'] } });
 });
 
 test('feedback of a recall interview is kept when its progress cannot be saved', async () => {

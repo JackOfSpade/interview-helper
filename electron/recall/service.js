@@ -1,10 +1,10 @@
-/** Recall practice for the General Q&A: what the next interview asks, and what each one did to the progress. */
+/** Recall practice of the saved answers: what can be asked, what the picked questions are asked as, and what each interview did to the progress. */
 import { answerHash } from '../ipc/interviewQaProjection.js';
-import { generateRecallPlan } from './plan.js';
-import { READY_LEVEL, SESSION_QUESTIONS, advance, buildSession, dayOf, judgeAttempt, saysSomethingElse } from './schedule.js';
+import { generateRecallPlan, sentencesOf } from './plan.js';
+import { MAX_QUESTIONS, READY_LEVEL, advance, buildSession, dayOf, emptyRecord, judgeAttempt, prepareFor, saysSomethingElse, spreadSimilar } from './schedule.js';
 import { MAX_ATTEMPTS, loadRecall, recordOf, updateRecall } from './store.js';
 
-const CARD_ID = /^[A-Za-z0-9_-]{1,80}$/u;
+const CARD_ID = /^[A-Za-z0-9_-]{1,120}$/u;
 const invalid = () => new TypeError('Recall practice got an invalid request.');
 const plainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const cardArgs = args => { if (!plainObject(args) || Object.keys(args).length !== 1 || typeof args.cardId !== 'string' || !CARD_ID.test(args.cardId)) throw invalid(); };
@@ -13,7 +13,7 @@ const noArgs = args => { if (!plainObject(args) || Object.keys(args).length) thr
 /** The card ids of a recall call's start request, checked. */
 export function recallCardIds(recall) {
   const ids = plainObject(recall) ? recall.cardIds : null;
-  if (!Array.isArray(ids) || !ids.length || ids.length > SESSION_QUESTIONS || new Set(ids).size !== ids.length || !ids.every(id => typeof id === 'string' && CARD_ID.test(id))) throw invalid();
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_QUESTIONS || new Set(ids).size !== ids.length || !ids.every(id => typeof id === 'string' && CARD_ID.test(id))) throw invalid();
   return ids;
 }
 
@@ -21,27 +21,55 @@ export function recallCardIds(recall) {
 export const missedQuestions = feedback => (Array.isArray(feedback?.questions) ? feedback.questions : [])
   .filter(question => question.parts.some(part => part.result !== 'self') || question.wrong.some(item => !item.dismissed));
 
-export function createRecallService({ userDataPath, loadGeneral, callText, now = () => Date.now() }) {
+/** `loadSets()`: every set of saved cards, General first (sets.js). */
+export function createRecallService({ userDataPath, loadSets, callText, now = () => Date.now() }) {
   const at = { userDataPath };
   const planning = new Map();
-  const answeredCards = async () => (await loadGeneral({ userDataPath })).cards.filter(card => typeof card.answer === 'string' && card.answer.trim());
+  const answered = cards => cards.filter(card => typeof card.answer === 'string' && card.answer.trim());
+  const answeredCards = async () => (await loadSets()).flatMap(set => answered(set.cards).map(card => ({ ...card, company: set.company })));
   const upToDate = (record, card) => (record?.plan?.answerHash === answerHash(card.answer) && record.plan.question === card.question ? record.plan : null);
   /** The record to go by today: once the answer was rewritten, the old progress was for another answer, so it is read again and is no longer ready. */
   const current = (record, card) => {
     if (!record?.attempts.length) return record;
-    const rewritten = record.rewritten || (!upToDate(record, card) && !!record.plan && saysSomethingElse(record.plan.parts.map(part => part.text).join(' '), card.answer));
+    const changed = !upToDate(record, card) && !!record.plan && record.plan.answerHash !== answerHash(card.answer)
+      // Parts are kept without their list markers, so the answer is compared without them too.
+      && saysSomethingElse(record.plan.parts.map(part => part.text).join(' '), sentencesOf(card.answer).join(' '));
+    // A job's cards are numbered from one again when its set is written anew, so another question can come under the same id.
+    if (changed && record.plan.question !== card.question) return { ...emptyRecord(), plan: null, attempts: [] };
+    const rewritten = record.rewritten || changed;
     return rewritten ? { ...record, rewritten: true, level: Math.min(record.level, READY_LEVEL - 1), due: null } : record;
   };
+  /** False when the card is not the one that was asked: another question with another answer has come under its id. */
+  const sameCard = (asked, card) => asked.question === card.question || !saysSomethingElse(asked.answer, card.answer);
   const view = record => ({ level: record.level, due: record.due, ready: record.level >= READY_LEVEL });
 
-  async function session() {
-    const [cards, state] = await Promise.all([answeredCards(), loadRecall(at)]);
-    const records = Object.fromEntries(cards.filter(card => state.cards[card.id]).map(card => [card.id, current(state.cards[card.id], card)]));
+  const recordsOf = (cards, state) => Object.fromEntries(cards.filter(card => state.cards[card.id]).map(card => [card.id, current(state.cards[card.id], card)]));
+
+  /** Every question with a saved answer, set by set with where each one stands, and the few the app would pick today. */
+  async function questions() {
+    const [sets, state] = await Promise.all([loadSets(), loadRecall(at)]);
+    const cards = sets.flatMap(set => answered(set.cards));
+    const records = recordsOf(cards, state);
     const today = dayOf(now());
     return {
-      ...buildSession({ cards, records, today }), today, lastCallId: state.lastCallId,
-      progress: Object.fromEntries(cards.filter(card => records[card.id]?.level > 0).map(card => [card.id, view(records[card.id])])),
+      max: MAX_QUESTIONS, suggested: buildSession({ cards, records, today }).turns.map(turn => turn.cardId),
+      sets: sets.map(({ cards: own, ...set }) => ({
+        ...set, unanswered: own.length - answered(own).length,
+        questions: answered(own).map((card) => {
+          const { level, due, ready } = view(records[card.id] || emptyRecord());
+          return { id: card.id, question: card.question, answerKey: answerHash(card.answer), level, due, ready, dueNow: level > 0 && (!due || due <= today) };
+        }),
+      })),
     };
+  }
+
+  /** The picked questions in the order they are asked, answers about the same story apart, each with what to do before the call. */
+  async function turns(cardIds) {
+    const [all, state] = await Promise.all([answeredCards(), loadRecall(at)]);
+    const cards = recallCardIds({ cardIds }).map(id => all.find(card => card.id === id));
+    if (cards.includes(undefined)) throw new Error('A question you picked is gone or has no answer any more. Look over your questions and start again.');
+    const records = recordsOf(cards, state);
+    return { turns: spreadSimilar(cards).map(card => ({ cardId: card.id, prepare: prepareFor(records[card.id] || emptyRecord()) })) };
   }
 
   /** One card as an interview asks it. Its parts are made on first use, and again when its answer or question changed. */
@@ -59,9 +87,10 @@ export function createRecallService({ userDataPath, loadGeneral, callText, now =
         await updateRecall(at, (state) => { state.cards[id] = { ...current(recordOf(state, id), card), plan }; });
       }
       // On a later day the question comes in other words: readiness needs it, and so does an interview.
-      const reworded = (record?.level || 0) > 0 && record.levelDay !== dayOf(now());
-      const asked = reworded ? plan.wordings[(record?.attempts || []).filter(attempt => attempt.reworded).length % plan.wordings.length] : card.question;
-      return { cardId: id, question: card.question, asked, reworded, answer: card.answer, parts: plan.parts };
+      const before = current(record, card);
+      const reworded = (before?.level || 0) > 0 && before.levelDay !== dayOf(now());
+      const asked = reworded ? plan.wordings[(before.attempts || []).filter(attempt => attempt.reworded).length % plan.wordings.length] : card.question;
+      return { cardId: id, question: card.question, asked, reworded, answer: card.answer, parts: plan.parts, ...(card.company ? { company: card.company } : {}) };
     })().finally(() => planning.delete(id));
     planning.set(id, work);
     return work;
@@ -71,8 +100,8 @@ export function createRecallService({ userDataPath, loadGeneral, callText, now =
 
   /** The start request for another go at what a feedback says was missed, made ready so it starts at once. Null when nothing of it is left. */
   async function retry(feedback) {
-    const kept = new Set((await answeredCards()).map(card => card.id));
-    const recall = { cardIds: missedQuestions(feedback).map(question => question.cardId).filter(id => kept.has(id)) };
+    const cards = new Map((await answeredCards()).map(card => [card.id, card]));
+    const recall = { cardIds: missedQuestions(feedback).filter(question => cards.has(question.cardId) && sameCard(question, cards.get(question.cardId))).map(question => question.cardId) };
     if (!recall.cardIds.length) return null;
     await load(recall);
     return recall;
@@ -94,7 +123,7 @@ export function createRecallService({ userDataPath, loadGeneral, callText, now =
   async function finish({ callId, feedback, callAt }) {
     const held = Number.isFinite(new Date(callAt ?? NaN).getTime()) ? new Date(callAt).getTime() : now();
     return updateRecall(at, (state) => {
-      const questions = feedback.questions.map((question) => {
+      const marked = feedback.questions.map((question) => {
         // Never asked, or the call ended before a word was said: it says nothing about memory.
         if (!question.reached || !question.answered) return question;
         const record = recordOf(state, question.cardId);
@@ -112,8 +141,7 @@ export function createRecallService({ userDataPath, loadGeneral, callText, now =
         record.attempts = [...record.attempts, attempt].slice(-MAX_ATTEMPTS);
         return { ...question, progress };
       });
-      if (!Object.values(state.cards).some(record => record.attempts.some(attempt => attempt.callId !== callId && Date.parse(attempt.at) > held))) state.lastCallId = callId;
-      return { ...feedback, questions };
+      return { ...feedback, questions: marked };
     });
   }
 
@@ -144,10 +172,11 @@ export function createRecallService({ userDataPath, loadGeneral, callText, now =
     });
   }
 
-  return Object.freeze({ session, item, load, retry, finish, overrule });
+  return Object.freeze({ questions, turns, item, load, retry, finish, overrule });
 }
 
 export function registerRecallHandlers({ registerHandler, service }) {
-  registerHandler('recall-session', async (_event, args) => { noArgs(args); return service.session(); }, { validateArgs: noArgs });
+  registerHandler('recall-questions', async (_event, args) => { noArgs(args); return service.questions(); }, { validateArgs: noArgs });
+  registerHandler('recall-turns', async (_event, args) => { recallCardIds(args); return service.turns(args.cardIds); }, { validateArgs: recallCardIds });
   registerHandler('recall-item', async (_event, args) => { cardArgs(args); return service.item(args.cardId); }, { validateArgs: cardArgs });
 }

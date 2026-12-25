@@ -133,7 +133,7 @@ export function interviewRows(state, selectedIndex = null) {
       title: typeof session?.title === 'string' ? session.title.trim() : '',
       careerFiles: Array.isArray(data.interviewHelperCareerFilenames) ? data.interviewHelperCareerFilenames.filter(name => typeof name === 'string') : [],
       careerSnapshot: typeof data.interviewHelperCareerSnapshotId === 'string' && data.interviewHelperCareerSnapshotId.length > 0,
-      job: data.interviewHelperTypedJob ? `typed (${code(data.interviewHelperTypedJobKind) || 'unknown kind'})`
+      job: session?.kind === 'rehearsal' ? `rehearsal (${Array.isArray(data.rehearsalPicks) ? data.rehearsalPicks.length : 0} questions picked)` : data.interviewHelperTypedJob ? `typed (${code(data.interviewHelperTypedJobKind) || 'unknown kind'})`
         : data.interviewHelperApplicationBundle ? 'application folder'
           : data.interviewHelperJobUrl ? 'link only' : 'none',
       jobUrl: typeof data.interviewHelperJobUrl === 'string' ? data.interviewHelperJobUrl : '',

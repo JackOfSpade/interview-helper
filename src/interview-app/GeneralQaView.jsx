@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, FileText, MoreHorizontal, Plus, Redo2, Search, Undo2 } from 'lucide-react';
 import { ConfirmDialog, CardForm, ClearAll, UndoClear, PractisedCount, QaCard, buttonClass } from '../components/QaCards';
 import { careerChoices } from './sessions';
-import { RecallStart } from './RecallStart';
 import { CareerConversionList } from './CareerConversionList';
 import { PopoverMenu, menuItemClass } from './PopoverMenu';
 import { isPassThroughCareerName, planCareerConversionResults } from './careerConversionText';
@@ -451,7 +450,6 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
           {writtenFrom && <CareerChip choice={writtenFrom} prefix="Written from" />}
           {moreMenu}
         </div>
-        <RecallStart version={qa} disabled={readOnly || busy} />
         {careerStatus}
         {differentCareer && !running && <p role="note" className="flex flex-wrap items-center gap-2 text-xs text-white/60">These questions were written from different career data than the one selected.
           {canGenerate && <button id={REWRITE_NOTICE_ID} type="button" className={buttonClass} onClick={() => setConfirmingRewrite(true)}>Write again</button>}</p>}

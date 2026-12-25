@@ -321,7 +321,7 @@ test('a recall interview\u2019s feedback can be marked, and retried in a fresh w
   const { windows, invoke, calls, service } = await harness({ phase: 'replay' });
   const marked = [];
   service.overruleRecall = async (callId, change) => { marked.push([callId, change]); return {}; };
-  service.recallRetryArgs = async callId => (callId === 'call-7' ? { nodeId: 'general-qa-recall', recall: { cardIds: ['g1'] } } : null);
+  service.recallRetryArgs = async callId => (callId === 'call-7' ? { nodeId: 'rehearsal-1', recall: { cardIds: ['g1'] } } : null);
   await invoke('practice-call:open-replay', { nodeId: 'n1', callId: 'call-7' });
   const mark = 'practice-call-window:overrule-recall';
   assert.deepEqual(await invoke(mark, { question: 1, part: 2, wrong: 'x', extra: 1 }), {});

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bug, Library, Plus, Settings, Trash2 } from 'lucide-react';
+import { Bug, Library, Mic, Plus, Settings, Trash2 } from 'lucide-react';
 import './interviewApp.css';
 import { InterviewHelperPanel } from './InterviewHelperPanel';
 import { BugReportDialog } from './BugReportDialog';
@@ -11,18 +11,22 @@ import { ClaudePauseNotice } from '../components/ClaudePauseNotice';
 import { JobRunStatusSection } from '../components/ClaudeRunStatus';
 import { generateId } from '../utils/idGenerator';
 import { GeneralQaView } from './GeneralQaView';
-import { GENERAL_QA_VIEW, addInterview, interviewTitle, patchInterview, removeInterview, renameInterview } from './sessions';
+import { RehearsalPanel } from './RehearsalPanel';
+import { GENERAL_QA_VIEW, addInterview, addRehearsal, interviewTitle, isRehearsal, patchInterview, removeInterview, renameInterview } from './sessions';
 
 const EMPTY_STATE = Object.freeze({ version: 1, sessions: [], selectedId: null, appliedJobsFolder: null, generalCareer: null });
 // Every interview stays mounted (hidden when not selected) so one that is still
 // preparing keeps its running state while another is on screen.
-function InterviewHost({ session, visible, commit, appliedJobsFolder, onChooseAppliedJobsFolder, onOpenGeneral }) {
+function InterviewHost({ session, sessions, visible, commit, appliedJobsFolder, onChooseAppliedJobsFolder, onOpenGeneral }) {
   const { id } = session;
   const onPatch = useCallback((patch) => { commit(current => patchInterview(current, id, patch)); return true; }, [commit, id]);
+  const rehearsal = isRehearsal(session);
   return <div hidden={!visible} className={visible ? 'lg:flex lg:h-full lg:min-h-0 lg:flex-col' : ''}>
     <div className="shrink-0 px-4 pt-4">
-      <input id={`interview-name-${id}`} aria-label="Interview name" className="w-full max-w-2xl rounded-md border border-transparent bg-transparent px-1 py-0.5 text-xl font-semibold text-white placeholder:text-white/40 hover:border-white/10 focus:border-violet-300/50 focus:bg-white/[0.04] focus:outline-none" value={session.title} placeholder={interviewTitle({ ...session, title: '' })} onChange={event => commit(current => renameInterview(current, id, event.target.value))} /></div>
-    <div className="lg:min-h-0 lg:flex-1"><InterviewHelperPanel id={id} data={session.data} onPatch={onPatch} appliedJobsFolder={appliedJobsFolder} onChooseAppliedJobsFolder={onChooseAppliedJobsFolder} onOpenGeneral={onOpenGeneral} /></div>
+      <input id={`interview-name-${id}`} aria-label={rehearsal ? 'Rehearsal name' : 'Interview name'} className="w-full max-w-2xl rounded-md border border-transparent bg-transparent px-1 py-0.5 text-xl font-semibold text-white placeholder:text-white/40 hover:border-white/10 focus:border-violet-300/50 focus:bg-white/[0.04] focus:outline-none" value={session.title} placeholder={interviewTitle({ ...session, title: '' }, sessions)} onChange={event => commit(current => renameInterview(current, id, event.target.value))} /></div>
+    <div className="lg:min-h-0 lg:flex-1">{rehearsal
+      ? <RehearsalPanel id={id} data={session.data} sessions={sessions} visible={visible} onPatch={onPatch} onOpenGeneral={onOpenGeneral} />
+      : <InterviewHelperPanel id={id} data={session.data} onPatch={onPatch} appliedJobsFolder={appliedJobsFolder} onChooseAppliedJobsFolder={onChooseAppliedJobsFolder} onOpenGeneral={onOpenGeneral} />}</div>
   </div>;
 }
 
@@ -105,7 +109,7 @@ export default function InterviewHelperApp() {
       if (!result?.state) return;
       stateRef.current = { ...EMPTY_STATE, ...result.state };
       setState(stateRef.current);
-      setNotice(`Loaded ${result.state.sessions.length} interview${result.state.sessions.length === 1 ? '' : 's'} from the file. The list from before is kept as a backup in the app's data folder.`);
+      setNotice(`Loaded ${result.loaded} from the file. The list from before is kept as a backup in the app's data folder.`);
     } catch (error) { setNotice(error?.message || 'That file could not be loaded.'); }
   };
 
@@ -123,6 +127,7 @@ export default function InterviewHelperApp() {
   const changeGeneralCareer = useCallback(generalCareer => commit(current => ({ ...current, generalCareer })), [commit]);
 
   const newInterview = () => commit(current => addInterview(current, { id: generateId() }));
+  const newRehearsal = () => commit(current => addRehearsal(current, { id: generateId() }));
   const chooseFolder = useCallback(async () => {
     try {
       const folder = await window.interviewAppAPI.chooseAppliedJobsFolder();
@@ -135,15 +140,19 @@ export default function InterviewHelperApp() {
       await writeQueue.current;
       await window.interviewAppAPI.saveState(stateRef.current);
       await window.interviewAppAPI.deleteInterviewData?.({ id: session.id, data: session.data });
-    } catch { setNotice('The interview was removed, but its saved data could not all be deleted.'); }
+    } catch { setNotice(`The ${isRehearsal(session) ? 'rehearsal' : 'interview'} was removed, but its saved data could not all be deleted.`); }
+    // A rehearsal on screen may still list the questions that went with it.
+    window.dispatchEvent(new window.CustomEvent('interview-qa-changed', { detail: { nodeId: session.id } }));
   };
   const deleteInterview = async (session) => {
     if (deleting) return;
-    if (!window.confirm(`Delete "${interviewTitle(session)}" from this list? Its practice calls and feedback, saved Q&A, research, job listing and career data are permanently deleted. Anything another interview or General Q&A uses is kept.`)) return;
+    if (!window.confirm(isRehearsal(session)
+      ? `Delete "${interviewTitle(session, state.sessions)}" from this list? Its recordings and feedback are permanently deleted. Your saved answers, and how well you know each one, are kept.`
+      : `Delete "${interviewTitle(session, state.sessions)}" from this list? Its practice calls and feedback, saved Q&A, research, job listing and career data are permanently deleted. Anything another interview or General Q&A uses is kept.`)) return;
     setDeleting(session.id);
     try {
       if ((await window.electronAPI?.interviewCallRunning?.({ nodeId: session.id }))?.busy) {
-        setNotice('End the practice call for this interview before deleting it.');
+        setNotice(`End the call for this ${isRehearsal(session) ? 'rehearsal' : 'interview'} before deleting it.`);
         return;
       }
       // Stop anything still running for it before it leaves the list.
@@ -151,12 +160,19 @@ export default function InterviewHelperApp() {
       window.electronAPI?.cancelNodeTask?.(session.id, 'node-deleted');
       commit(current => removeInterview(current, session.id));
       await deleteInterviewFiles(session);
-    } catch { setNotice('That interview is still finishing a task. Try deleting it again in a moment.'); }
+    } catch { setNotice(`That ${isRehearsal(session) ? 'rehearsal' : 'interview'} is still finishing a task. Try deleting it again in a moment.`); }
     finally { setDeleting(null); }
   };
 
   if (status === 'loading') return <main role="status" className="min-h-screen bg-[#111018] p-4 text-sm text-violet-100">Loading your interviews…</main>;
   if (status === 'error') return <main role="alert" className="min-h-screen bg-[#111018] p-4 text-sm text-red-200">{notice || 'Interview Helper could not start in this window.'}</main>;
+
+  const interviews = state.sessions.filter(session => !isRehearsal(session));
+  const rehearsals = state.sessions.filter(isRehearsal);
+  const sessionRow = session => <li key={session.id} role="option" aria-selected={!generalSelected && session.id === selectedId} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-xs ${!generalSelected && session.id === selectedId ? 'bg-violet-500/20 text-white' : 'text-white/70 hover:bg-white/5'}`}>
+      <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => commit(current => ({ ...current, selectedId: session.id }))}>{interviewTitle(session, state.sessions)}</button>
+      <button type="button" aria-label={`Delete ${interviewTitle(session, state.sessions)}`} className="shrink-0 text-white/30 hover:text-red-300 disabled:opacity-40" onClick={() => deleteInterview(session)} disabled={deleting === session.id}><Trash2 size={13} /></button>
+    </li>;
 
   return <div className="flex h-full bg-[#111018] text-white">
     <aside className="flex w-60 shrink-0 flex-col border-r border-white/10 bg-[#16141c]" aria-label="Interviews">
@@ -165,15 +181,19 @@ export default function InterviewHelperApp() {
         <button type="button" aria-current={generalSelected ? 'page' : undefined} className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs ${generalSelected ? 'bg-violet-500/20 text-white' : 'text-white/70 hover:bg-white/5'}`} onClick={openGeneral}><Library size={13} aria-hidden="true" />General Q&A</button>
         <p className="px-2 pb-0 pt-3 text-[10px] font-semibold uppercase text-white/45">Interviews</p>
       </div>
-      <ul className="min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label="Interviews">
-        {state.sessions.map(session => <li key={session.id} role="option" aria-selected={!generalSelected && session.id === selectedId} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-xs ${!generalSelected && session.id === selectedId ? 'bg-violet-500/20 text-white' : 'text-white/70 hover:bg-white/5'}`}>
-          <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => commit(current => ({ ...current, selectedId: session.id }))}>{interviewTitle(session)}</button>
-          <button type="button" aria-label={`Delete ${interviewTitle(session)}`} className="shrink-0 text-white/30 hover:text-red-300 disabled:opacity-40" onClick={() => deleteInterview(session)} disabled={deleting === session.id}><Trash2 size={13} /></button>
-        </li>)}
-        {!state.sessions.length && <li className="p-2 text-xs text-white/50">No interviews yet.</li>}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+      <ul className="p-2" role="listbox" aria-label="Interviews">
+        {interviews.map(sessionRow)}
+        {!interviews.length && <li className="p-2 text-xs text-white/50">No interviews yet.</li>}
       </ul>
+      {rehearsals.length > 0 && <>
+        <p className="px-4 pt-1 text-[10px] font-semibold uppercase text-white/45">Rehearsals</p>
+        <ul className="p-2" role="listbox" aria-label="Rehearsals">{rehearsals.map(sessionRow)}</ul>
+      </>}
+      </div>
       <div className="space-y-1 border-t border-white/10 p-2">
         <button type="button" className="flex w-full items-center gap-1.5 rounded-md bg-violet-500/20 px-2 py-1.5 text-xs text-violet-100 hover:bg-violet-500/30" onClick={newInterview}><Plus size={13} />New interview</button>
+        <button type="button" className="flex w-full items-center gap-1.5 rounded-md bg-violet-500/20 px-2 py-1.5 text-xs text-violet-100 hover:bg-violet-500/30" title="Practise saying your saved answers from memory" onClick={newRehearsal}><Mic size={13} />New rehearsal</button>
         <button type="button" className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-white/60 hover:bg-white/5" onClick={() => setReportingBug(true)}><Bug size={13} />Report a bug…</button>
         <button type="button" className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-white/60 hover:bg-white/5" onClick={() => setSettingsOpen(true)}><Settings size={13} />Settings…</button>
         <TextSizeControl onError={setNotice} />
@@ -184,7 +204,7 @@ export default function InterviewHelperApp() {
       <div className="space-y-2 px-4 pt-3 empty:hidden"><ClaudePauseNotice /><AiModelNotices onError={setNotice} /><JobRunStatusSection /></div>
       <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
         <GeneralQaView sessions={state.sessions} generalCareer={state.generalCareer} onGeneralCareerChange={changeGeneralCareer} visible={generalSelected} titleOf={interviewTitle} />
-        {state.sessions.map(session => <InterviewHost key={session.id} session={session} visible={!generalSelected && session.id === selectedId} commit={commit} appliedJobsFolder={state.appliedJobsFolder} onChooseAppliedJobsFolder={chooseFolder} onOpenGeneral={openGeneral} />)}
+        {state.sessions.map(session => <InterviewHost key={session.id} session={session} sessions={state.sessions} visible={!generalSelected && session.id === selectedId} commit={commit} appliedJobsFolder={state.appliedJobsFolder} onChooseAppliedJobsFolder={chooseFolder} onOpenGeneral={openGeneral} />)}
         {!selected && !generalSelected && <div className="p-6 text-sm text-white/60"><p>Create an interview to get started, or import one you set up in Infinite Canvas.</p></div>}
       </div>
     </main>

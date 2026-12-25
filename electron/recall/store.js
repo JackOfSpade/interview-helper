@@ -1,4 +1,4 @@
-/** Recall practice progress: one file beside the General set, keyed by card id. It never changes a card. */
+/** Recall practice progress: one file beside the saved Q&A, keyed by card id (sets.js says how a job's cards are named). It never changes a card. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFile } from '../utils/atomicWrite.js';
@@ -27,13 +27,12 @@ async function read(userDataPath) {
     const stat = await fs.promises.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES) throw new Error('Your recall practice progress file is unsafe to read.');
     text = await fs.promises.readFile(file, 'utf8');
-  } catch (error) { if (error?.code === 'ENOENT') return { file, state: { version: 1, lastCallId: null, cards: {} } }; throw error; }
+  } catch (error) { if (error?.code === 'ENOENT') return { file, state: { version: 1, cards: {} } }; throw error; }
   let parsed;
   // Unreadable progress is reported, never replaced by an empty file.
   try { parsed = JSON.parse(text); } catch { throw new Error('Your recall practice progress file is damaged.'); }
   if (parsed?.version !== 1 || !isObject(parsed.cards)) throw new Error('Your recall practice progress file is damaged.');
-  const lastCallId = typeof parsed.lastCallId === 'string' ? parsed.lastCallId : null;
-  return { file, state: { version: 1, lastCallId, cards: Object.fromEntries(Object.entries(parsed.cards).filter(([, value]) => isObject(value)).map(([id, value]) => [id, readRecord(value)])) } };
+  return { file, state: { version: 1, cards: Object.fromEntries(Object.entries(parsed.cards).filter(([, value]) => isObject(value)).map(([id, value]) => [id, readRecord(value)])) } };
 }
 
 export async function loadRecall({ userDataPath }) { return (await read(userDataPath)).state; }
@@ -46,6 +45,12 @@ export function updateRecall({ userDataPath }, change) {
     await atomicWriteFile(file, JSON.stringify(state));
     return result;
   });
+}
+
+/** Takes out the progress of the cards `isGone(cardId)` names: it holds the text of their answers. */
+export async function removeRecall({ userDataPath }, isGone) {
+  if (!Object.keys((await read(userDataPath)).state.cards).some(isGone)) return;
+  await updateRecall({ userDataPath }, (state) => { for (const id of Object.keys(state.cards)) if (isGone(id)) delete state.cards[id]; });
 }
 
 export const recordOf = (state, cardId) => { state.cards[cardId] ??= { ...emptyRecord(), plan: null, attempts: [] }; return state.cards[cardId]; };

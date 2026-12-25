@@ -212,9 +212,10 @@ const tests = [
       assert.equal((await api.generateGeneralQa({ snapshotId, runId: 'interview-general-1' })).args[0].replace, false, 'a missing replace is false');
       assert.equal((await api.generateGeneralQa({ snapshotId, runId: 'interview-general-1', replace: 'yes' })).args[0].replace, false, 'only the boolean true replaces');
       assert.deepEqual(pick(await api.cancelGeneralQa({ runId: 'interview-general-1', extra: 1 })), ['cancel-general-qa', { runId: 'interview-general-1' }]);
-      assert.deepEqual(pick(await api.recallSession({ nodeId: 'n' })), ['recall-session', {}]);
+      assert.deepEqual(pick(await api.recallQuestions({ nodeId: 'n' })), ['recall-questions', {}]);
+      assert.equal(JSON.stringify(pick(await api.recallTurns({ cardIds: ['g-1'], extra: 1 }))), JSON.stringify(['recall-turns', { cardIds: ['g-1'] }]));
       assert.deepEqual(pick(await api.recallItem({ cardId: 'g-1', extra: 1 })), ['recall-item', { cardId: 'g-1' }]);
-      assert.equal(JSON.stringify(pick(await api.startRecallCall({ cardIds: ['g-1'], nodeId: 'n' }))), JSON.stringify(['practice-call:start', { nodeId: 'general-qa-recall', recall: { cardIds: ['g-1'] } }]));
+      assert.equal(JSON.stringify(pick(await api.startRecallCall({ cardIds: ['g-1'], nodeId: 'n', extra: 1 }))), JSON.stringify(['practice-call:start', { nodeId: 'n', recall: { cardIds: ['g-1'] } }]));
     },
   },
   {

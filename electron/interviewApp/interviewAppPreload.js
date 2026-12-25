@@ -146,10 +146,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ...(typeof steering === 'string' ? { steering } : {}),
     ...(typeof repeatInterviewId === 'string' ? { repeatInterviewId } : {}),
   }),
-  // Recall practice of the General Q&A: what the next interview asks, one question as it will ask it, and the interview itself.
-  recallSession: () => ipcRenderer.invoke('recall-session', {}),
+  // Rehearsals: every saved question that has an answer, the picked ones in the order they are asked, one as it will be asked, and the interview itself.
+  recallQuestions: () => ipcRenderer.invoke('recall-questions', {}),
+  recallTurns: ({ cardIds }) => ipcRenderer.invoke('recall-turns', { cardIds }),
   recallItem: ({ cardId }) => ipcRenderer.invoke('recall-item', { cardId }),
-  startRecallCall: ({ cardIds }) => ipcRenderer.invoke('practice-call:start', { nodeId: 'general-qa-recall', recall: { cardIds } }),
+  startRecallCall: ({ nodeId, cardIds }) => ipcRenderer.invoke('practice-call:start', { nodeId, recall: { cardIds } }),
   interviewCallRunning: ({ nodeId }) => ipcRenderer.invoke('practice-call:interview-running', { nodeId }),
   listSavedPracticeInterviews: ({ nodeId }) => ipcRenderer.invoke('practice-call:list-saved', { nodeId }),
   removeSavedPracticeInterview: ({ nodeId, id }) => ipcRenderer.invoke('practice-call:remove-saved', { nodeId, id }),

@@ -1,8 +1,11 @@
-# Recall practice: learning the General Q&A answers
+# Recall practice (rehearsals): learning the saved answers
 
 The stage between "I just finished writing this answer" and a mock interview.
 Built 2026-12-23 at the owner's request, from two deep-research reports, a
-follow-up search and a design talk with the owner. General Q&A only.
+follow-up search and a design talk with the owner. On 2026-12-24, again at the
+owner's request, it moved from a button on the General Q&A page to **New
+rehearsal** in the sidebar, with a page of its own, and any interview's own
+questions can be asked as well.
 
 ## The design in one paragraph
 
@@ -43,10 +46,27 @@ pass mark and the number of follow-ups are choices, not findings.
 
 ## The call
 
-**Starting.** "Practise from memory" on the General Q&A page. Up to 4 answers:
-what is due first, then new ones; when that is fewer than 3, the weakest others
-join early. Answers about the same story are kept apart. New and rewritten
-answers are shown to read once; the rest go straight in.
+**Starting.** "New rehearsal", under "New interview" in the sidebar, adds an
+entry of its own to the list, under "Rehearsals". Its page has two panels:
+
+- *Questions*: General Q&A and each interview's Q&A as sets that open and close,
+  with a box per question, a search from 8 questions on, and where each answer
+  stands (To learn, Due, Back on a day, Ready). Questions without an answer and
+  technical topics cannot be picked: there is nothing to recall.
+- *This rehearsal*: Start, the picked questions, and the earlier calls of this
+  rehearsal with their feedback. It appears with the first pick.
+
+Any mix of up to 8 questions, which is what one review can mark. "Pick for me"
+picks up to 4: what is due first, then new ones; when that is fewer than 3, the
+weakest others join early. A rehearsal is named after the sets it asks from
+until it is given a name, and follows those interviews when they are renamed or
+deleted. Answers about the same story are kept apart. New and
+rewritten answers are shown to read once, which can be skipped; the rest go
+straight in.
+
+**The company.** When all the job questions belong to one company, the
+interviewer works there and the call is titled so. With several, it names none
+as its own and talks about each question's company while on it.
 
 **Parts.** `qa-recall-plan` splits an answer into parts made of its own
 sentences, each with a cue, a broad question and its exact details, and writes
@@ -59,7 +79,7 @@ naming the subject but never the content. A wrong detail is asked about once,
 neutrally. No praise, no coaching. If you cannot start, it gives you time or a
 place to start. Pauses are waited for longer than in a mock interview, and nobody
 cuts in. The plan is made in code, with one interviewer, no screens, no coding
-pad and no job. It is not counted as a mock interview.
+pad and no job listing. It is not counted as a mock interview.
 
 **The wand.** `qa-recall-wand` writes the whole answer, the rest of it, or the
 part a follow-up asks for, from the saved answer only.
@@ -105,19 +125,31 @@ answered changes nothing.
 
 | | |
 | --- | --- |
+| The sets that can be asked, and how a job's cards are named | `electron/recall/sets.js` |
 | Levels and what to ask next | `electron/recall/schedule.js` |
 | Splitting an answer | `electron/recall/plan.js` |
 | Interviewer rules, call plan, timings, wand | `electron/recall/interviewer.js` |
 | Marking | `electron/recall/review.js` |
 | Progress file | `interview-helper-qa/recall.json` (`electron/recall/store.js`) |
 | Loading, finishing, overruling, channels | `electron/recall/service.js` |
-| Start | `src/interview-app/RecallStart.jsx` |
+| Page, start | `src/interview-app/RehearsalPanel.jsx`, `RehearsalStart.jsx`, `rehearsalModel.js` |
+| The saved entry | a session with `kind: 'rehearsal'` (`sessions.js`, `sessionStore.js`) |
 | Feedback page | `src/practice-call/RecallFeedback.jsx` |
-| Tests | `scripts/tests/recall-practice.js`, and the call, window and render suites |
+| Tests | `scripts/tests/recall-practice.js`, `rehearsal-render.js`, and the call, window and render suites |
 
 `electron/practiceCall/callService.js` takes all of it as `deps.recall`, off
 unless `electron/interviewApp/main.js` passes it in. Recall calls are stored like
-other calls, under the id `general-qa-recall`.
+other calls, under the id of their rehearsal, and go when it is deleted; the
+progress stays.
+
+Progress belongs to the answer, not to the rehearsal, so two rehearsals with the
+same question share it. A General card is filed under its own id. A job's card id
+is unique only inside its set, so it is filed as `c-<set>-<card id>`; interviews
+for one posting share a set and so its progress, which is deleted with the last
+of them. Another question under an id that was used before starts from nothing.
+A pick is kept with its question and answer key, so an edit to either keeps it
+picked, while another question under its id does not come in its place; a retry
+checks the same.
 
 ## Checked and not checked (2026-12-23)
 
@@ -125,4 +157,4 @@ The plan, wand, review and interviewer were each run live on real answers with a
 made-up candidate, in text (results in `docs/ai-model-selection.md`). In four
 such interviews the interviewer never gave away a part or said it knew the
 answers. No spoken interview has been held yet, so the pause timings are
-untested. The review is a little generous with half-said parts.
+untested, and so are the company lines and interviews of more than four questions. The review is a little generous with half-said parts.

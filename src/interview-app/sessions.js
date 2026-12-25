@@ -2,6 +2,7 @@
 // One interview carries the same fields an Interview Helper node carried.
 
 import { INTERVIEW_RUN_ID_RE } from '../utils/interviewRunIdGrammar.js';
+import { sourcesLabel } from './rehearsalModel.js';
 
 /** `selectedId` value that shows the General Q&A page instead of an interview. */
 export const GENERAL_QA_VIEW = 'general-qa';
@@ -30,10 +31,15 @@ export function emptyInterviewData() {
   };
 }
 
-/** What the list shows: a name the user typed, else the chosen application, else a placeholder. */
-export function interviewTitle(session) {
+export const REHEARSAL_KIND = 'rehearsal';
+/** True for an entry that is a rehearsal of saved answers, not an interview. */
+export const isRehearsal = session => session?.kind === REHEARSAL_KIND;
+
+/** What the list shows: a name the user typed, else the chosen application or the sets a rehearsal asks from, else a placeholder. `sessions`: the whole list, which names a rehearsal's sets. */
+export function interviewTitle(session, sessions = []) {
   const typed = typeof session?.title === 'string' ? session.title.trim() : '';
   if (typed) return typed;
+  if (isRehearsal(session)) return sourcesLabel(session.data?.rehearsalSources, sessions, interviewTitle) || 'New rehearsal';
   const label = session?.data?.interviewHelperApplicationBundle?.label;
   return typeof label === 'string' && label.trim() ? label.trim() : 'New interview';
 }
@@ -41,6 +47,12 @@ export function interviewTitle(session) {
 export function addInterview(state, { id, now = Date.now(), data = null, title = '' }) {
   if (state.sessions.some(session => session.id === id)) return state;
   const session = { id, title, createdAt: now, data: { ...emptyInterviewData(), ...(data || {}) } };
+  return { ...state, sessions: [...state.sessions, session], selectedId: id };
+}
+
+export function addRehearsal(state, { id, now = Date.now() }) {
+  if (state.sessions.some(session => session.id === id)) return state;
+  const session = { id, kind: REHEARSAL_KIND, title: '', createdAt: now, data: { rehearsalPicks: [], rehearsalSources: [] } };
   return { ...state, sessions: [...state.sessions, session], selectedId: id };
 }
 

@@ -6,13 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createQuitGate } from '../../electron/interviewApp/quitGate.js';
 import { interviewAppDataRoots } from '../../electron/interviewApp/dataRoots.js';
-import { STATE_SAVED_NOW_CHANNEL, STATE_SAVE_NOW_CHANNEL, createInterviewSessionStore, decodeInterviewStateFile, encodeInterviewStateFile, normalizeInterviewSessionsState, saveWindowStateNow } from '../../electron/interviewApp/sessionStore.js';
+import { STATE_SAVED_NOW_CHANNEL, STATE_SAVE_NOW_CHANNEL, createInterviewSessionStore, decodeInterviewStateFile, describeSessions, encodeInterviewStateFile, normalizeInterviewSessionsState, saveWindowStateNow } from '../../electron/interviewApp/sessionStore.js';
 import { chosenAppliedJobsRoot, createApplicationFolderRegistry, listApplicationFolders } from '../../electron/ipc/interviewApplicationFolders.js';
 import {
   createCareerFileConversionService, createCareerFileReader, registerCareerConversionHandlers, validateConvertArgs,
 } from '../../electron/interviewApp/careerFileConversion.js';
 import { CAREER_CONVERSION_DIR } from '../../electron/ipc/careerFileToText.js';
-import { addInterview, emptyInterviewData, interviewTitle, patchInterview, removeInterview } from '../../src/interview-app/sessions.js';
+import { addInterview, addRehearsal, emptyInterviewData, interviewTitle, isRehearsal, patchInterview, removeInterview } from '../../src/interview-app/sessions.js';
 import { BUILD_TARGETS, buildTargetFromArgv, packagingLockPath, selectBuildTarget, signBundledHelpers } from '../build-macos.mjs';
 
 const repoFile = relative => new URL(`../../${relative}`, import.meta.url);
@@ -214,6 +214,12 @@ const tests = [
       const patched = patchInterview(result.state, 'node-5e19', { practiceSteering: 'final round' });
       assert.equal(patched.sessions[1].data.practiceSteering, 'final round');
       assert.equal(patchInterview(patched, 'missing', { x: 1 }), patched, 'a patch for a deleted interview changes nothing');
+      const rehearsalData = { rehearsalPicks: [{ id: 'g-1', question: 'Why?', answerKey: 'k' }], rehearsalSources: [{ id: 'general', nodeIds: [], company: '' }] };
+      const rehearsal = normalizeInterviewSessionsState(patchInterview(addRehearsal(patched, { id: 'r-1', now: 3 }), 'r-1', rehearsalData));
+      assert.deepEqual([rehearsal.selectedId, rehearsal.sessions.map(isRehearsal)], ['r-1', [false, false, true]], 'a rehearsal is still one once saved');
+      assert.deepEqual(rehearsal.sessions[2].data, rehearsalData);
+      assert.deepEqual([describeSessions(rehearsal.sessions), describeSessions(rehearsal.sessions.slice(2)), describeSessions([])], ['2 interviews and 1 rehearsal', '1 rehearsal', '0 interviews']);
+      assert.deepEqual([interviewTitle(rehearsal.sessions[2]), interviewTitle({ kind: 'rehearsal', data: {} })], ['General Q&A', 'New rehearsal']);
       const removed = removeInterview({ ...patched, selectedId: 'node-5e19' }, 'node-5e19');
       assert.deepEqual([removed.sessions.length, removed.selectedId], [1, 'here']);
     },

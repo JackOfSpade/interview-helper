@@ -1,6 +1,6 @@
 /** Pure prompt, turn-format and reply-stream helpers for the live practice-interview call. No I/O. */
 
-import { recallRunLines } from './recall/interviewer.js';
+import { recallCompany, recallRunLines } from './recall/interviewer.js';
 
 const READY_LINE = 'Reply only READY now.';
 
@@ -270,10 +270,10 @@ export function buildInterviewerInstructions({ persona, brief, plan, targetMinut
   // either is printed as it is, never looked up.
   const temperament = text(who.temperament);
   const hasProblems = settledPlan.problems.length > 0;
-  // A recall interview (electron/recall/) has rules of its own for the run of the call, and no company, job, screens or colleagues.
+  // A recall interview (electron/recall/) has rules of its own for the run of the call, and no job, screens or colleagues.
   const recallItems = Array.isArray(recall?.items) && recall.items.length ? recall.items : null;
   const lines = [
-    recallItems ? `You are ${who.name}${lead ? `, ${lead}` : ''}. You are holding a short first interview with a candidate.` : `You are ${who.name}${lead ? `, ${lead}` : ''}${text(who.team) ? ` on the ${text(who.team)} team` : ''} at ${company}. You are interviewing the candidate for the ${role} position at ${company}.`,
+    recallItems ? `You are ${who.name}${lead ? `, ${lead}` : ''}${recallCompany(recallItems) ? ` at ${recallCompany(recallItems)}` : ''}. You are holding a short first interview with a candidate.` : `You are ${who.name}${lead ? `, ${lead}` : ''}${text(who.team) ? ` on the ${text(who.team)} team` : ''} at ${company}. You are interviewing the candidate for the ${role} position at ${company}.`,
     'This is a live voice call and every reply you write is spoken aloud by a text-to-speech voice.',
     ...(voice ? [
       '',
@@ -304,7 +304,7 @@ export function buildInterviewerInstructions({ persona, brief, plan, targetMinut
     '- The first message of the call is [call connected]. It means the line just opened and the candidate is waiting: you speak first.',
     '- When that first message reads [call connected: the candidate is calling you back. …], you rang them a little earlier for this interview and did not get through (the note says whether it rang out or they declined, and how long ago), and they have now called you back: you have just picked up. Open the way a relaxed professional does: a warm hello, thanks for calling back, and at most half a sentence on the earlier call (that it is no trouble, or a light mention that you had tried them, if it rang out). If they declined, treat it as a bad moment and say nothing pointed. Never sound annoyed, never ask why they missed it, never lecture about punctuality. How long ago it was needs no mention; if you do mention it, say no more than the note says, and a moment ago means seconds. If they apologise or explain, wave it off in a few words. Then carry on with the opening exactly as below.',
     recallItems
-      ? '- Greet the candidate, say your name and your job title, and in a few words how the call will go: a few questions, taking their time over each. One light pleasantry at most, answered in a sentence, then go to the first planned question. Keep it to a few spoken sentences.'
+      ? `- Greet the candidate, say your name${recallCompany(recallItems) ? ', your job title and the company you are calling from' : ' and your job title'}, and in a few words how the call will go: a few questions, taking their time over each. One light pleasantry at most, answered in a sentence, then go to the first planned question. Keep it to a few spoken sentences.`
       : `- Greet the candidate, ${text(brief?.company) ? 'say your name, your job title and the company you are calling from (once, naturally, as people do when they open a call)' : 'say your name and your job title'}, and add one line on how the call will go and roughly how long it will take. Then ask one easy warm-up question of the kind people open a call with. Keep it to a few spoken sentences and do not start on the planned topics yet.`,
     '',
     ...(recallItems ? recallRunLines({ items: recallItems, close: CLOSE_LINE, nameLine: candidateNameLine(candidateName) }) : [
