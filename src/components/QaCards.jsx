@@ -15,9 +15,9 @@ export function PractisedCount({ count }) {
   return <span data-practised={n} title={n ? `Asked in ${n} practice call${n === 1 ? '' : 's'}` : 'Not asked in a practice call yet'} className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${n ? 'bg-emerald-500/20 text-emerald-100' : 'bg-white/10 text-white/50'}`}>Practised ×{n}</span>;
 }
 /** A small modal question: Escape or a click outside it calls `onClose`. */
-export function ConfirmDialog({ label, onClose, wide = false, children }) {
+export function ConfirmDialog({ label, onClose, children }) {
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
-    <div role="alertdialog" aria-modal="true" aria-label={label} className={`w-full ${wide ? 'max-w-xl' : 'max-w-sm'} space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl`}>{children}</div>
+    <div role="alertdialog" aria-modal="true" aria-label={label} className="w-full max-w-sm space-y-3 rounded-lg border border-white/15 bg-[#1b1924] p-4 text-xs shadow-2xl">{children}</div>
   </div>;
 }
 

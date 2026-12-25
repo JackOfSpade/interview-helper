@@ -1,7 +1,7 @@
 /** Recall practice of the saved answers: what can be asked, what the picked questions are asked as, and what each interview did to the progress. */
 import { answerHash } from '../ipc/interviewQaProjection.js';
 import { generateRecallPlan, isCurrentPlan, sentencesOf } from './plan.js';
-import { MAX_QUESTIONS, READY_LEVEL, advance, buildSession, dayOf, emptyRecord, essentialParts, judgeAttempt, prepareFor, saysSomethingElse, spreadSimilar } from './schedule.js';
+import { MAX_QUESTIONS, READY_LEVEL, advance, buildSession, dayOf, emptyRecord, essentialParts, judgeAttempt, saysSomethingElse, spreadSimilar } from './schedule.js';
 import { MAX_ATTEMPTS, loadRecall, recordOf, updateRecall } from './store.js';
 
 const CARD_ID = /^[A-Za-z0-9_-]{1,120}$/u;
@@ -63,13 +63,12 @@ export function createRecallService({ userDataPath, loadSets, callText, now = ()
     };
   }
 
-  /** The picked questions in the order they are asked, answers about the same story apart, each with what to do before the call. */
+  /** The picked questions in the order they are asked, answers about the same story apart. */
   async function turns(cardIds) {
-    const [all, state] = await Promise.all([answeredCards(), loadRecall(at)]);
+    const all = await answeredCards();
     const cards = recallCardIds({ cardIds }).map(id => all.find(card => card.id === id));
     if (cards.includes(undefined)) throw new Error('A question you picked is gone or has no answer any more. Look over your questions and start again.');
-    const records = recordsOf(cards, state);
-    return { turns: spreadSimilar(cards).map(card => ({ cardId: card.id, prepare: prepareFor(records[card.id] || emptyRecord()) })) };
+    return { turns: spreadSimilar(cards).map(card => ({ cardId: card.id })) };
   }
 
   /** One card as an interview asks it. Its parts are made on first use, and again when its answer or question changed. */
@@ -89,7 +88,7 @@ export function createRecallService({ userDataPath, loadSets, callText, now = ()
       const before = current(record, card);
       const reworded = (before?.level || 0) > 0 && before.levelDay !== dayOf(now());
       const asked = reworded ? plan.wordings[(before.attempts || []).filter(attempt => attempt.reworded).length % plan.wordings.length] : card.question;
-      return { cardId: id, question: card.question, asked, reworded, answer: card.answer, event: plan.event, parts: plan.parts, ...(card.company ? { company: card.company } : {}) };
+      return { cardId: id, question: card.question, asked, reworded, answer: card.answer, parts: plan.parts, ...(card.company ? { company: card.company } : {}) };
     })().finally(() => planning.delete(id));
     planning.set(id, work);
     return work;

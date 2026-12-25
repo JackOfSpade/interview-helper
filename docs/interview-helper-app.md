@@ -304,8 +304,8 @@ rehearsal", under "New interview" in the sidebar, adds an entry with its own pag
 General Q&A, from any interview, or a mix, and say the answers from memory in a
 recall interview. The interviewer, from a made-up company, asks only those
 questions and ends the call after the last answer; the feedback then opens and is
-about what you remembered. A new answer is read once, put away and replayed as it
-happened before the call (2026-12-25). See
+about what you remembered. Start goes straight to the call, with nothing to read
+first (2026-12-25). See
 [recall-practice.md](recall-practice.md).
 
 The General set:

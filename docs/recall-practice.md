@@ -11,16 +11,12 @@ questions can be asked as well.
 
 Someone who talks about their own past pictures the thing, not a text about it.
 Someone who learns a script or key points ends up picturing the page. So the
-saved answer settles *what* to say, and the person learns it by replaying what
-happened and describing that, in any words, side stories included.
+saved answer settles *what* to say, and the person learns it by describing what
+happened, in any words, side stories included.
 
-- **A new answer is read once and put away.** Then a screen with no text of the
-  answer gives untimed room to replay the event, and says to know the point and
-  the ending. An answer that is not about an event ("Why this company?") asks for
-  the real things behind it instead. The exact details are listed while reading,
-  since a scene does not carry numbers.
-- **An answer that mostly went missing gets the same replay**, with the answer a
-  click away. The list of cues shown before is gone.
+- **Nothing is shown before the call.** Start goes straight to the interview. The
+  steps that showed a new answer once, put it away and asked the person to replay
+  the event were removed the same day, at the owner's request.
 - **Only the essential parts count**: the point, what the person did, how it
   ended. A side detail may be left out, and a side story they come back from is
   no fault.
@@ -42,7 +38,7 @@ as a scene brought out more detail and a steadier telling (12 people, Nadel et a
 before did a little worse than no help (Dando et al. 2023). Not supported, so do
 not cite: that a script hides other memories of the same event, or that recalling
 first protects against errors read later. Treat this as a design to be judged by
-use, and easy to skip.
+use.
 
 ## The design in one paragraph
 
@@ -75,7 +71,7 @@ no help.
 | --- | --- |
 | The whole question every time | On prose, prompted and free recall taught equally well after a week, and free recall got more right during practice and was more enjoyable (Smith et al. 2016, *Applied Cognitive Psychology*). Practice transfers best when it matches the real task (Pan & Rickard 2018). |
 | Help comes only after you have tried | Try first, then add help, matched or beat fading cues in every condition tested, though on word pairs (Fiechter & Benjamin 2019). In a speech-practice tool, people who could freely peek at the script kept relying on it (ScriptFree, CHI 2020). |
-| A new answer is read once first; one that mostly went missing has its text a click away | Recall that mostly fails teaches little unless the answer follows (Rowland 2014). |
+| The feedback has the text of a missed part a click away | Recall that mostly fails teaches little unless the answer follows (Rowland 2014). |
 | One full recall on the first day is enough | Extra repetitions on day one stop mattering once there are spaced relearning days (Rawson & Dunlosky 2011, 2022; Vaughn et al. 2016). |
 | Ready after later days without help | In one language study, learners with two error-free sessions kept what they had learned two weeks later (Serfaty & Serrano 2024). |
 | Exact details are checked separately | Details of a story are forgotten faster than its gist (*Memory & Cognition*, 2022). |
@@ -101,9 +97,9 @@ Any mix of up to 8 questions, which is what one review can mark. "Pick for me"
 picks up to 4: what is due first, then new ones; when that is fewer than 3, the
 weakest others join early. A rehearsal is named after the sets it asks from
 until it is given a name, and follows those interviews when they are renamed or
-deleted. Answers about the same story are kept apart. New and
-rewritten answers are read once and then replayed, one that mostly went missing is
-replayed, and both can be skipped; the rest go straight in.
+deleted. Answers about the same story are kept apart. Start goes
+straight to the interview; a new or rewritten answer is first split into its parts,
+a short wait that can be cancelled.
 
 **The company.** `recallCompany` draws a made-up name and what that company does,
 once per call, and the call is titled so. The one exception: when the questions or
@@ -141,8 +137,7 @@ against the transcript, and code, not the AI, marks a part that the wand said.
 | Never said | |
 
 "I did say this" and "I had it right" overrule a mark, and can be undone. "Retry
-what I missed" starts a new interview with only those questions. It goes straight
-in: the feedback page has just led back to what was missed.
+what I missed" starts a new interview with only those questions.
 
 ## Progress (`electron/recall/schedule.js`)
 
@@ -209,5 +204,5 @@ text calls (full, thin, half-given and lost answers, silences, a repeat, a
 question back, two questions): it asked nothing of its own and ended after the last answer. Only two short spoken rehearsals have been held, so the pause timings are
 barely tested, and interviews of more than four questions are not. The review is a little generous with half-said parts.
 The 2026-12-25 redesign was run live in text on 15 saved answers and 6 made-up
-calls; the read and replay steps and the new feedback have only been render-tested,
-and nobody has held a rehearsal with them yet.
+calls; the new feedback has only been render-tested, and nobody has held a
+rehearsal with it yet.

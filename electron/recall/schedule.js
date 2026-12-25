@@ -86,7 +86,6 @@ export function spreadSimilar(cards) {
 /**
  * What the next interview asks: what is due, then new answers, up to SESSION_QUESTIONS; when that is too few for an
  * interview, the weakest other answers join early. `cards`: the answered cards in the person's order; `records` by card id.
- * `prepare` says what to do before the call: 'read' a new answer once and then replay it, or only 'replay' one that mostly went missing.
  */
 export function buildSession({ cards, records = {}, today }) {
   const recordOf = card => records[card.id] || emptyRecord();
@@ -100,15 +99,7 @@ export function buildSession({ cards, records = {}, today }) {
   const early = learned.filter(card => !picked.includes(card)).sort((left, right) => levelOf(left) - levelOf(right) || byNeed(left, right));
   picked.push(...early.slice(0, Math.max(0, FEWEST_QUESTIONS - picked.length)));
   return {
-    turns: spreadSimilar(picked).map(card => ({ cardId: card.id, prepare: prepareFor(recordOf(card)) })),
+    turns: spreadSimilar(picked).map(card => ({ cardId: card.id })),
     due: due.length, fresh: fresh.length,
   };
-}
-
-/** What to do with an answer before it is asked. */
-export function prepareFor(record) {
-  if (record?.rewritten) return 'read';
-  const last = record?.attempts?.at(-1);
-  if (last?.outcome === 'miss') return 'replay';
-  return !last && !record?.level ? 'read' : null;
 }

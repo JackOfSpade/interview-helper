@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { advance, buildSession, emptyRecord, judgeAttempt, prepareFor, saysSomethingElse } from '../../electron/recall/schedule.js';
+import { advance, buildSession, emptyRecord, judgeAttempt, saysSomethingElse } from '../../electron/recall/schedule.js';
 import { RECALL_THRESHOLDS, draftRecallAnswer, recallCallPlan, recallCompany, recallRunLines, recallWandPrompt } from '../../electron/recall/interviewer.js';
 import { checkRecallReview, recallReviewPrompt } from '../../electron/recall/review.js';
 import { createRecallService, missedQuestions, recallCardIds, registerRecallHandlers } from '../../electron/recall/service.js';
@@ -78,7 +78,7 @@ test('levels rise once a day, readiness needs speech and another wording, and a 
   assert.deepEqual(advance(emptyRecord(), { outcome: 'close', today: TODAY }), { level: 0, levelDay: null, due: null });
 });
 
-test('an interview asks what is due before new answers, at most four, and says what to go over first', () => {
+test('an interview asks what is due before new answers, at most four', () => {
   const cards = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, question: `Question ${id}`, answer: `Answer ${id}` }));
   const records = {
     f: { level: 1, levelDay: '2026-12-20', due: '2026-12-21', attempts: [{ outcome: 'pass' }] },
@@ -87,13 +87,11 @@ test('an interview asks what is due before new answers, at most four, and says w
   };
   const session = buildSession({ cards, records, today: TODAY });
   assert.deepEqual(session.turns.map(item => item.cardId).sort(), ['a', 'b', 'c', 'f']);
-  assert.deepEqual(Object.fromEntries(session.turns.map(item => [item.cardId, item.prepare])), { f: null, a: 'replay', b: 'read', c: 'read' });
   assert.deepEqual([session.due, session.fresh], [1, 4]);
   const ahead = buildSession({ cards: [cards[4]], records, today: TODAY });
-  assert.deepEqual(ahead.turns, [{ cardId: 'e', prepare: null }]);
+  assert.deepEqual(ahead.turns, [{ cardId: 'e' }]);
   const topped = buildSession({ cards: cards.slice(3), records: { ...records, d: { level: 3, due: '2026-12-28', attempts: [{ outcome: 'pass' }] } }, today: TODAY });
   assert.deepEqual([topped.turns.length, topped.due], [3, 1], 'one due answer alone is no interview');
-  assert.equal(prepareFor({ ...emptyRecord(), attempts: [{ outcome: 'close' }] }), null);
 });
 
 test('a plan keeps the person’s own sentences and refuses one that leaves some out', async () => {
@@ -222,8 +220,7 @@ test('a plan from before parts were told apart is made again and costs no progre
   const [item] = await service.load({ cardIds: ['c1'] });
   await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'self', 'self']) });
   await updateRecall({ userDataPath }, (state) => { const { plan } = state.cards.c1; delete plan.event; for (const part of plan.parts) delete part.essential; });
-  assert.deepEqual((await service.turns(['c1'])).turns, [{ cardId: 'c1', prepare: null }]);
-  assert.equal((await service.item('c1')).event, true);
+  assert.equal((await service.item('c1')).parts[0].essential, item.parts[0].essential);
   assert.equal(calls.length, 2);
   const [question] = (await service.questions()).sets[0].questions;
   assert.deepEqual([question.level, question.due], [1, '2026-12-24']);
@@ -234,7 +231,7 @@ test('a call moves its answers on once, and running its review again replaces th
   const [item] = await service.load({ cardIds: ['c1'] });
   const first = await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'missed', 'missed']) });
   assert.deepEqual(first.questions[0].progress, { outcome: 'miss', level: 0, due: null, ready: false });
-  assert.deepEqual(await service.turns(['c1']), { turns: [{ cardId: 'c1', prepare: 'replay' }] });
+  assert.deepEqual(await service.turns(['c1']), { turns: [{ cardId: 'c1' }] });
   const again = await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'self', 'self']) });
   assert.equal(again.questions[0].progress.level, 1);
   assert.equal((await loadRecall({ userDataPath })).cards.c1.attempts.length, 1);
@@ -254,19 +251,19 @@ test('a review run again days later counts for the day of its call, and not at a
   assert.equal((await service.questions()).sets[0].questions[0].level, 1);
 });
 
-test('an answer rewritten since it was practised is read again and is not ready; a fixed typo changes nothing', async () => {
+test('an answer rewritten since it was practised is due at once and is not ready; a fixed typo changes nothing', async () => {
   assert.equal(saysSomethingElse(ANSWER, ANSWER.replace('landed', 'landded')), false);
   assert.equal(saysSomethingElse(ANSWER, ANSWER.replace('2023', '2024')), true);
-  const { service, cards, clock } = await serviceWith();
+  const { service, cards, clock, userDataPath } = await serviceWith();
   const [item] = await service.load({ cardIds: ['c1'] });
   await service.finish({ callId: 'call-1', feedback: feedbackOf(item, ['self', 'self', 'self']) });
   cards[0] = { ...cards[0], answer: 'I built a scanner app. Staff used it daily. It replaced paper.' };
-  assert.equal((await service.turns(['c1'])).turns[0].prepare, 'read');
+  assert.deepEqual([(await service.questions()).sets[0].questions[0].dueNow, (await service.questions()).sets[0].questions[0].ready], [true, false]);
   const [next] = await service.load({ cardIds: ['c1'] });
-  assert.equal((await service.turns(['c1'])).turns[0].prepare, 'read', 'still, once its new parts are made');
+  assert.equal((await service.questions()).sets[0].questions[0].dueNow, true, 'still, once its new parts are made');
   clock.day = 24;
   await service.finish({ callId: 'call-2', feedback: feedbackOf(next, ['self', 'self', 'reminded']) });
-  assert.equal((await service.turns(['c1'])).turns[0].prepare, null);
+  assert.equal((await loadRecall({ userDataPath })).cards.c1.rewritten, undefined, 'practised as it is now');
 });
 
 test('a retry asks only what was missed and still exists', async () => {
@@ -340,7 +337,7 @@ test('a rehearsal can ask from General Q&A and any interview, and a card of a jo
   assert.deepEqual(listed.sets.map(set => [set.questions.length, set.unanswered]), [[1, 0], [1, 1]]);
   const picked = listed.sets.flatMap(set => set.questions.map(question => question.id));
   assert.deepEqual([...listed.suggested].sort(), [...picked].sort());
-  assert.deepEqual((await service.turns(picked)).turns.map(item => item.prepare), ['read', 'read']);
+  assert.deepEqual((await service.turns(picked)).turns.map(item => item.cardId).sort(), [...picked].sort());
   assert.deepEqual((await service.load({ cardIds: picked })).map(item => item.question).sort(), ['Tell me about yourself.', 'Why us?']);
   sessions.splice(0, 2);
   await assert.rejects(service.turns(picked), /is gone/u);
@@ -369,7 +366,6 @@ test('editing only the question, or a typo in a numbered answer, keeps the progr
   assert.equal(await level(), 1, 'still, once its parts are made again');
   cards[0] = { ...cards[0], question: 'What was hard?', answer: numbered.replace('landed', 'landded') };
   assert.equal(await level(), 1);
-  assert.equal((await service.turns(['c1'])).turns[0].prepare, null);
 });
 
 test('the interviewer is from a made-up company, unless the questions name the one they are about', () => {
