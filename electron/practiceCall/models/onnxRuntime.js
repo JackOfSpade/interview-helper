@@ -3,7 +3,7 @@
 
 let defaultOrtPromise = null;
 
-export function loadOrt(ort) {
+function loadOrt(ort) {
   if (ort) return Promise.resolve(ort);
   if (!defaultOrtPromise) defaultOrtPromise = import('onnxruntime-node');
   return defaultOrtPromise;
@@ -46,7 +46,6 @@ export function createSessionHandle({ modelPath, ort } = {}) {
   }
   return {
     get,
-    isClosed: () => closed,
     async close() {
       closed = true;
       const pending = sessionPromise;

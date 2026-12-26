@@ -13,6 +13,7 @@ import {
   buildMergedResearchText,
   readResearchResponse, RESEARCH_MAX_CHARS, RESEARCH_SOURCE_LABELS, RESEARCH_MODES, parseResearchProfile,
   effectiveResearchProfile, createResearchProfileRunStage, RESEARCH_PROFILE_MODELS, RESEARCH_PROFILE_EFFORTS,
+  createReplayRunStage, createResearchCall,
 } from './interview-live-prepare-harness.mjs';
 
 const SNAPSHOT_ID = 'a'.repeat(64);
@@ -737,4 +738,47 @@ test('a live run into an output directory that already holds transcripts is refu
     await assert.rejects(runHarness(args), error => error?.code === 'LIVE_OUTPUT_HAS_TRANSCRIPTS');
     assert.equal(fs.writeFileSync, before, 'the write guard must not stay installed after the refusal');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+/** A saved run's transcripts, read the way the harness reads them from --out. */
+function savedRun(files) {
+  return async file => {
+    const name = path.basename(file);
+    if (!(name in files)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return files[name];
+  };
+}
+
+test('a replay answers research from the saved run without the SDK, on the same numbering as later stages', async () => {
+  const io = fakeTranscripts();
+  const recorder = createCallRecorder({ save: io.save, append: io.append, now: () => 0 });
+  let current = null;
+  const stage = createMeasuredRunStage({
+    runStage: createReplayRunStage({ output: '/saved', readFile: savedRun({ '001.response.txt': 'saved research', '002.response.txt': 'saved brief' }) }),
+    recorder, currentCall: () => current,
+  });
+  const validated = [];
+  for (const research of RESEARCH_MODES.filter(mode => mode !== 'merged')) {
+    const call = await createResearchCall({
+      transport: 'replay', research, profile: { model: 'sonnet', effort: 'high' }, recorder, replayStage: stage,
+      beginCall: ({ task, stage: name }) => { current = { task, stage: name, attempts: 0 }; return current; },
+      loadSdkStage: () => { throw new Error('a replay must not load the SDK'); },
+    });
+    assert.equal(typeof call, 'function', research);
+  }
+  const call = await createResearchCall({
+    transport: 'replay', research: 'native', profile: { model: 'sonnet', effort: 'high' }, recorder, replayStage: stage,
+    beginCall: ({ task, stage: name }) => { current = { task, stage: name, attempts: 0 }; return current; },
+  });
+  assert.equal(await call('research prompt', { task: 'interview-brief-research', responseValidator: text => validated.push(text) }), 'saved research');
+  assert.deepEqual(validated, ['saved research']);
+  current = { task: 'interview-brief', stage: 'qa-brief', attempts: 0 };
+  assert.equal((await stage({ text: 'brief prompt' })).text, 'saved brief', 'the next stage reads the next file');
+  assert.deepEqual(recorder.calls.map(record => [record.number, record.task]), [['001', 'interview-brief-research'], ['002', 'interview-brief']]);
+});
+
+test('a replayed attempt that failed in the saved run fails the same way, and an unsaved one is named', async () => {
+  const replay = createReplayRunStage({ output: '/saved', readFile: savedRun({ '001.error.txt': 'CLAUDE_TIMEOUT\nClaude Code timed out.\n' }) });
+  await assert.rejects(replay({ callNumber: '001' }), { code: 'CLAUDE_TIMEOUT', message: 'Claude Code timed out.' });
+  await assert.rejects(replay({ callNumber: '002' }), { code: 'REPLAY_RESPONSE_MISSING', message: /002\.response\.txt/u });
 });

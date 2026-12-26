@@ -75,16 +75,15 @@ const taskSteps = task => (Array.isArray(task.steps) ? task.steps : []).slice(-T
 function taskLiveCounts(task) {
   const countOf = (value, words) => Number.isSafeInteger(value) && value > 0 ? `${value.toLocaleString('en-US')} ${words}` : '';
   return [
-    Number.isSafeInteger(task.rejections) && task.rejections > 0 ? `${task.rejections} rejected` : '',
-    Number.isSafeInteger(task.maxTurns) ? `Web research turn ${task.toolTurns || 0} of ${task.maxTurns}` : countOf(task.toolTurns, 'tool turns'),
+    countOf(task.toolTurns, 'tool turns'),
   ].filter(Boolean);
 }
 
 function deriveTaskInner({ activity, requestId }) {
   const snapshot = object(activity), task = object(object(snapshot.tasks)[requestId]);
-  const blocked = snapshot.paused === true || Boolean(snapshot.usageLimit);
-  const pausedHeadline = snapshot.usageLimit ? 'Paused until Claude usage resets' : 'Paused until Claude is available';
-  const base = { steps: [], tone: 'working', contextLabel: '', summary: '', detail: '', since: null, startedAt: null, lastHeard: null, action: null, actionLabel: null };
+  const blocked = Boolean(snapshot.usageLimit);
+  const pausedHeadline = 'Paused until Claude usage resets';
+  const base = { steps: [], tone: 'working', contextLabel: '', summary: '', detail: '', since: null, startedAt: null, lastHeard: null };
   if (!task.state) {
     return { ...base, kind: 'claude-queued', tone: blocked ? 'attention' : 'working',
       headline: blocked ? pausedHeadline : 'Waiting for Claude to pick this up' };
@@ -100,8 +99,8 @@ function deriveTaskInner({ activity, requestId }) {
   const shared = { ...base, steps, contextLabel, summary, since: time(task.phaseStartedAt), startedAt: time(task.firstStartedAt) };
   const heldKeys = Array.isArray(snapshot.held) ? snapshot.held : [];
   const held = heldKeys.includes(requestId) || (task.nodeId && heldKeys.includes(`node:${task.nodeId}`));
-  if (held && (task.state === 'queued' || task.state === 'retrying')) {
-    return { ...shared, kind: 'claude-queued', tone: 'attention', headline: CLAUDE_PAUSED_HEADLINE, detail: CLAUDE_PAUSED_DETAIL, retryAt: null };
+  if (held && task.state === 'queued') {
+    return { ...shared, kind: 'claude-queued', tone: 'attention', headline: CLAUDE_PAUSED_HEADLINE, detail: CLAUDE_PAUSED_DETAIL };
   }
   // A job that names its own stages is headed by the stage; what Claude is
   // doing inside it is the detail. Pauses and retries keep their own headline.
@@ -110,11 +109,6 @@ function deriveTaskInner({ activity, requestId }) {
     if (stage && !blocked) return { ...shared, kind: 'claude-checking', headline: stage };
     return { ...shared, kind: 'claude-queued', tone: blocked ? 'attention' : 'working',
       headline: blocked ? pausedHeadline : 'Waiting for an available Claude slot' };
-  }
-  if (task.state === 'retrying') {
-    const failure = object(task.failure);
-    return { ...shared, kind: 'claude-retrying', tone: 'attention', headline: 'Retrying after a failed attempt',
-      detail: failure.label ? `${failure.label}.` : '', retryAt: time(failure.retryAt) };
   }
   if (task.state === 'checking') {
     // Between two calls of a staged job the app is doing that stage's own work.
@@ -130,7 +124,7 @@ function deriveTaskInner({ activity, requestId }) {
 /** The view for a handoff the Claude task worker holds, from its activity snapshot. */
 export function deriveClaudeTaskProgress(input) {
   try { return deriveTaskInner(object(input)); }
-  catch { return { kind: 'claude-queued', steps: [], tone: 'working', contextLabel: '', summary: '', headline: 'Waiting for Claude to pick this up', detail: '', since: null, startedAt: null, lastHeard: null, action: null, actionLabel: null }; }
+  catch { return { kind: 'claude-queued', steps: [], tone: 'working', contextLabel: '', summary: '', headline: 'Waiting for Claude to pick this up', detail: '', since: null, startedAt: null, lastHeard: null }; }
 }
 
 // Long enough that a slow web page or a long think is not called silence.
@@ -138,17 +132,15 @@ export const CLAUDE_STALE_AFTER_MS = 120_000;
 
 export function claudeProgressTimeLines(view, now) {
   try {
-    const clock = time(now), since = time(view?.since), startedAt = time(view?.startedAt), heard = time(view?.lastHeard), retryAt = time(view?.retryAt);
+    const clock = time(now), since = time(view?.since), startedAt = time(view?.startedAt), heard = time(view?.lastHeard);
     const duration = start => clock !== null && start !== null ? formatProgressDuration(Math.max(0, clock - start)) : null;
     let heardLine = null;
     if (heard !== null && clock !== null) {
       const ms = Math.max(0, clock - heard);
       heardLine = CLAUDE_PROGRESS_COPY.lastHeard(ms < 2000 ? CLAUDE_PROGRESS_COPY.justNow : CLAUDE_PROGRESS_COPY.ago(formatProgressDuration(ms)));
-    } else if (since !== null && !['claude-checking', 'claude-queued', 'claude-retrying'].includes(view?.kind)) heardLine = CLAUDE_PROGRESS_COPY.notHeardYet;
-    const next = retryAt !== null && clock !== null
-      ? (retryAt > clock ? `Next attempt in ${formatProgressDuration(retryAt - clock)}` : 'Next attempt now') : null;
+    } else if (since !== null && !['claude-checking', 'claude-queued'].includes(view?.kind)) heardLine = CLAUDE_PROGRESS_COPY.notHeardYet;
     return { total: duration(startedAt) ? `Total elapsed: ${duration(startedAt)}` : null,
       elapsed: duration(since) ? `${view?.kind === 'claude-queued' ? 'Waiting' : 'This action'}: ${duration(since)}` : null, heard: heardLine,
-      next, stale: heard !== null && clock !== null && clock - heard >= CLAUDE_STALE_AFTER_MS };
-  } catch { return { total: null, elapsed: null, heard: null, next: null, stale: false }; }
+      stale: heard !== null && clock !== null && clock - heard >= CLAUDE_STALE_AFTER_MS };
+  } catch { return { total: null, elapsed: null, heard: null, stale: false }; }
 }

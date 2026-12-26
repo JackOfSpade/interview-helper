@@ -21,28 +21,15 @@ export const PACKAGING_RECLAIM_GUARD_DIRECTORY = '.packaging-build.reclaim-guard
 export const PACKAGING_RECLAIM_CLAIMS_DIRECTORY = '.packaging-build.reclaim-claims';
 const UNKNOWN_LOCK_STALE_MS = 5 * 60_000;
 
-// The one app this repository packages: its compile script, electron-builder
-// configuration, release directory and native helpers.
-export const BUILD_TARGETS = Object.freeze({
-  interview: Object.freeze({
-    name: 'interview', releaseDirectory: 'release-interview', compileScript: 'build:compile',
-    builderConfig: 'electron-builder.interview.json',
-    // Native helpers shipped in Resources, with the entitlements each must keep.
-    helpers: Object.freeze([
-      Object.freeze({ resource: 'practice-audio/Practice Audio Helper.app', entitlements: 'native/practice-audio/entitlements.plist' }),
-    ]),
-  }),
-});
-let activeTarget = BUILD_TARGETS.interview;
-export function selectBuildTarget(name = 'interview') {
-  if (!Object.hasOwn(BUILD_TARGETS, name)) throw new Error(`Unknown build target "${name}". Use one of: ${Object.keys(BUILD_TARGETS).join(', ')}.`);
-  activeTarget = BUILD_TARGETS[name];
-  return activeTarget;
-}
-export function buildTargetFromArgv(argv = process.argv.slice(2)) {
-  const index = argv.indexOf('--app');
-  return index === -1 ? 'interview' : String(argv[index + 1] || '');
-}
+export const RELEASE_DIRECTORY = 'release-interview';
+export const BUILDER_CONFIG = 'electron-builder.interview.json';
+const COMPILE_SCRIPT = 'build:compile';
+// Where the compile step writes the Electron bundles (vite.interview.config.js).
+const ELECTRON_OUTPUT_DIRECTORY = 'dist-electron-interview';
+// Native helpers shipped in Resources, with the entitlements each must keep.
+export const BUNDLED_HELPERS = Object.freeze([
+  Object.freeze({ resource: 'practice-audio/Practice Audio Helper.app', entitlements: 'native/practice-audio/entitlements.plist' }),
+]);
 
 function commandOutput(result) {
   return [result?.stdout, result?.stderr]
@@ -63,15 +50,15 @@ export function packagingLockPath(projectDir = process.cwd()) {
   // release-interview/.launcher/build.lock: direct npm builds and Finder launches need
   // distinct ownership protocols, but concurrent direct package builds must
   // serialize writes to the same electron-builder output directory.
-  return path.join(projectDir, activeTarget.releaseDirectory, PACKAGING_LOCK_DIRECTORY);
+  return path.join(projectDir, RELEASE_DIRECTORY, PACKAGING_LOCK_DIRECTORY);
 }
 
 export function packagingReclaimGuardPath(projectDir = process.cwd()) {
-  return path.join(projectDir, activeTarget.releaseDirectory, PACKAGING_RECLAIM_GUARD_DIRECTORY);
+  return path.join(projectDir, RELEASE_DIRECTORY, PACKAGING_RECLAIM_GUARD_DIRECTORY);
 }
 
 function reclaimClaimPath(projectDir, guardToken) {
-  return path.join(projectDir, activeTarget.releaseDirectory, PACKAGING_RECLAIM_CLAIMS_DIRECTORY, `${guardToken}.lock`);
+  return path.join(projectDir, RELEASE_DIRECTORY, PACKAGING_RECLAIM_CLAIMS_DIRECTORY, `${guardToken}.lock`);
 }
 
 function isPidAlive(pid) {
@@ -297,16 +284,15 @@ export function withPackagingLock(projectDir, operation, options = {}) {
 }
 
 export function readConfiguredMacSigningConfig(projectDir = process.cwd()) {
-  // The signing settings live in the target's electron-builder configuration
-  // (the file electron-builder is run with), not in package.json.
-  const configName = activeTarget.builderConfig;
-  const mac = JSON.parse(fs.readFileSync(path.join(projectDir, configName), 'utf8'))?.mac;
+  // The signing settings live in the electron-builder configuration (the file
+  // electron-builder is run with), not in package.json.
+  const mac = JSON.parse(fs.readFileSync(path.join(projectDir, BUILDER_CONFIG), 'utf8'))?.mac;
   if (mac?.forceCodeSigning !== true) {
-    throw new Error(`macOS packaging requires mac.forceCodeSigning to be true in ${configName}.`);
+    throw new Error(`macOS packaging requires mac.forceCodeSigning to be true in ${BUILDER_CONFIG}.`);
   }
   const identity = mac?.identity;
   if (typeof identity !== 'string' || !identity.trim()) {
-    throw new Error(`macOS packaging requires mac.identity in ${configName} to name a configured code-signing identity.`);
+    throw new Error(`macOS packaging requires mac.identity in ${BUILDER_CONFIG} to name a configured code-signing identity.`);
   }
   return { identity: identity.trim() };
 }
@@ -464,10 +450,13 @@ function runOrThrow(command, args, { cwd }) {
   if (result?.error || result?.status !== 0) throw commandFailure(`${path.basename(command)} ${args.join(' ')} failed.`, result);
 }
 
-function compileApplication(projectDir) {
+export function compileApplication(projectDir, { run = runOrThrow } = {}) {
+  // The entries share one output folder, so none of them may empty it; left
+  // alone, bundles of removed code would pile up there and be packaged.
+  fs.rmSync(path.join(projectDir, ELECTRON_OUTPUT_DIRECTORY), { recursive: true, force: true });
   const npmCli = process.env.npm_execpath;
-  if (npmCli) runOrThrow(process.execPath, [npmCli, 'run', activeTarget.compileScript], { cwd: projectDir });
-  else runOrThrow('npm', ['run', activeTarget.compileScript], { cwd: projectDir });
+  if (npmCli) run(process.execPath, [npmCli, 'run', COMPILE_SCRIPT], { cwd: projectDir });
+  else run('npm', ['run', COMPILE_SCRIPT], { cwd: projectDir });
 }
 
 export function electronBuilderInvocation(projectDir, {
@@ -483,8 +472,7 @@ export function electronBuilderInvocation(projectDir, {
 
 function packageApplication(projectDir) {
   const { command, args } = electronBuilderInvocation(projectDir);
-  const configArgs = activeTarget.builderConfig ? ['--config', activeTarget.builderConfig] : [];
-  runOrThrow(command, [...args, ...configArgs], { cwd: projectDir });
+  runOrThrow(command, [...args, '--config', BUILDER_CONFIG], { cwd: projectDir });
 }
 
 // electron-builder re-signs every nested bundle with the main app's default
@@ -517,17 +505,14 @@ export function buildMacApplication(projectDir = process.cwd()) {
   const { identity } = readConfiguredMacSigningConfig(projectDir);
   assertMacSigningPrerequisites({ identity });
 
-  // Only Interview Helper ships the native practice audio helper.
-  if (activeTarget.helpers.length) {
-    buildPracticeAudioHelper({ projectDir, identity });
-  }
+  buildPracticeAudioHelper({ projectDir, identity });
   compileApplication(projectDir);
-  const releaseDir = path.join(projectDir, activeTarget.releaseDirectory);
+  const releaseDir = path.join(projectDir, RELEASE_DIRECTORY);
   const before = snapshotMacApplications(releaseDir);
   packageApplication(projectDir);
 
   const apps = findCurrentMacApplications(releaseDir, before);
-  signBundledHelpers({ apps, identity, helpers: activeTarget.helpers, projectDir });
+  signBundledHelpers({ apps, identity, helpers: BUNDLED_HELPERS, projectDir });
   signMacApplications({ apps, identity });
   return verifyMacApplications({ apps, identity });
 }
@@ -548,7 +533,6 @@ export function buildApplication(projectDir = process.cwd(), platform = process.
 
 if (process.argv[1] && path.resolve(process.argv[1]) === SCRIPT_PATH) {
   try {
-    selectBuildTarget(buildTargetFromArgv());
     const apps = buildApplication();
     if (usesMacIntegrityGate()) process.stdout.write(`Verified macOS package integrity: ${apps.join(', ')}\n`);
   } catch (error) {

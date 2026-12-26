@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { bestCpuMs } from './testHelpers.js';
 import { createCallSound, roomFor } from '../../electron/practiceCall/audio/callSound.js';
 
 const cases = [];
@@ -127,12 +128,10 @@ test('60 s of noise stays finite and bounded', () => {
   assert.ok(rms(tail, 0.9) < 2, 'the tail dies away after the input stops');
 });
 
-test('60 s of 24 kHz audio processes well under a second', () => {
+test('60 s of 24 kHz audio processes well under a second', async () => {
   const input = noise(60000, 0.3);
-  const sound = fresh();
-  const start = process.hrtime.bigint();
-  const out = sound.process(input);
-  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  let out;
+  const ms = await bestCpuMs(() => { out = fresh().process(input); }, { limitMs: 1000 });
   console.log(`practice call sound: 60 s of audio processed in ${ms.toFixed(0)} ms`);
   assert.equal(out.length, input.length);
   assert.ok(ms < 1000, `${ms} ms`);

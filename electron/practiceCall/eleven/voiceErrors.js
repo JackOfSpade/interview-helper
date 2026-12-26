@@ -2,7 +2,7 @@
  * Error codes, failure classification and key redaction shared by the ElevenLabs voice files.
  * Nothing here touches the network.
  */
-export const VOICE_ERROR_CODES = Object.freeze(['voice-auth', 'voice-quota', 'voice-network', 'voice-protocol']);
+const VOICE_ERROR_CODES = Object.freeze(['voice-auth', 'voice-quota', 'voice-network', 'voice-protocol']);
 
 export function voiceError(code, message, extra = {}) {
   const error = new Error(message);

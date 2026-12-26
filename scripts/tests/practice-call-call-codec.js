@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createCallCodec, OPUS_SET_MAX_BANDWIDTH_REQUEST, OPUS_BANDWIDTH_WIDEBAND } from '../../electron/practiceCall/audio/callCodec.js';
+import { bestCpuMs } from './testHelpers.js';
 
 const cases = [];
 const test = (name, run) => cases.push({ name: `practice call codec: ${name}`, run });
@@ -119,12 +120,10 @@ test('an encoder that throws mid-stream becomes pass-through without changing th
   assert.equal(errors.length, 1);
 });
 
-test('60 s of audio processes in under 5 s', () => {
+test('60 s of audio processes in under 5 s', async () => {
   const input = tone(440, 0.3, 60000);
-  const { codec } = makeCodec();
-  const t = process.hrtime.bigint();
-  const out = runChunks(codec, input, 4800);
-  const ms = Number(process.hrtime.bigint() - t) / 1e6;
+  let out;
+  const ms = await bestCpuMs(() => { out = runChunks(makeCodec().codec, input, 4800); }, { limitMs: 5000 });
   console.log(`  60 s of audio: ${ms.toFixed(0)} ms`);
   assert.equal(out.length, input.length);
   assert.ok(ms < 5000);

@@ -23,10 +23,10 @@ let current = null;
 /** What the dock may show: only that web search needs attention, and whether it is paused so Resume can help. Waits show through the activity feed. */
 export function claudeTaskWorkerStatus() {
   const searchNotice = parallelSearchNotice();
-  return Object.freeze({ paused: false, pauseCode: null, ...(searchNotice ? { searchNotice } : {}), ...(parallelBlocked() ? { searchPaused: true } : {}) });
+  return Object.freeze({ ...(searchNotice ? { searchNotice } : {}), ...(parallelBlocked() ? { searchPaused: true } : {}) });
 }
 
-/** Let the renderer ask whether AI work is paused. */
+/** Let the renderer ask whether web search needs attention. */
 export function registerClaudeTaskStatusHandler({ ipcMain, status = claudeTaskWorkerStatus } = {}) {
   ipcMain.removeHandler?.(CLAUDE_TASK_STATUS_CHANNEL);
   ipcMain.handle(CLAUDE_TASK_STATUS_CHANNEL, () => status());

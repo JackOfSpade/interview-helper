@@ -1,5 +1,6 @@
 // Tavily as a measurement arm only. The app itself uses Parallel Search (electron/ipc/parallelSearch.js);
-// the A/B scripts keep a Tavily arm so past results (docs/ai-test-runs.md) stay comparable.
+// the A/B scripts keep a Tavily arm so past results (logged in the
+// infinite-canvas repository, docs/ai-test-runs.md) stay comparable.
 // The key is read from the login keychain and only ever leaves here inside the MCP server URL.
 import { execFile as nodeExecFile } from 'node:child_process';
 

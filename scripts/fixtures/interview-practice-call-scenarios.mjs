@@ -8,6 +8,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { mulberry32 } from '../lib/prng.mjs';
 
 export const say = (text, { durationMs, pausesMs = [], unfinished = false } = {}) => ({ type: 'say', text, durationMs, pausesMs, unfinished });
 export const wait = (ms, { afterInterviewer = true } = {}) => ({ type: 'wait', ms, afterInterviewer });
@@ -183,21 +184,10 @@ const PHRASES = [
   'which let us ship the change', 'without needing more servers',
 ];
 
-function prng(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6D2B79F5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 export const PAUSE_HEAVY_ANSWERS = 6;
 
 export function pauseHeavyActions(seed, answers = PAUSE_HEAVY_ANSWERS) {
-  const rand = prng((seed >>> 0) * 7919 + 13);
+  const rand = mulberry32((seed >>> 0) * 7919 + 13);
   const actions = [];
   for (let answer = 0; answer < answers; answer += 1) {
     const pauseCount = 2 + Math.floor(rand() * 4);

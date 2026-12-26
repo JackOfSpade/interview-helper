@@ -55,7 +55,7 @@ const sameText = (left, right) => String(left ?? '').replace(/\s+/g, ' ').trim()
  * that was asked is an error so the reviewer is told to redo it. The unprepared question is kept when
  * the reviewer reported it and not invented when it did not.
  */
-export function repairPlanned(planned, picked) {
+function repairPlanned(planned, picked) {
   const entries = list(planned);
   const out = [];
   for (const card of picked) {

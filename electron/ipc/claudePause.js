@@ -4,7 +4,7 @@
 // interview preparation; node:<id> is still accepted from the panel.
 import { claudeAccountLimitState, clearClaudeAccountLimits, markClaudeAccountLimited } from './claudeAccounts.js';
 import { recordClaudePauseEvent } from './claudePauseDiagnostics.js';
-import { CLAUDE_LIMIT_PROBE_MS, CLAUDE_LIMIT_RESET_GRACE_MS } from './claudeLimitConstants.js';
+import { CLAUDE_LIMIT_PROBE_MS } from './claudeLimitConstants.js';
 
 // The real account registry, unless a test installs an isolated one.
 const accountLayer = { markClaudeAccountLimited, claudeAccountLimitState, clearClaudeAccountLimits };
@@ -121,11 +121,6 @@ export function recheckClaudeUsageAfterAccountChange() {
   if (!usageLimit || !accountLayer.claudeAccountLimitState().eligible.length) return false;
   clearClaudeUsageLimit('account-ready');
   return true;
-}
-
-/** The wait for a limit: until its reset when Claude said when, else one probe interval. */
-export function claudeUsageWaitMs(resetsAt, now = Date.now()) {
-  return Number.isFinite(resetsAt) && resetsAt > now ? resetsAt - now + CLAUDE_LIMIT_RESET_GRACE_MS : CLAUDE_LIMIT_PROBE_MS;
 }
 
 function armUsageTimer(ms) {

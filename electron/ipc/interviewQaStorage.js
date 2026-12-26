@@ -178,6 +178,7 @@ export async function writeStore(userDataPath, scope, nodeId, store) {
 
 // Every store write for one file is serialized so concurrent edits from two
 // helpers (both editing the shared Foundation set) cannot lose an update.
+// Two interviews bound to one posting write the same file, so they share one queue.
 const queues = new Map();
 export function serialized(key, task) {
   const previous = queues.get(key) || Promise.resolve();
@@ -188,7 +189,6 @@ export function serialized(key, task) {
   queues.set(key, tail);
   return next;
 }
-// Two interviews bound to one posting write the same file, so they share one queue.
 const MAX_HISTORY = 50;
 const qaHistory = new Map();
 const historyKeyFor = (userDataPath, scope, key) => `${userDataPath}\u0000${scope}\u0000${key}`;

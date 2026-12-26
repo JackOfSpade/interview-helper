@@ -33,13 +33,15 @@ const addDataRefs = (refs, data) => addRefs(refs, data?.interviewHelperApplicati
 async function callStart(directory) {
   const record = await readJson(path.join(directory, 'call.json'));
   if (record?.nodeId) return { nodeId: record.nodeId, args: record.startArgs };
-  try {
-    for (const line of (await fs.promises.readFile(path.join(directory, 'debug.jsonl'), 'utf8')).split('\n')) {
-      if (!line.includes('"start"')) continue;
-      const args = JSON.parse(line)?.args;
-      if (args?.nodeId) return { nodeId: args.nodeId, args };
-    }
-  } catch { /* no usable log: the call is nobody's */ }
+  const log = await fs.promises.readFile(path.join(directory, 'debug.jsonl'), 'utf8').catch(() => '');
+  for (const line of log.split('\n')) {
+    if (!line.includes('"start"')) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; } // a torn line
+    const args = entry?.event === 'start' ? entry.data?.args : null;
+    if (args?.nodeId) return { nodeId: args.nodeId, args };
+  }
+  // No usable log: the call is nobody's.
   return null;
 }
 

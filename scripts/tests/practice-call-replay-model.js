@@ -79,9 +79,8 @@ export default [
       assert(at(2)?.kind === 'planned' && at(2).item.score === 8, 'the planned question beats the moment quoting the same turn');
       assert(at(3)?.kind === 'moment' && at(3).item.note === 'Sound.', 'a quote of one speaker in a multi-speaker turn matches that part');
       assert(at(4)?.kind === 'moment' && at(4).item.kind === 'closing', 'a chapter no turn index opens is found by the turn time');
-      assert(built.leftover.planned.length === 0, 'the unasked and unquoted planned questions are not leftovers of the matcher');
       assert(JSON.stringify(at(2).extras.map(item => item.note)) === JSON.stringify(['Shown with the planned question in the same chapter.']), 'a follow-up moment in a planned question\'s chapter is shown with it');
-      assert(built.leftover.moments.map(item => item.note).join('|') === 'No such line.', 'only moments that match nothing stay for the overview');
+      assert(built.chapters.every(chapter => chapter.feedback?.item.note !== 'No such line.' && !chapter.feedback?.extras.some(item => item.note === 'No such line.')), 'a moment that matches nothing is shown with no part');
       assert(built.chapters.every(chapter => !chapter.feedback || [chapter.feedback].length === 1), 'at most one item per chapter');
       const noFeedback = buildReplayModel({ ...REPLAY, feedback: null });
       assert(noFeedback.chapters.every(chapter => chapter.feedback === null && chapter.score === null), 'no feedback, no matches');

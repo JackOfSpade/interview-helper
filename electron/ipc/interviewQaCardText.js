@@ -19,9 +19,7 @@ export const normalizeQuestion = value => String(value || '').normalize('NFKC').
  * itself (`set`). A card that says nothing is a posting question.
  */
 export function interviewQaSetOf(card) {
-  if (card?.set === 'general') return 'foundation';
-  if (card?.set === 'posting') return 'company';
-  return 'company';
+  return card?.set === 'general' ? 'foundation' : 'company';
 }
 
 export const text = (value, max) => typeof value === 'string' && value.length <= max && !hasControl(value);

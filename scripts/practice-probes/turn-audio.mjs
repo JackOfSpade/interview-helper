@@ -8,7 +8,7 @@
 //   node scripts/practice-probes/turn-audio.mjs <call.json> --model opus|sonnet [--stability-add 0.15]
 //        [--turns 2,4,6,12,13,17] [--out DIR] [--text-only [--limit 26]]
 //
-// The join follows the engine (joinAfterAcknowledgement in interviewPracticeCallEngine.js): whole sentences only; a
+// The join follows the engine (joinAfterAcknowledgement in practiceCall/engine/voiceOut.js): whole sentences only; a
 // reply ready while the acknowledgement has joinGapMinLeadMs or more to play starts after joinPauseMs (minus the
 // near-silence already after its last word) in a new voice stream; its first sentence is flushed joinFlushLeadMs before
 // the acknowledgement (and the pause) ends, or at once when less is left.
@@ -28,7 +28,7 @@ import { connectedMarker, DEFAULT_CALL_THRESHOLDS, joinPauseMs } from '../../ele
 import { readElevenLabsKey } from '../../electron/practiceCall/eleven/elevenKey.js';
 import { createDialogueVoiceFactory, fetchSubscriptionTier } from '../../electron/practiceCall/eleven/dialogueVoice.js';
 import { wavHeader } from '../../electron/practiceCall/audio/wavFormat.js';
-import { activeElapsed, callPlanFrom } from './main-first-sentence.mjs';
+import { activeElapsed, standInOptions } from './main-first-sentence.mjs';
 import { pairsFrom } from './opener-ack.mjs';
 
 const RATE = 24000;
@@ -83,11 +83,7 @@ async function main() {
     for (const entry of call.panel || []) factories[entry.id] = createDialogueVoiceFactory({ key, tier, voiceId: entry.voiceId, stability: steadier(entry.stability) });
   }
 
-  const panel = (call.panel || []).map(e => ({ id: e.id, name: e.name, role: e.role, focus: e.focus, joins: e.joins, voice: e.voice }));
-  const options = {
-    persona: { name: call.persona?.name, role: call.persona?.role, team: call.persona?.team, temperament: call.persona?.temperament, voice: call.persona?.voice },
-    brief: { company: 'Nexon Korea', role: 'Client Programmer, action RPG' }, plan: [], targetMinutes: [25, 30], panel, callPlan: callPlanFrom(call),
-  };
+  const options = standInOptions(call);
   const opener = await createInterviewerSession({ model: 'sonnet', effort: 'low' });
   const mainSession = await createInterviewerSession({ model: values.model, effort: 'low' });
   const index = [];

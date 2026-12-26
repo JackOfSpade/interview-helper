@@ -187,7 +187,7 @@ function chapterRanges(chapters, durationMs) {
 }
 
 // Where the answer starts inside a chapter: the first candidate turn that begins in it, else null (all question).
-export function answerStartMs(transcript, startMs, endMs) {
+function answerStartMs(transcript, startMs, endMs) {
   for (const turn of Array.isArray(transcript) ? transcript : []) {
     if (!isCandidate(turn)) continue;
     const at = startOf(turn);
@@ -261,7 +261,7 @@ export function matchScore(needle, hay) {
 
 // The interviewer turn that best matches a quoted line: { turnIndex, score } or null. A turn several
 // interviewers spoke in also matches on each of its parts; the earliest turn wins a tie.
-export function bestTurnFor(text, transcript) {
+function bestTurnFor(text, transcript) {
   let best = null;
   (Array.isArray(transcript) ? transcript : []).forEach((turn, turnIndex) => {
     if (!turn || isCandidate(turn)) return;
@@ -289,8 +289,8 @@ function chapterOfTurn(chapters, transcript, turnIndex) {
 
 // Attach each asked planned question and each moment to one chapter. `chapters` are the model's
 // chapters (recording ranges, questionTurnIndex). One item per chapter at most: the best match
-// wins, a planned question beating a moment on a tie. The rest are returned as leftovers.
-export function matchFeedbackToChapters(chapters, transcript, feedback) {
+// wins, a planned question beating a moment on a tie. Returns one entry per chapter, null where none matched.
+function matchFeedbackToChapters(chapters, transcript, feedback) {
   const list = Array.isArray(chapters) ? chapters : [];
   const turns = Array.isArray(transcript) ? transcript : [];
   const candidates = [];
@@ -303,7 +303,6 @@ export function matchFeedbackToChapters(chapters, transcript, feedback) {
     candidates.push({ kind: 'moment', itemIndex, item, text: item.prompt, rank: 0 });
   });
   const byChapter = list.map(() => null);
-  const leftover = { planned: [], moments: [] };
   const placed = [];
   for (const candidate of candidates) {
     const hit = bestTurnFor(candidate.text, turns);
@@ -311,17 +310,14 @@ export function matchFeedbackToChapters(chapters, transcript, feedback) {
     placed.push({ ...candidate, score: hit ? hit.score : 0, turnIndex: hit ? hit.turnIndex : -1, chapterIndex });
   }
   placed.sort((a, b) => (b.score - a.score) || (b.rank - a.rank) || (a.turnIndex - b.turnIndex));
-  const lost = new Set();
   for (const entry of placed) {
-    if (entry.chapterIndex < 0) { lost.add(entry); continue; }
+    if (entry.chapterIndex < 0) continue;
     const held = byChapter[entry.chapterIndex];
-    // A second item for the same part (a follow-up moment after a planned question) is shown with it, not lost.
-    if (held) { if (entry.kind === 'moment') held.extras.push(entry.item); else lost.add(entry); continue; }
+    // A follow-up moment after a planned question in the same part is shown with it.
+    if (held) { if (entry.kind === 'moment') held.extras.push(entry.item); continue; }
     byChapter[entry.chapterIndex] = { kind: entry.kind, itemIndex: entry.itemIndex, item: entry.item, matchScore: entry.score, turnIndex: entry.turnIndex, extras: [] };
   }
-  placed.filter(entry => lost.has(entry)).sort((a, b) => a.itemIndex - b.itemIndex)
-    .forEach(entry => (entry.kind === 'planned' ? leftover.planned : leftover.moments).push(entry.item));
-  return { byChapter, leftover };
+  return byChapter;
 }
 
 // ---------------------------------------------------------------------------
@@ -354,7 +350,7 @@ export function overviewOf(feedback, { prioritiesMax = 3, sentences = 2 } = {}) 
 }
 
 // Whose voice the candidate's spoken turns in a chapter were in, for a call that used the AI voice; null otherwise.
-export function chapterVoice(transcript, startMs, endMs) {
+function chapterVoice(transcript, startMs, endMs) {
   const spoken = (Array.isArray(transcript) ? transcript : []).filter(turn => isCandidate(turn) && !turn.acknowledgement && !isTypedTurn(turn));
   if (!spoken.some(turn => turn.voiced === true)) return null;
   const here = spoken.filter(turn => { const at = startOf(turn); return at !== null && at >= startMs && at < endMs; });
@@ -370,13 +366,13 @@ export function buildReplayModel(replay) {
   const activeMs = activeLengthMs(durationMs, pauseSpans, replay?.activeMs);
   const transcript = Array.isArray(replay?.transcript) ? replay.transcript : [];
   const ranges = chapterRanges(replay?.chapters, durationMs);
-  const matched = replay?.feedback ? matchFeedbackToChapters(ranges, transcript, replay.feedback) : { byChapter: ranges.map(() => null), leftover: { planned: [], moments: [] } };
+  const matched = replay?.feedback ? matchFeedbackToChapters(ranges, transcript, replay.feedback) : ranges.map(() => null);
   const chapters = ranges.map((range, index) => {
     const answerMs = answerStartMs(transcript, range.startMs, range.endMs);
     const questionEndMs = answerMs === null ? range.endMs : Math.max(range.startMs, answerMs);
     const activeStartMs = activeTimeMs(pauseSpans, range.startMs);
     const activeEndMs = activeTimeMs(pauseSpans, range.endMs);
-    const feedback = matched.byChapter[index];
+    const feedback = matched[index];
     return {
       index,
       title: range.title,
@@ -396,7 +392,7 @@ export function buildReplayModel(replay) {
       score: feedback && typeof feedback.item?.score === 'number' ? feedback.item.score : null,
     };
   });
-  return { durationMs, activeMs, pauseSpans, chapters, leftover: matched.leftover };
+  return { durationMs, activeMs, pauseSpans, chapters };
 }
 
 // Index of the chapter under an active-time playhead, or -1 for an empty model.

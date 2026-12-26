@@ -106,9 +106,9 @@ export function createClaudeTaskActivity({ now = () => Date.now(), onChange = ()
     const at = now();
     const task = {
       state: 'queued', phase: 'starting', task: null, model: null, effort: null,
-      firstStartedAt: at, phaseStartedAt: at, lastActivityAt: null, round: 0, rejections: 0,
-      toolTurns: 0, maxTurns: null, target: null, tool: null, stage: null,
-      apiRetry: null, failure: null, steps: [], stepSeq: 0, nodeId: null, turnIds: new Set(), ...fields,
+      firstStartedAt: at, phaseStartedAt: at, lastActivityAt: null, round: 0,
+      toolTurns: 0, target: null, tool: null, stage: null,
+      apiRetry: null, steps: [], stepSeq: 0, nodeId: null, turnIds: new Set(), ...fields,
     };
     tasks.set(requestId, task);
     return task;
@@ -134,7 +134,7 @@ export function createClaudeTaskActivity({ now = () => Date.now(), onChange = ()
       Object.assign(task, {
         state: 'running', phase: 'starting', phaseStartedAt: now(), task: taskId ?? task.task, nodeId: nodeId ?? task.nodeId, model: model ?? null, effort: effort ?? null,
         round: 1,
-        toolTurns: 0, target: null, tool: null, apiRetry: null, failure: null, turnIds: new Set(),
+        toolTurns: 0, target: null, tool: null, apiRetry: null, turnIds: new Set(),
         // A reset reported to an earlier call says nothing about this one.
         rateLimitResetsAt: null,
       });
@@ -238,8 +238,8 @@ export function createClaudeTaskActivity({ now = () => Date.now(), onChange = ()
         else if (task.state === 'queued') waiting += 1;
         view[requestId] = viewOf(task);
       }
-      // Nothing pauses the feed itself: holds and usage limits travel beside it.
-      return { at: now(), running, waiting, paused: false, pauseCode: null, tasks: view };
+      // Holds and usage limits travel beside the feed.
+      return { at: now(), running, waiting, tasks: view };
     },
   });
 }

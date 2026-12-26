@@ -26,7 +26,7 @@ enum HelperFailure: Error {
     var code: String { switch self { case .code(let value): return value } }
 }
 
-/// Every VAD tuning constant lives here; Phase 3 tunes these values.
+/// Every VAD tuning constant lives here.
 struct PracticeVadTuning {
     /// Analysis window for energy measurement.
     static let windowMs: Double = 10
@@ -86,6 +86,31 @@ struct EnergyVad {
         }
         return nil
     }
+}
+
+/// 16-bit little-endian PCM bytes as floats. A chunk can end half way through a sample: that byte
+/// waits in `carry` for the next chunk.
+func decodePCM16(_ pcm: Data, carry: inout UInt8?) -> [Float] {
+    var bytes = [UInt8]()
+    bytes.reserveCapacity(pcm.count + 1)
+    if let held = carry { bytes.append(held); carry = nil }
+    bytes.append(contentsOf: pcm)
+    if bytes.count % 2 == 1 { carry = bytes.removeLast() }
+    return (0..<bytes.count / 2).map { index in
+        Float(Int16(bitPattern: UInt16(bytes[index * 2]) | (UInt16(bytes[index * 2 + 1]) << 8))) / 32768
+    }
+}
+
+func monoFloatFormat(_ rate: Double) -> AVAudioFormat? {
+    AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
+}
+
+func floatBuffer(_ samples: ArraySlice<Float>, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count))),
+          let channel = buffer.floatChannelData?[0] else { return nil }
+    for (offset, value) in samples.enumerated() { channel[offset] = value }
+    buffer.frameLength = AVAudioFrameCount(samples.count)
+    return buffer
 }
 
 /// 16 kHz mono 16-bit PCM WAV. Created exclusively (never overwrites, never
@@ -167,15 +192,7 @@ final class WavWriter: @unchecked Sendable {
         let header = Self.header(dataBytes: bytes)
         var ok = false
         if Darwin.lseek(fd, 0, SEEK_SET) == 0 {
-            ok = header.withUnsafeBytes { raw -> Bool in
-                var offset = 0
-                while offset < raw.count {
-                    let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
-                    if n < 0 { if errno == EINTR { continue }; return false }
-                    offset += n
-                }
-                return true
-            }
+            do { try writeAll(header); ok = true } catch {}
         }
         _ = Darwin.fsync(fd)
         Darwin.close(fd); fd = -1
@@ -448,20 +465,11 @@ final class MicProcessor: @unchecked Sendable {
     func injectAudio(id: String, pcm: Data) {
         queue.async {
             guard !self.stopped, let line = self.activeLine(id), !line.ended else { return }
-            var bytes = [UInt8]()
-            bytes.reserveCapacity(pcm.count + 1)
-            if let carry = line.carry { bytes.append(carry); line.carry = nil }
-            bytes.append(contentsOf: pcm)
-            if bytes.count % 2 == 1 { line.carry = bytes.removeLast() }
-            let frames = bytes.count / 2
-            guard frames > 0,
-                  Double(line.receivedFrames + Int64(frames)) / line.lineRate <= Self.maxInjectSeconds else { return }
-            line.receivedFrames += Int64(frames)
-            line.pending.reserveCapacity(line.pending.count + frames)
-            for index in 0..<frames {
-                let sample = Int16(bitPattern: UInt16(bytes[index * 2]) | (UInt16(bytes[index * 2 + 1]) << 8))
-                line.pending.append(Float(sample) / 32768)
-            }
+            let samples = decodePCM16(pcm, carry: &line.carry)
+            guard !samples.isEmpty,
+                  Double(line.receivedFrames + Int64(samples.count)) / line.lineRate <= Self.maxInjectSeconds else { return }
+            line.receivedFrames += Int64(samples.count)
+            line.pending.append(contentsOf: samples)
             self.convertPending(line, flush: false)
         }
     }
@@ -516,14 +524,6 @@ final class MicProcessor: @unchecked Sendable {
         }
     }
 
-    private func floatBuffer(_ samples: ArraySlice<Float>, format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count))),
-              let channel = buffer.floatChannelData?[0] else { return nil }
-        for (offset, value) in samples.enumerated() { channel[offset] = value }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        return buffer
-    }
-
     private func append(_ buffer: AVAudioPCMBuffer, to line: InjectLine) {
         guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
         line.fifo.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
@@ -554,8 +554,7 @@ final class MicProcessor: @unchecked Sendable {
         if !line.pending.isEmpty {
             if line.lineRate == target.sampleRate {
                 line.fifo.append(contentsOf: line.pending)
-            } else if let source = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: line.lineRate,
-                                                 channels: 1, interleaved: false) {
+            } else if let source = monoFloatFormat(line.lineRate) {
                 if line.converter == nil {
                     line.converter = AVAudioConverter(from: source, to: target)
                     line.converter?.primeMethod = .none
@@ -577,7 +576,7 @@ final class MicProcessor: @unchecked Sendable {
     private func retarget(_ line: InjectLine, to target: AVAudioFormat) {
         let oldRate = line.targetRate
         if oldRate > 0, line.available > 0,
-           let oldFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: oldRate, channels: 1, interleaved: false),
+           let oldFormat = monoFloatFormat(oldRate),
            let converter = AVAudioConverter(from: oldFormat, to: target),
            let input = floatBuffer(line.fifo[line.read...], format: oldFormat),
            let out = convert(input, with: converter, to: target) {
@@ -645,7 +644,7 @@ final class MicProcessor: @unchecked Sendable {
         let rate = buffer.format.sampleRate
         formatLock.lock()
         if monoFormat?.sampleRate != rate {
-            monoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
+            monoFormat = monoFloatFormat(rate)
         }
         let format = monoFormat
         formatLock.unlock()
@@ -660,8 +659,7 @@ final class MicProcessor: @unchecked Sendable {
     /// Without microphone access: a silent mic signal of `frames` samples at 16 kHz goes through
     /// the very same processing, so an injected line still reaches the VAD and the WAV.
     func ingestSilence(frames: Int) {
-        guard frames > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
-                                                      channels: 1, interleaved: false),
+        guard frames > 0, let format = monoFloatFormat(16_000),
               let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
               let channel = mono.floatChannelData?[0] else { return }
         channel.update(repeating: 0, count: frames)
@@ -899,7 +897,7 @@ final class SilentMic: @unchecked Sendable {
     }
 
     private func connect(rate: Double) {
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false) else { return }
+        guard let format = monoFloatFormat(rate) else { return }
         engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
         connectedRate = rate
@@ -928,22 +926,12 @@ final class SilentMic: @unchecked Sendable {
 
     func audio(id: String, pcm: Data) {
         guard var utterance = active, utterance.id == id, !utterance.ended else { return }
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(pcm.count + 1)
-        if let carry = utterance.carry { bytes.append(carry); utterance.carry = nil }
-        bytes.append(contentsOf: pcm)
-        if bytes.count % 2 == 1 { utterance.carry = bytes.removeLast() }
-        let frames = bytes.count / 2
+        let samples = decodePCM16(pcm, carry: &utterance.carry)
+        let frames = samples.count
         guard frames > 0 else { active = utterance; return }
         guard Double(utterance.scheduledFrames + Int64(frames)) / utterance.rate <= Self.maxSecondsPerUtterance,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: utterance.rate, channels: 1, interleaved: false),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-              let channel = buffer.floatChannelData?[0] else { active = utterance; return }
-        for index in 0..<frames {
-            let sample = Int16(bitPattern: UInt16(bytes[index * 2]) | (UInt16(bytes[index * 2 + 1]) << 8))
-            channel[index] = Float(sample) / 32768
-        }
-        buffer.frameLength = AVAudioFrameCount(frames)
+              let format = monoFloatFormat(utterance.rate),
+              let buffer = floatBuffer(samples[...], format: format) else { active = utterance; return }
         // If the player ran dry, its clock kept counting silence: exclude it.
         if utterance.started, !utterance.paused, let now = renderSeconds() {
             let scheduledSec = Double(utterance.scheduledFrames) / utterance.rate
@@ -1107,7 +1095,7 @@ final class SilentMic: @unchecked Sendable {
     }
 
     private func connect(_ slot: Slot, rate: Double) {
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false) else { return }
+        guard let format = monoFloatFormat(rate) else { return }
         engine.disconnectNodeOutput(slot.player)
         engine.connect(slot.player, to: engine.mainMixerNode, format: format)
         slot.connectedRate = rate
@@ -1160,21 +1148,10 @@ final class SilentMic: @unchecked Sendable {
     func audio(id: String, pcm: Data) {
         guard let index = slots.firstIndex(where: { $0.id == id && !$0.fading && !$0.ended }) else { return }
         let slot = slots[index]
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(pcm.count + 1)
-        if let carry = slot.carry { bytes.append(carry); slot.carry = nil }
-        bytes.append(contentsOf: pcm)
-        if bytes.count % 2 == 1 { slot.carry = bytes.removeLast() }
-        let frames = bytes.count / 2
-        guard frames > 0, engine.isRunning,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: slot.rate, channels: 1, interleaved: false),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-              let channel = buffer.floatChannelData?[0] else { return }
-        for i in 0..<frames {
-            let sample = Int16(bitPattern: UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8))
-            channel[i] = Float(sample) / 32768
-        }
-        buffer.frameLength = AVAudioFrameCount(frames)
+        let samples = decodePCM16(pcm, carry: &slot.carry)
+        guard !samples.isEmpty, engine.isRunning,
+              let format = monoFloatFormat(slot.rate),
+              let buffer = floatBuffer(samples[...], format: format) else { return }
         slot.pending += 1
         let token = slot.generation
         slot.player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -1224,7 +1201,6 @@ final class SilentMic: @unchecked Sendable {
     private var parentTimer: DispatchSourceTimer?
     private var configObserver: NSObjectProtocol?
     private var stopped = false
-    private var muted = false
     /// When the engine was last restarted after a configuration change (device switches come in bursts).
     private var restartTimes: [TimeInterval] = []
     /// The microphone stopped working during this call (not refused): the call runs on silence until it is reconnected.
@@ -1248,7 +1224,7 @@ final class SilentMic: @unchecked Sendable {
         case .cancel(let id): playback?.cancel(id: id)
         case .pause(let id): playback?.pause(id: id)
         case .resume(let id): restartStoppedEngine(); playback?.resume(id: id)
-        case .mute(let value): muted = value; mic?.setMuted(value)
+        case .mute(let value): mic?.setMuted(value)
         case .inject(let id, let rate):
             mic?.injectStart(id: id, sampleRate: rate); injectMonitor?.start(id: id, sampleRate: rate)
         case .injectAudio(let id, let pcm):

@@ -116,12 +116,18 @@ export async function fillInterviewQaFromPreparation({ userDataPath, nodeId, ban
         thinEvidence: false, origin: 'disclosed', source, author: 'generated', updatedAt: new Date().toISOString() });
     }
   }
-  await locked(userDataPath, 'foundation', nodeId, async (historyKey) => {
-    const store = await readStore(userDataPath, 'foundation', nodeId);
-    // Checked inside the lock: a card added meanwhile keeps the tab as it is.
-    if (wanted.has('foundation') && !store.cards.length && foundationIncoming.length) { recordPrepared(historyKey, store); store.tombstones = []; fillCards(store, foundationIncoming); }
-    await writeStore(userDataPath, 'foundation', nodeId, store);
-  });
+  // The shared General file is touched only when there is something to put in it.
+  if (wanted.has('foundation') && foundationIncoming.length) {
+    await locked(userDataPath, 'foundation', nodeId, async (historyKey) => {
+      const store = await readStore(userDataPath, 'foundation', nodeId);
+      // Checked inside the lock: a card added meanwhile keeps the tab as it is.
+      if (store.cards.length) return;
+      recordPrepared(historyKey, store);
+      store.tombstones = [];
+      fillCards(store, foundationIncoming);
+      await writeStore(userDataPath, 'foundation', nodeId, store);
+    });
+  }
   await locked(userDataPath, 'company', nodeId, async (historyKey) => {
     const store = await readStore(userDataPath, 'company', nodeId);
     const incomingCompany = String(company || '').trim().slice(0, 200);
@@ -342,5 +348,3 @@ export async function loadInterviewQaLiveCards({ userDataPath, nodeId }) {
     ...company.cards.map(card => ({ ...card, scope: 'company' })),
   ];
 }
-
-// ------------------------------------------------------ technical topics --

@@ -43,6 +43,8 @@ export default function InterviewHelperApp() {
   useEffect(() => window.interviewAppAPI?.onOpenSettings?.(() => setSettingsOpen(true)), []);
   const stateRef = useRef(EMPTY_STATE);
   const writeQueue = useRef(Promise.resolve());
+  // A write is waiting to start: it will read the newest state, so another one is not needed.
+  const writePending = useRef(false);
   // True once the saved list has been read: until then the state is a placeholder that must never be written over it.
   const loadedRef = useRef(false);
 
@@ -64,14 +66,19 @@ export default function InterviewHelperApp() {
     return () => { disposed = true; };
   }, []);
 
-  // Every change is written in order; there is no separate Save. A queued write sends the newest
-  // state, so a burst of keystrokes ends in the last text rather than replaying every step.
+  // Every change is written in order; there is no separate Save. One write at most waits behind the
+  // one that is out, and it sends the newest state, so a burst of keystrokes costs one more write.
   const commit = useCallback((update) => {
     const next = update(stateRef.current);
     if (next === stateRef.current) return;
     stateRef.current = next;
     setState(next);
-    writeQueue.current = writeQueue.current.then(() => window.interviewAppAPI.saveState(stateRef.current)).catch(() => {
+    if (writePending.current) return;
+    writePending.current = true;
+    writeQueue.current = writeQueue.current.then(() => {
+      writePending.current = false;
+      return window.interviewAppAPI.saveState(stateRef.current);
+    }).catch(() => {
       setNotice('The last change could not be saved to disk. It is kept in this window; change something again to retry.');
     });
   }, []);
@@ -169,10 +176,13 @@ export default function InterviewHelperApp() {
 
   const interviews = state.sessions.filter(session => !isRehearsal(session));
   const rehearsals = state.sessions.filter(isRehearsal);
-  const sessionRow = session => <li key={session.id} role="option" aria-selected={!generalSelected && session.id === selectedId} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-xs ${!generalSelected && session.id === selectedId ? 'bg-violet-500/20 text-white' : 'text-white/70 hover:bg-white/5'}`}>
-      <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => commit(current => ({ ...current, selectedId: session.id }))}>{interviewTitle(session, state.sessions)}</button>
+  const sessionRow = session => {
+    const current = !generalSelected && session.id === selectedId;
+    return <li key={session.id} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-xs ${current ? 'bg-violet-500/20 text-white' : 'text-white/70 hover:bg-white/5'}`}>
+      <button type="button" aria-current={current ? 'page' : undefined} className="min-w-0 flex-1 truncate text-left" onClick={() => commit(previous => ({ ...previous, selectedId: session.id }))}>{interviewTitle(session, state.sessions)}</button>
       <button type="button" aria-label={`Delete ${interviewTitle(session, state.sessions)}`} className="shrink-0 text-white/30 hover:text-red-300 disabled:opacity-40" onClick={() => deleteInterview(session)} disabled={deleting === session.id}><Trash2 size={13} /></button>
     </li>;
+  };
 
   return <div className="flex h-full bg-[#111018] text-white">
     <aside className="flex w-60 shrink-0 flex-col border-r border-white/10 bg-[#16141c]" aria-label="Interviews">
@@ -182,13 +192,13 @@ export default function InterviewHelperApp() {
         <p className="px-2 pb-0 pt-3 text-[10px] font-semibold uppercase text-white/45">Interviews</p>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-      <ul className="p-2" role="listbox" aria-label="Interviews">
+      <ul className="p-2" aria-label="Interviews">
         {interviews.map(sessionRow)}
         {!interviews.length && <li className="p-2 text-xs text-white/50">No interviews yet.</li>}
       </ul>
       {rehearsals.length > 0 && <>
         <p className="px-4 pt-1 text-[10px] font-semibold uppercase text-white/45">Rehearsals</p>
-        <ul className="p-2" role="listbox" aria-label="Rehearsals">{rehearsals.map(sessionRow)}</ul>
+        <ul className="p-2" aria-label="Rehearsals">{rehearsals.map(sessionRow)}</ul>
       </>}
       </div>
       <div className="space-y-1 border-t border-white/10 p-2">

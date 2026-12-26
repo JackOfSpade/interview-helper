@@ -1,13 +1,9 @@
 /**
- * Account voice catalogue and persona voice picking.
- * Voices come from the documented voices search endpoint. A voice gets no name here: the call planner writes each
- * person's name to fit the voice's accent and gender (the app keeps no list of names).
+ * Voice filters and persona voice picking. Nothing here touches the network (the draw is voiceLibrary.js).
+ * A voice gets no name here: the call planner writes each person's name to fit the voice's accent and gender
+ * (the app keeps no list of names).
  */
-import { classifyFailure, voiceError, redact } from './voiceErrors.js';
-
-export const VOICES_URL = 'https://api.elevenlabs.io/v2/voices';
-const PAGE_SIZE = 100;
-const MAX_PAGES = 20;
+import { voiceError } from './voiceErrors.js';
 
 export const normalizeGender = value => {
   const text = String(value ?? '').trim().toLowerCase();
@@ -21,7 +17,7 @@ export const normalizeGender = value => {
 const labelUseCases = labels => String(labels?.use_case ?? labels?.useCase ?? '')
   .split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 
-export const isConversational = voice => {
+const isConversational = voice => {
   const cases = Array.isArray(voice?.useCases) ? voice.useCases : labelUseCases(voice?.labels);
   return cases.includes('conversational');
 };
@@ -89,69 +85,12 @@ export const isStandardPrice = voice => {
   return rate === null || rate <= 1;
 };
 
-export function normalizeVoice(voice) {
-  const labels = voice?.labels ?? {};
-  return {
-    voiceId: voice?.voice_id ?? voice?.voiceId,
-    voiceName: voice?.name ?? '',
-    gender: String(labels.gender ?? voice?.gender ?? '').trim().toLowerCase(),
-    age: String(labels.age ?? voice?.age ?? '').trim().toLowerCase(),
-    accent: String(labels.accent ?? voice?.accent ?? '').trim().toLowerCase(),
-    useCases: labelUseCases(labels),
-    category: voice?.category ?? '',
-    descriptive: String(labels.descriptive ?? voice?.descriptive ?? '').trim().toLowerCase(),
-    description: String(voice?.description ?? labels.description ?? '').trim(),
-    language: languageOf(voice),
-    rate: rateOf(voice),
-    verifiedLanguages: verifiedLanguagesOf(voice),
-  };
-}
-
 const pick = (list, random) => {
   if (!Array.isArray(list) || !list.length) return undefined;
   const value = Number(random?.());
   const at = Number.isFinite(value) ? Math.floor(Math.min(Math.max(value, 0), 0.999999) * list.length) : 0;
   return list[at];
 };
-
-export async function listConversationalVoices({
-  fetch = globalThis.fetch, key, url = VOICES_URL, pageSize = PAGE_SIZE, maxPages = MAX_PAGES, signal,
-} = {}) {
-  const voices = [];
-  let token;
-  for (let page = 0; page < maxPages; page += 1) {
-    const target = new URL(url);
-    target.searchParams.set('page_size', String(pageSize));
-    if (token) target.searchParams.set('next_page_token', token);
-    let response;
-    try {
-      response = await fetch(target.toString(), { headers: { 'xi-api-key': key }, signal });
-    } catch (cause) {
-      throw voiceError('voice-network', 'voices request failed', { cause });
-    }
-    if (!response?.ok) {
-      const code = classifyFailure({ status: Number(response?.status) || 0 });
-      throw voiceError(code, redact(`voices request failed (HTTP ${response?.status})`, key), { status: response?.status });
-    }
-    let body;
-    try { body = await response.json(); } catch (cause) {
-      throw voiceError('voice-protocol', 'voices response was not JSON', { cause });
-    }
-    for (const voice of Array.isArray(body?.voices) ? body.voices : []) {
-      const normalized = normalizeVoice(voice);
-      if (!normalized.voiceId) continue;
-      if (!isConversational(normalized)) continue;
-      if (!hasKnownGender(normalized)) continue;
-      // A Chinese-language library voice must never voice an English interviewer.
-      if (!isEnglishVoice(normalized)) continue;
-      if (!isStandardPrice(normalized)) continue;
-      voices.push(normalized);
-    }
-    token = body?.next_page_token;
-    if (!body?.has_more || !token) break;
-  }
-  return voices;
-}
 
 /** Picks the voice. The person's name is written later by the call planner. */
 export function pickPersonaVoice({ voices = [], random = Math.random, temperament, avoidVoiceIds } = {}) {

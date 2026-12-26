@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { logEvent } from '../utils/eventLog.js';
 import { AlertTriangle, Pause, Play, RotateCcw, RotateCw, SkipBack, SkipForward, Trash2 } from 'lucide-react';
-import { FeedbackView } from '../components/InterviewPracticePanel.jsx';
+import { FeedbackView } from './FeedbackView.jsx';
 import { replaySpeakerName } from './persona.js';
 import {
   activeToRecordingMs, bubbleLeftPx, KIND_LABELS, buildReplayModel, chapterAtActive, formatTime, markerTone, nearestMarker, overviewOf, partAtActive,
@@ -163,7 +163,8 @@ function Block({ label, tone = 'neutral', children }) {
 // The feedback that belongs to the part under the playhead.
 function PartFeedback({ chapter, hasFeedback }) {
   const entry = chapter.feedback;
-  return entry ? <>{PartFeedbackMain({ chapter, hasFeedback })}<ExtraMoments items={entry.extras} /></> : PartFeedbackMain({ chapter, hasFeedback });
+  const main = <PartFeedbackMain chapter={chapter} hasFeedback={hasFeedback} />;
+  return entry ? <>{main}<ExtraMoments items={entry.extras} /></> : main;
 }
 
 // Follow-up moments in the same part, shown under its main feedback.
@@ -248,7 +249,7 @@ function Overview({ model, replay, overview, typedOnly, hasAudio, summaryOpen, o
       <button type="button" onClick={() => onShowAll(!showAll)} aria-expanded={showAll} data-all-feedback-toggle="true"
         className={`rounded-lg border border-white/15 px-3 py-1.5 text-sm text-violet-100 hover:bg-white/5 ${RING}`}>{showAll ? 'Hide all feedback' : 'All feedback'}</button>
       {showAll && <div data-all-feedback="true" className="mt-3 space-y-3 rounded-xl bg-[#2d2e30] p-3">
-        <FeedbackView feedback={feedback} typedOnly={typedOnly} compact />
+        <FeedbackView feedback={feedback} typedOnly={typedOnly} />
         <DeliverySection delivery={feedback.delivery} typedOnly={typedOnly} />
       </div>}
     </div>}
@@ -360,7 +361,8 @@ export default function Replay({ replay, api, initialPositionMs = 0, initialShow
     setDeleteError(null);
     setDeleted(true);
     setConfirmingDelete(false);
-    setPlaying(false);
+    // Taking the source away does not stop what is already buffered.
+    pauseMain();
   };
 
   // Playback speed follows the buttons, and a new recording starts at the chosen speed.

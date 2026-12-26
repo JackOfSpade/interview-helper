@@ -13,8 +13,8 @@ lists in any decision code: counts, durations, acoustics and models only.
 electron/practiceCall/
   audio/      pure JS signal code (no models, no I/O except wavReader/trackWriter)
   models/     model store, Whisper features, Smart Turn, tone model, worker
-  eleven/     ElevenLabs key, dialogue WebSocket voice, voice catalog, Scribe
-  callService.js, callStore.js, callIpc.js   (wave 2)
+  eleven/     ElevenLabs key, dialogue WebSocket voice, voice picking, Scribe
+  callService.js, callStore.js, callWindow.js (wave 2)
   analysis/   post-call analysis and chapters (wave 3)
 src/practice-call/   call window + replay renderer (?view=practice-call)
 electron/practiceCallPreload.js
@@ -31,11 +31,11 @@ sample index = ms * 16. Muted time is silence.
 
 - `wavReader.js`: `openGrowingWav(path, { fs }) -> { sampleRate, readMs(startMs, endMs) -> Float32Array (16 kHz mono, -1..1, clamps to written length), writtenMs(), close() }`. Header is 44 bytes; the file may still be growing.
 - `pitch.js`: `trackPitch(samples, sampleRate, { hopMs = 10, minHz = 60, maxHz = 400 }) -> { hopMs, f0: Float32Array }` (YIN, 0 = unvoiced).
-- `prosody.js`: `turnProsody({ samples, sampleRate, startMs, words: [{ text, startMs, endMs }] }) -> { speechMs, wordsPerMinute, pauses: [{ startMs, endMs }], pauseCount, longestPauseMs, pitchMedianHz, pitchRangeSt, loudnessDb, restarts }`. Pauses are silent gaps over 300 ms inside the turn. pitchRangeSt = P90-P10 of voiced f0 in semitones. loudnessDb = median frame RMS dBFS over voiced frames. restarts = immediately repeated tokens or bigrams (compared case-insensitively; this is repetition detection, not a word list).
+- `prosody.js`: `turnProsody({ samples, sampleRate, startMs }) -> { speechMs, pauses: [{ startMs, endMs }], pauseCount, longestPauseMs, pitchMedianHz, pitchRangeSt, loudnessDb }` (`turnProsodyAsync` is the same without holding the event loop). `ear.js` adds `wordCount` and `wordsPerMinute` from the recogniser's word count. Pauses are silent gaps over 300 ms inside the turn. pitchRangeSt = P90-P10 of voiced f0 in semitones. loudnessDb = median frame RMS dBFS over voiced frames.
 - `baseline.js`: `createVoiceBaseline({ minSpeechMs = 20000 }) -> { add(prosody, tone?), ready(), snapshot(), relative(prosody, tone?) -> { rateRatio, pauseRatio, pitchRangeDeltaSt, loudnessDeltaDb, arousalDelta, dominanceDelta, valenceDelta } }`. Fields are null until ready or when inputs are missing.
-- `toneNote.js`: `composeVoiceNote(relative, thresholds = VOICE_NOTE_THRESHOLDS) -> string | null`. Sparse: null unless at least one measure passes its threshold. Phrases relative to the user ("faster than your usual pace", "less confident than your usual", "several long pauses", "restarted a few times"). Thresholds exported as one frozen object.
+- `toneNote.js`: `composeVoiceNote(relative, thresholds = VOICE_NOTE_THRESHOLDS) -> string | null`. Sparse: null unless at least one measure passes its threshold. Phrases relative to the user ("faster than your usual pace", "less confident than your usual", "more long pauses than usual", "flatter than usual"). Thresholds exported as one frozen object.
 - `floorBid.js`: `createFloorBidDetector({ baseline, thresholds = FLOOR_BID_THRESHOLDS }) -> { assess({ samples, sampleRate, overlapMs, wordCount }) -> { decision: 'continue' | 'pause', reason, features } }`. `continue` only for quiet AND short sounds (loudness well below the user's speech median, under ~300 ms, no sharp rising onset). Anything else pauses.
-- `trackWriter.js`: interviewer track rebuilt from what the engine sent and what the helper reported: `createInterviewerTrack({ sampleRate = 24000 }) -> { addUtterance(id, pcm16le, sampleRate), started(id, atMs), paused(id, positionMs, atMs), resumed(id, atMs), ended(id, positionMs, atMs), finalize(path, { durationMs, fs }) }` writes a 24 kHz mono 16-bit WAV aligned to the helper timeline (silence elsewhere; only the played span of each utterance; resampled linearly when needed).
+- `trackWriter.js`: interviewer track rebuilt from what the engine sent and what the helper reported: `createInterviewerTrack({ sampleRate = 24000 }) -> { appendUtterance(id, pcm16le, sampleRate), started(id, atMs), paused(id, positionMs, atMs), resumed(id, atMs), ended(id, positionMs, atMs), finalize(path, { durationMs, fs }) }` writes a 24 kHz mono 16-bit WAV aligned to the helper timeline (silence elsewhere; only the played span of each utterance; resampled linearly when needed).
 - `mixdown.js`: `mixTracks({ candidatePath, interviewerPath, outPath, fs }) -> { durationMs }` 24 kHz mono WAV, candidate upsampled, soft clip.
 - `callMetrics.js`: post-call deterministic metrics (see Analysis).
 
@@ -59,7 +59,8 @@ after the user agrees in the call window (sizes shown). Pinned:
 
 - `elevenKey.js`: `readElevenLabsKey({ execFile }) -> Promise<string>` runs `/usr/bin/security find-generic-password -a <user> -s infinite-canvas-elevenlabs-api-key -w`. Never log, never put in errors.
 - `dialogueVoice.js`: implements the engine's `voice` interface (electron/interviewPracticeCallEngine.js) over `wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input` with `eleven_v4_turbo`, one voice, `sync_alignment=true`, PCM output at the account's rate (44.1 kHz on Pro and above, 24 kHz on free/starter/creator; on a 403 for 44.1 retry at 24). `open({ utteranceId, signal })` returns `{ sampleRate, sendText, finish, cancel, onAudio, onWords }`; `onWords` gives `[{ word, startMs, endMs }]` cumulative from the utterance start, built from character alignment. One WebSocket per utterance (opened at speculation, warm); keep_alive under the 20 s idle limit.
-- `voiceCatalog.js`: pick the persona voice: `pickPersonaVoice({ voices, random, temperament, avoidVoiceIds }) -> { voiceId, gender, age, accent, temperament (requested or null), character: { traits, descriptive, about } }` from account voices labelled conversational (labels gender/age/accent/use_case). No name: since 2026-11-23 the call planner writes each person's name to fit the voice's accent and gender, and the app keeps no name lists (see interview-helper-app.md). `listConversationalVoices({ fetch, key })`.
+- `voiceCatalog.js`: pick the persona voice: `pickPersonaVoice({ voices, random, temperament, avoidVoiceIds }) -> { voiceId, gender, age, accent, temperament (requested or null), character: { traits, descriptive, about } }` from the voices it is given, preferring conversational ones (gender/age/accent/use_case). No name: since 2026-11-23 the call planner writes each person's name to fit the voice's accent and gender, and the app keeps no name lists (see interview-helper-app.md).
+- `panelVoice.js`: one utterance spoken by several interviewers, each on their own voice stream, released in speaking order; `remarkMixer.js` sums a colleague's short remark over the speaker.
 - `liveScribe.js`: `createLiveTranscriber({ key, path, onEvent, ... }) -> { start({ fromMs }), stop(), helperEvent(event) }`, the live transcript of a call on `scribe_v3_live`; passed to the service as `liveTranscriber` from `interviewApp/main.js`, off without it (`interview-practice-call.md`, "Live transcript").
 - `scribe.js`: `transcribeVerbatim({ path, fetch, key }) -> { words: [{ text, startMs, endMs, type }] }` via POST /v1/speech-to-text, model `scribe_v3`, word timestamps, verbatim (fillers kept).
 - `../modelUpgrades.js`, `../modelSelfTests.js`: the daily check for newer voice, transcription and on-device models, the test a new one has to pass, and the way back to the built-in one (`ai-model-selection.md`, "Models with fixed names keep themselves current").
@@ -67,7 +68,7 @@ after the user agrees in the call window (sizes shown). Pinned:
 ## Call service (wave 2), store and window
 
 - Call record dir: `<userData>/practice-calls/<callId>/` (0700): `call.json` (persona, start time, thresholds, transcript with helper-timeline times, events, tone samples, timings), `candidate.wav` (helper), `interviewer.wav` (trackWriter), after the call `call.m4a` (mixdown then `/usr/bin/afconvert -f m4af -d aac`), `analysis.json`. WAVs are deleted once `call.m4a` and `analysis.json` exist. A "Delete recording" action removes the audio, keeps transcript and feedback.
-- Feedback lands in the existing practice store through the registry (`arm` then `finish`), schema extended with optional `callId` and `delivery`.
+- Feedback is saved to the interview's practice history after the review (`recordPracticeFeedback` in `electron/ipc/interviewQaPracticeStore.js`, passed in from `interviewApp/main.js`), schema extended with optional `callId` and `delivery`.
 - Replay audio is served by a privileged `practice-call:` protocol with range requests, readable only for known call ids.
 
 ## Analysis and chapters (wave 3)
@@ -79,7 +80,7 @@ after the user agrees in the call window (sizes shown). Pinned:
 
 ## Call window IPC (wave 2)
 
-Canvas side (`electron/preload.js`, added by the primary): `startPracticeCall({ nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest })` → `practice-call:start` opens the call window; `openPracticeReplay({ nodeId, callId })` → `practice-call:open-replay`; `listPracticeCalls({ nodeId })` → `practice-call:list` → `[{ callId, startedAt, durationMs, persona: { name, role }, hasAudio, analysisStatus }]`.
+App window preload `electron/interviewApp/interviewAppPreload.js`: `startPracticeCall({ nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest })` → `practice-call:start` opens the call window; `startRecallCall({ nodeId, cardIds })` starts a recall call through the same channel; `openPracticeReplay({ nodeId, callId })` → `practice-call:open-replay`; `listPracticeCalls({ nodeId })` → `practice-call:list` → `[{ callId, startedAt, durationMs, persona: { name, role }, hasAudio, analysisStatus }]`.
 
 Call window preload `electron/practiceCallPreload.js` exposes `window.practiceCallAPI` (frozen, validated args, channel prefix `practice-call-window:`):
 - `getState()` → CallState; `onState(cb)` → unsubscribe; `onEvent(cb)` for transient events (caption, chat, timing).

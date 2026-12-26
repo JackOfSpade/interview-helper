@@ -42,11 +42,5 @@
     "node_modules/onnxruntime-common/**/*",
     "node_modules/opusscript/**/*",
     "dist-electron-interview/inferenceWorkerThread.js"
-  ],
-  "extraResources": [
-    {
-      "from": "config/application-model.json",
-      "to": "config/application-model.json"
-    }
   ]
 }

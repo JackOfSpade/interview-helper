@@ -36,8 +36,9 @@ function parseRange(header, size) {
 }
 
 /**
- * Privileged `practice-call://<callId>/call.m4a` handler. Only call ids that
- * exist in the store are readable; traversal, symlinks and unknown ids are 404.
+ * Privileged `practice-call://<callId>/` handler for call.m4a, the shared
+ * screens' files under visuals/ and the example answers under examples/. Only
+ * call ids that exist in the store are readable; traversal, symlinks and unknown ids are 404.
  */
 export function createReplayHandler({ store, createReadStream = nodeCreateReadStream } = {}) {
   if (!store || typeof store.audioPath !== 'function') throw new TypeError('Replay protocol requires a call store.');

@@ -4,7 +4,7 @@
  * The entries of a list that sit on the recording's clock, cut at `cutMs`: one that starts at or after the cut
  * is dropped, and one that runs past it ends at it. An entry with no start time is kept as it is.
  */
-export function entriesCutAt(entries, cutMs) {
+function entriesCutAt(entries, cutMs) {
   if (!Array.isArray(entries) || !Number.isFinite(cutMs)) return entries;
   const kept = [];
   for (const entry of entries) {
@@ -17,7 +17,7 @@ export function entriesCutAt(entries, cutMs) {
 const TIME_KEYS = new Set(['startMs', 'endMs', 'atMs']);
 
 /** A copy of `value` with every time field moved `byMs` earlier (never below zero). */
-export function shiftTimes(value, byMs) {
+function shiftTimes(value, byMs) {
   if (!byMs) return value;
   if (Array.isArray(value)) return value.map(item => shiftTimes(item, byMs));
   if (!value || typeof value !== 'object') return value;
@@ -154,7 +154,7 @@ export function clampedEndOfCutSegment(event, spans) {
 }
 
 /** The pauses as {startMs, endMs} on the call's timeline; one still open ends at the end of the call. */
-export function pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs = null) {
+function pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs = null) {
   // A pause that starts at or after the cut is outside the recording; one running past it ends at it.
   const spans = cutMs === null ? (self.pauseSpans || []) : (self.pauseSpans || []).filter(span => !(span.startMs >= cutMs));
   return spans.map(span => {
@@ -163,4 +163,59 @@ export function pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs = null) {
     const endMs = Math.max(startMs, Math.round((cutMs === null ? endsAt : Math.min(endsAt, cutMs)) - trimmedMs));
     return { startMs, endMs };
   });
+}
+
+/** The record a call that was answered leaves (call.json), and which plan questions the candidate answered. */
+export function buildCallRecord(self, { engineState, reason, durationMs, endOnTimelineMs, cutMs, trimmedMs, leadMs, candidateProsody, voiceBaseline, voicedBaseline, wantsAnalysis, asks, unprepared, candidateVoiceGender, thresholds, now }) {
+  // What the cut dropped from the transcript and the answer timings, counted for the log.
+  let droppedEntries = 0;
+  const cutList = list => {
+    if (cutMs === null) return list;
+    const kept = entriesCutAt(list, cutMs);
+    droppedEntries += (Array.isArray(list) ? list.length : 0) - (Array.isArray(kept) ? kept.length : 0);
+    return kept;
+  };
+  const onCallClock = value => shiftTimes(value, trimmedMs);
+  // Plan numbers the engine counted as asked (a missing value reads as none), and the question ids behind them.
+  const asked = [...new Set((Array.isArray(engineState.askedQuestions) ? engineState.askedQuestions : []).filter(n => Number.isInteger(n) && n >= 1 && n <= (self.plan?.length || 0)))];
+  const askedIds = asked.map(n => self.plan[n - 1]?.id).filter(id => typeof id === 'string' && id);
+  // Asked and answered are different things: a question the candidate never answered was not practised.
+  // An engine that does not report answers (an older one) counts every asked question, as before.
+  const answered = Array.isArray(engineState.answeredQuestions) ? asked.filter(n => engineState.answeredQuestions.includes(n)) : asked;
+  const record = {
+    callId: self.callId, nodeId: self.args.nodeId, startedAt: self.startedAt, endedAt: Date.now(), durationMs,
+    pausedMs: self.pausedMs || 0,
+    // Each pause on the call's own timeline (the same clock as the transcript), for the replay's active length.
+    pauseSpans: pauseSpansOf(self, endOnTimelineMs, trimmedMs, cutMs),
+    ...(Number.isFinite(self.interviewerLeftAtMs) ? { interviewerLeftAtMs: self.interviewerLeftAtMs } : {}),
+    ...(self.endedBySilence ? { endedBy: 'silence' } : {}),
+    persona: self.persona ? { ...self.persona, ...(Number.isFinite(self.leftAt?.A) ? { leftAtMs: self.leftAt.A } : {}) } : null,
+    panel: (self.panel || []).map(entry => ({
+      id: entry.id, name: entry.name, role: entry.role, focus: entry.focus, interrupting: entry.interrupting ?? '', joins: entry.joins,
+      joinedAtMs: entry.joinedAtMs, voiceId: entry.voiceId, room: entry.room ?? null, ...(Number.isFinite(entry.roomAmount) ? { roomAmount: entry.roomAmount } : {}), stability: entry.stability,
+      ...(Number.isFinite(self.leftAt?.[entry.id]) ? { leftAtMs: self.leftAt[entry.id] } : {}),
+    })),
+    pickedQuestions: Array.isArray(self.picked) ? self.picked.slice() : [],
+    // What the planning step decided and which drawn voices it used, so a setup that went wrong can be read back.
+    ...(self.setup ? { setup: self.setup } : {}),
+    ...(self.repeat ? { repeatOf: self.repeat.id } : {}),
+    // What a later replay needs to write an example answer the way the wand would have, and speak it in the candidate's voice.
+    startArgs: { ...self.args }, candidateVoiceIds: self.candidateVoiceIds ?? null,
+    candidateVoiceGender,
+    ...(unprepared ? { unpreparedQuestion: unprepared } : {}),
+    askedQuestions: asked, askedQuestionIds: askedIds, answeredQuestions: answered,
+    steering: self.steering || null, transcript: onCallClock(cutList(stampInjectedLines(engineState.transcript || [], [...(self.injectSpans?.values() ?? [])]
+      // A line still playing when the call ended has no end event: it ran to the end of the recording.
+      .map(span => (Number.isFinite(span.startMs) && !(span.endMs > span.startMs) && Number.isFinite(endOnTimelineMs) && endOnTimelineMs > span.startMs
+        ? { ...span, endMs: endOnTimelineMs, whole: false } : span))))),
+    screens: onCallClock((self.screens || []).map(entry => ({ ...entry }))),
+    pad: { lang: self.padRecord?.lang || '', ...(self.padRecord?.chosen && !self.padRecord?.lang ? { chosen: self.padRecord.chosen } : {}), snapshots: onCallClock((self.padRecord?.snapshots || []).map(entry => ({ ...entry }))), ...(self.padRecord?.typing?.length ? { typing: onCallClock(self.padRecord.typing.map(entry => ({ ...entry }))) } : {}) },
+    timings: { ...self.timings, answers: onCallClock(cutList(self.timings.answers)), setupLeadMs: leadMs, finalizeMs: Math.round(now - self.startedAt - durationMs) },
+    toneSamples: onCallClock(self.toneSamples.slice().sort((left, right) => (left.atMs ?? 0) - (right.atMs ?? 0))), candidateProsody: onCallClock(candidateProsody), voiceBaseline, ...(voicedBaseline ? { voicedBaseline } : {}), recordingLeadMs: leadMs - trimmedMs, thresholds, reason,
+    ...(self.recall ? { recall: self.recall } : {}),
+    ...(self.missedCall ? { returnedCall: self.missedCall.how } : {}),
+    // Until the candidate chooses, the record reads as a call left without feedback: that is what it is if the window closes now.
+    ...(wantsAnalysis && !asks ? {} : { feedbackSkipped: true }),
+  };
+  return { record, answered, droppedEntries };
 }

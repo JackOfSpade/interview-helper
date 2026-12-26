@@ -14,9 +14,10 @@ function frameRms(samples, start, length) {
   return Math.sqrt(sum / count);
 }
 
-// Fills `d` (reused across frames) for tau in [tauMin, tauMax]; entries below tauMin are never written and stay 0.
-function differenceFunction(d, samples, start, windowSamples, tauMin, tauMax) {
-  for (let tau = tauMin; tau <= tauMax; tau += 1) {
+// Fills `d` (reused across frames) for every lag up to tauMax: the running mean that normalises it needs the lags
+// shorter than any period too, or a high voice in noise reads an octave low.
+function differenceFunction(d, samples, start, windowSamples, tauMax) {
+  for (let tau = 1; tau <= tauMax; tau += 1) {
     let sum = 0;
     for (let j = 0; j < windowSamples; j += 1) {
       const delta = samples[start + j] - samples[start + j + tau];
@@ -31,8 +32,8 @@ function cumulativeMeanNormalised(cmnd, d, tauMax) {
   cmnd[0] = 1;
   let running = 0;
   for (let tau = 1; tau <= tauMax; tau += 1) {
-    running += d[tau] ?? 0;
-    cmnd[tau] = running > 0 ? (d[tau] ?? 0) * tau / running : 1;
+    running += d[tau];
+    cmnd[tau] = running > 0 ? d[tau] * tau / running : 1;
   }
 }
 
@@ -71,7 +72,7 @@ function pitchTracker(samples, sampleRate, { hopMs = 10, minHz = 60, maxHz = 400
   function track(frame) {
     const start = frame * hop;
     if (frameRms(samples, start, windowSamples) < floorAmplitude) { f0[frame] = 0; return; }
-    differenceFunction(d, samples, start, windowSamples, tauMin, tauMax);
+    differenceFunction(d, samples, start, windowSamples, tauMax);
     cumulativeMeanNormalised(cmnd, d, tauMax);
     const found = pickPeriod(cmnd, tauMin, tauMax);
     if (!found) { f0[frame] = 0; return; }

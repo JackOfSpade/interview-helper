@@ -1,4 +1,5 @@
 // What the service reads off the brief, the prepared cards and the settled plan. No state, no I/O.
+import { NOTE_CHARS } from './questionHistory.js';
 
 /**
  * The range [low, high] of minutes the interviewer prompts are given for a call, from the length the planner chose:
@@ -32,6 +33,11 @@ export function technicalTopicQuestion(topic) {
   return `[Technical topic, not a fixed question] ${String(topic || '').trim()}. If you pick this, make up your own question or hands-on exercise on this topic, different from one you would have asked on an earlier call.`;
 }
 
+/** The topic inside a technicalTopicQuestion text, or null for any other question: the instruction around it is not for the candidate. */
+export function topicOfQuestion(text) {
+  return /^\[Technical topic, not a fixed question\]\s*(.+?)\.?\s+If you pick this, make up your own/u.exec(text)?.[1] ?? null;
+}
+
 /**
  * The question pool as the planner and the interviewers see it: questions only, numbered from 1.
  * The prepared answers stay on the saved plan for the review after the call and go no further.
@@ -62,17 +68,14 @@ export function interviewerPoolOf(self) {
 }
 
 /** The sentences of a spoken reply that ask something (the reaction and small talk around them dropped); the whole reply when none does. */
-export function spokenQuestion(said) {
+function spokenQuestion(said) {
   const text = String(said ?? '').replace(/\s+/gu, ' ').trim();
   const asking = text.split(/(?<=[.!?])\s+/u).filter(sentence => sentence.includes('?'));
   return asking.length ? asking.join(' ') : text;
 }
 
-// The length the question history keeps of a note (NOTE_CHARS in questionHistory.js).
-const NOTE_LIMIT = 300;
-
 /** What a prepared problem is, for the notes: its part titles, then the planner's one line on the task, else the start of the first part (a kept interview from before the planner wrote one), which is often only the data. */
-export function problemNote(problem, { withContent = true } = {}) {
+function problemNote(problem, { withContent = true } = {}) {
   const parts = Array.isArray(problem?.parts) ? problem.parts : [];
   const titles = parts.map(part => String(part?.title ?? '').trim()).filter(Boolean).join(' / ');
   const first = String(parts[0]?.content ?? '').replace(/\*\*(?=\S)(.+?\S|\S)\*\*(?=\s|[.,:;!?)]|$)/gu, '$1').replace(/\s+/gu, ' ').trim();
@@ -81,12 +84,12 @@ export function problemNote(problem, { withContent = true } = {}) {
   if (titles && task) return `${titles}: ${task}`;
   if (!(titles && first)) return titles;
   const note = `${titles}: ${first}`;
-  if (note.length <= NOTE_LIMIT) return note;
+  if (note.length <= NOTE_CHARS) return note;
   // The history cuts a long note at its limit; end it at a sentence end instead when one falls past half of it.
   // A sentence end is a mark followed by a space and a capital, bracket or quote: not "e.g. numbers" or "3.14".
-  const ends = [...note.slice(0, NOTE_LIMIT + 2).matchAll(/[.!?](?=\s+[\p{Lu}("'`])/gu)].filter(match => match.index < NOTE_LIMIT);
+  const ends = [...note.slice(0, NOTE_CHARS + 2).matchAll(/[.!?](?=\s+[\p{Lu}("'`])/gu)].filter(match => match.index < NOTE_CHARS);
   const end = ends.length ? ends[ends.length - 1].index + 1 : 0;
-  return end > NOTE_LIMIT / 2 ? note.slice(0, end) : note;
+  return end > NOTE_CHARS / 2 ? note.slice(0, end) : note;
 }
 
 /** The prepared brief flattened into the prompt module's brief shape. */
@@ -111,7 +114,7 @@ export function preparedAnswerText(card) {
   const parts = [textOf(card?.headline), ...(Array.isArray(card?.bullets) ? card.bullets.map(textOf) : []), textOf(card?.example)];
   const seen = new Set();
   const lines = parts.filter(part => part && !seen.has(part) && seen.add(part));
-  return lines.length ? lines.join('\n') : textOf(card?.answer);
+  return lines.join('\n');
 }
 
 /**

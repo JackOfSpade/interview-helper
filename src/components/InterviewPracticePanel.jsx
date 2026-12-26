@@ -1,15 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Mic } from 'lucide-react';
-import { callLengthMs, KIND_LABELS } from '../practice-call/replayModel.js';
+import { callLengthMs } from '../practice-call/replayModel.js';
 
 // The hub side of practice mode: starts the in-app local voice practice call and
 // lists past calls so a recorded call can be replayed with its feedback.
 
-const scoreTone = score => (typeof score !== 'number' ? 'text-white/50' : score >= 8 ? 'text-emerald-200' : score >= 5 ? 'text-amber-100' : 'text-red-200');
-const Score = ({ value }) => (typeof value === 'number' ? <span className={`text-[11px] font-semibold ${scoreTone(value)}`}>{value}/10</span> : null);
 const durationLabel = ms => { const total = Math.max(0, Math.round((Number(ms) || 0) / 1000)); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; };
-// Communication notes that need spoken answers to mean anything.
-const SPOKEN_ONLY_NOTES = new Set(['pace', 'pauses', 'confidence', 'filler', 'fillers']);
 const when = iso => { const date = new Date(iso || ''); return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(); };
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 /** One saved interview in the chooser: who runs it, what it covers and when it was last held. */
@@ -22,51 +18,8 @@ function savedInterviewLabel(item) {
   return parts.join(' · ');
 }
 
-// A technical-topic card's stored text is an instruction to the interviewer; the reader sees "Technical topic: <topic>" (the stored text stays the card's identity).
-function questionLabel(question) {
-  const hit = /^\[Technical topic[^\]]*\]\s*([\s\S]*?)\.?\s*If you pick this[\s\S]*$/u.exec(String(question ?? ''));
-  return hit ? `Technical topic: ${hit[1].trim()}` : question;
-}
-
-// `compact` leaves out the overall score, summary and priorities, for a screen that already shows them.
-export function FeedbackView({ feedback, typedOnly = false, compact = false }) {
-  if (!feedback) return null;
-  const allPlanned = [...(feedback.planned || [])];
-  const unasked = allPlanned.filter(item => !item.asked);
-  const planned = allPlanned.filter(item => item.asked).sort((a, b) => (a.asked === b.asked ? (a.score ?? 11) - (b.score ?? 11) : a.asked ? -1 : 1));
-  const communication = Object.entries(feedback.communication || {}).filter(([key, text]) => text && !(typedOnly && SPOKEN_ONLY_NOTES.has(key)));
-  return <div className="space-y-2" data-testid="practice-feedback">
-    {!compact && <p className="text-xs text-white/80"><span className="font-semibold">Overall</span> <Score value={feedback.overall?.score} />{feedback.receivedAt ? <span className="text-[10px] text-white/45"> · {when(feedback.receivedAt)}</span> : null}</p>}
-    {!compact && <p className="text-[11px] text-white/75 whitespace-pre-wrap">{feedback.overall?.summary}</p>}
-    {!compact && feedback.priorities?.length > 0 && <div><p className="text-[10px] font-semibold uppercase text-white/45">Work on first</p><ol className="list-decimal pl-4 text-[11px] text-amber-100 space-y-0.5">{feedback.priorities.map((item, index) => <li key={index}>{item}</li>)}</ol></div>}
-    {(planned.length > 0 || unasked.length > 0) && <div><p className="text-[10px] font-semibold uppercase text-white/45">Planned questions · weakest first</p><ul className="space-y-1.5">{planned.map((item, index) => <li key={index} className="break-inside-avoid rounded-md border border-white/10 bg-black/20 p-1.5">
-      <p className="text-[11px] text-white/85"><Score value={item.score} /> {item.score != null ? '· ' : ''}{questionLabel(item.question)}</p>
-      {!compact && item.askedAs && <p className="text-[10px] text-white/55">Asked as: {item.askedAs}</p>}
-      <section className="practice-memorized" aria-label="Memorized answer"><p className="text-[10px] font-semibold uppercase text-white/40">Memorized answer</p>
-        {item.covered && <p className="text-[11px] text-white/70">{item.covered}</p>}
-        {item.adapted && <p className="text-[11px] text-white/70">Adapting: {item.adapted}</p>}
-        {item.improve && <p className="text-[11px] text-amber-100">Practice: {item.improve}</p>}
-        {!item.covered && !item.adapted && !item.improve && <p className="text-[11px] text-white/45">No notes.</p>}</section>
-      {item.extension && <details className="practice-extension text-[11px] text-white/60"><summary className="cursor-pointer">Optional extension</summary>
-        <p className="text-[10px] text-white/45">Say this only if you can back it with a real example.</p>
-        <p>{item.extension}</p></details>}
-    </li>)}</ul>
-      {unasked.length > 0 && <details data-testid="practice-unasked" className="mt-1.5 text-[11px] text-white/60"><summary className="cursor-pointer">{unasked.length === 1 ? '1 prepared question was not asked' : `${unasked.length} prepared questions were not asked`}</summary>
-        <ul className="mt-1 list-disc space-y-0.5 pl-4">{unasked.map((item, index) => <li key={index}>{questionLabel(item.question)}</li>)}</ul></details>}</div>}
-    {feedback.moments?.length > 0 && <div><p className="text-[10px] font-semibold uppercase text-white/45">Rest of the call</p><ul className="space-y-1">{feedback.moments.map((item, index) => <li key={index} className="text-[11px] text-white/75"><span className="text-violet-200">{KIND_LABELS[item.kind] || item.kind}</span> <Score value={item.score} /> · {item.prompt}{item.note ? <span className="text-white/60"> — {item.note}</span> : null}</li>)}</ul></div>}
-    {communication.length > 0 && <div><p className="text-[10px] font-semibold uppercase text-white/45">Communication</p><ul className="space-y-0.5">{communication.map(([key, text]) => <li key={key} className="text-[11px] text-white/75"><span className="capitalize text-violet-200">{key}</span>: {text}</li>)}</ul></div>}
-  </div>;
-}
-
-export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest, ready, disabled, steering, onSteeringChange }) {
+export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest, ready, disabled, steering = '', onSteeringChange }) {
   const [practiceBusy, setPracticeBusy] = useState(false);
-  const [localSteering, setLocalSteering] = useState('');
-  // The interview owns the text when it passes a handler; without one the panel keeps it.
-  const steeringText = typeof steering === 'string' ? steering : localSteering;
-  const setSteeringText = text => {
-    if (typeof onSteeringChange === 'function') onSteeringChange(text);
-    else setLocalSteering(text);
-  };
   const [pastCalls, setPastCalls] = useState([]);
   const [pastNotice, setPastNotice] = useState(null);
   // Interviews held before for this job and company: after Start, the candidate picks a new one or one of these again.
@@ -76,7 +29,7 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
   const [confirmForget, setConfirmForget] = useState(null);
   // The focus box stays out of the way until asked for, unless a focus is already saved.
   const [focusOpen, setFocusOpen] = useState(false);
-  const showFocus = focusOpen || steeringText.trim().length > 0;
+  const showFocus = focusOpen || steering.trim().length > 0;
   const api = typeof window !== 'undefined' ? window.electronAPI : null;
   const savedReady = typeof api?.listSavedPracticeInterviews === 'function';
   const loadSaved = useCallback(async () => {
@@ -125,7 +78,7 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
     setChoosing(false);
     setPracticeBusy(true);
     setPastNotice(null);
-    const focus = steeringText.trim();
+    const focus = steering.trim();
     try {
       const result = await api.startPracticeCall({
         nodeId, briefRecordId, snapshotId, canonicalJobUrl, bundleArtifactId, bundleArtifactDigest,
@@ -160,8 +113,8 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
   if (!ready && !practiceBusy && !choosing && pastCalls.length === 0) return null;
   const canCall = ready && !disabled && !practiceBusy;
   const whyNot = ready && disabled && !practiceBusy ? 'Available once the current task finishes.' : '';
-  const primary = 'nodrag rounded-md bg-violet-500/40 px-4 py-2 text-[12px] font-semibold text-violet-50 hover:bg-violet-500/50 disabled:opacity-50';
-  const small = 'nodrag rounded border border-white/10 px-1.5 py-0.5 text-[11px] hover:bg-white/5 disabled:opacity-40';
+  const primary = 'rounded-md bg-violet-500/40 px-4 py-2 text-[12px] font-semibold text-violet-50 hover:bg-violet-500/50 disabled:opacity-50';
+  const small = 'rounded border border-white/10 px-1.5 py-0.5 text-[11px] hover:bg-white/5 disabled:opacity-40';
   return <section className="space-y-2" aria-label="Practice interview">
     <p className="text-[12px] font-medium text-violet-200"><Mic size={12} className="mr-1 inline" aria-hidden="true" />Practice interview</p>
     <div className="space-y-2">
@@ -190,7 +143,7 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
             </div>
           </li>;
         })}</ul>
-        <button type="button" className="nodrag text-[11px] text-white/55 underline hover:text-white/75" onClick={() => { setChoosing(false); setConfirmForget(null); }}>Back</button>
+        <button type="button" className="text-[11px] text-white/55 underline hover:text-white/75" onClick={() => { setChoosing(false); setConfirmForget(null); }}>Back</button>
       </div>
         : ready && <>
           <button type="button" className={primary} onClick={startCall} disabled={!canCall}>{practiceBusy ? 'Getting ready in the call window…' : 'Start practice call'}</button>
@@ -198,9 +151,9 @@ export function InterviewPracticePanel({ nodeId, briefRecordId, snapshotId, cano
             // Always editable: the text only takes effect at Start, so typing it while a call cannot start yet is harmless.
             ? <label className="block space-y-1">
               <span className="text-[11px] font-medium text-white/60">Focus</span>
-              <textarea className="nodrag w-full max-w-md rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/40" rows={2} value={steeringText} onChange={event => setSteeringText(event.target.value)} placeholder="e.g. a first recruiter screen, light on technical questions" autoFocus={!steeringText} />
+              <textarea className="w-full max-w-md rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white placeholder:text-white/40" rows={2} value={steering} onChange={event => onSteeringChange(event.target.value)} placeholder="e.g. a first recruiter screen, light on technical questions" autoFocus={!steering} />
             </label>
-            : <p><button type="button" className="nodrag text-[11px] text-violet-200 underline" onClick={() => setFocusOpen(true)}>Add a focus</button></p>}
+            : <p><button type="button" className="text-[11px] text-violet-200 underline" onClick={() => setFocusOpen(true)}>Add a focus</button></p>}
         </>}
       {whyNot && <p className="text-[11px] text-white/50">{whyNot}</p>}
       {pastNotice && <p role="alert" className="text-[11px] text-red-200">{pastNotice}</p>}

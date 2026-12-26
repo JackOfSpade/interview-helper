@@ -15,7 +15,7 @@ export const SMART_TURN_URL =
 export const TONE_URL =
   'https://zenodo.org/api/records/6221127/files/w2v2-L-robust-12.6bc4a7fd-1.1.0.zip/content';
 
-export const MODEL_DOWNLOAD_USER_AGENT = 'practice-call-model-download/1.0';
+const MODEL_DOWNLOAD_USER_AGENT = 'practice-call-model-download/1.0';
 
 export const MODEL_SPECS = Object.freeze({
   smartTurn: Object.freeze({
@@ -42,7 +42,7 @@ export const MODEL_SPECS = Object.freeze({
   }),
 });
 
-export function defaultUnzip(zipPath, destDir) {
+function defaultUnzip(zipPath, destDir) {
   return new Promise((resolve, reject) => {
     execFile('/usr/bin/ditto', ['-x', '-k', zipPath, destDir], (error, stdout, stderr) => {
       if (!error) {
@@ -55,7 +55,7 @@ export function defaultUnzip(zipPath, destDir) {
   });
 }
 
-export async function hashFile(filePath, algorithm, { createReadStream = fsSync.createReadStream } = {}) {
+async function hashFile(filePath, algorithm, { createReadStream = fsSync.createReadStream } = {}) {
   const hash = createHash(algorithm);
   await pipeline(createReadStream(filePath), hash);
   return hash.digest('hex');

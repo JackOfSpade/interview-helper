@@ -4,15 +4,16 @@ import { ConfirmDialog, CardForm, ClearAll, UndoClear, PractisedCount, QaCard, b
 import { careerChoices } from './sessions';
 import { CareerConversionList } from './CareerConversionList';
 import { PopoverMenu, menuItemClass } from './PopoverMenu';
-import { isPassThroughCareerName, planCareerConversionResults } from './careerConversionText';
+import { convertCareerDrop, needsCareerConversion, UNSAFE_CAREER_NAME } from './careerConversionText';
+import { safeFilename } from './panelState';
 import { newQaCard, requestQaChange, useQaChanges } from '../hooks/useQaChanges';
 import { usePublishJobRunStatus } from '../hooks/usePublishJobRunStatus';
 import { filesToDropPayloads } from '../utils/fileDropUtils';
 import { generateId } from '../utils/idGenerator';
+import { SHA_256_HEX_RE } from '../utils/sha256Hex';
 import { PREPARATION_FAILURE_CODE_RE, preparationFailureMessageFor } from '../utils/preparationFailureMessages';
 
 const GENERAL_CAREER_NODE_ID = 'general-qa';
-const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
 const GENERIC_FAILURE = 'General Q&A could not be written. Your cards were kept; try again.';
 const MIN_CARDS_FOR_SEARCH = 8;
 const MORE_BUTTON_ID = 'general-qa-more-actions';
@@ -24,7 +25,6 @@ const NEW_CARD = newQaCard('foundation');
 
 const baseName = path => String(path || '').split(/[\\/]/u).pop();
 const noAnswer = card => card.status === 'needs-prep' || card.status === 'empty';
-const safeName = value => typeof value === 'string' && value.trim() && value.trim().length <= 180 && !/[\p{Cc}\p{Cf}]/u.test(value) ? value.trim() : null;
 const runIdFor = () => `interview-general-${generateId()}`.replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 64);
 const matches = (card, query) => !query || [card.question, card.answer].some(item => String(item || '').toLocaleLowerCase().includes(query));
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -272,22 +272,17 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     careerBusy.current = true; setCareerError(''); setConversion(null);
     let good = dropped; let names = dropped.map(baseName);
     try {
-      const convert = window.interviewAppAPI?.convertCareerFiles;
-      if (typeof convert === 'function' && !dropped.every(isPassThroughCareerName)) {
+      if (needsCareerConversion(dropped)) {
         setConverting(true);
-        let reply = null; let failed = false;
-        try { reply = await convert.call(window.interviewAppAPI, { nodeId: GENERAL_CAREER_NODE_ID, filePaths: dropped }); } catch { failed = true; }
+        const converted = await convertCareerDrop(GENERAL_CAREER_NODE_ID, dropped);
         setConverting(false);
-        const plan = failed ? null : planCareerConversionResults(dropped, reply);
-        if (!plan) { setCareerError('The files could not be converted to text. Try again.'); return; }
-        setConversion(plan.rows);
-        if (!plan.good.length) { setCareerError('None of the dropped files could be converted to text, so nothing was imported.'); return; }
-        if (plan.refused) setCareerError(`${plan.refused} of ${dropped.length} files could not be converted and were left out. Continuing with the ${plan.good.length} that were.`);
-        good = plan.good.map(item => item.filePath);
-        names = plan.rows.filter(row => row.ok).map(row => row.name);
+        setConversion(converted.rows);
+        if (converted.error) { setCareerError(converted.error); return; }
+        if (converted.warning) setCareerError(converted.warning);
+        ({ good, names } = converted);
       }
-      const filenames = names.map(safeName).filter(Boolean).slice(0, 50);
-      if (filenames.length !== names.length) { setCareerError('Each career file needs a safe visible filename. Rename files containing control or invisible formatting characters and try again.'); return; }
+      const filenames = names.map(safeFilename).filter(Boolean).slice(0, 50);
+      if (filenames.length !== names.length) { setCareerError(UNSAFE_CAREER_NAME); return; }
       if (!window.electronAPI?.parseCareerData) { setCareerError('Reading career files is unavailable in this app version.'); return; }
       setImporting(true);
       const manualAiRunId = `interview-helper:compile:${generateId()}`;
@@ -309,8 +304,12 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault(); event.stopPropagation(); setDropActive(true);
   };
+  // A drop that would be ignored is not invited. The drag is still taken, so Electron does not open the file.
+  const dropInvited = dropActive && !readOnly;
   const onDragLeave = event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropActive(false); };
   const onDrop = event => {
+    // Text dragged within a field bubbles up here too and must keep its own behaviour.
+    if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault(); event.stopPropagation(); setDropActive(false);
     void importFiles(filesToDropPayloads(event.dataTransfer?.files).map(file => file.path));
   };
@@ -405,7 +404,7 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
     <button type="button" className={buttonClass} disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>;
   return <section hidden={!visible} aria-label="General Q&A" data-testid="general-qa-view" data-career-drop className={visible ? '@container relative flex flex-col lg:h-full lg:min-h-0' : ''}
     onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
-    {dropActive && !needsDrop && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-emerald-300/70 bg-[#111018]/85 text-sm text-emerald-100">Drop to use these career files</div>}
+    {dropInvited && !needsDrop && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-emerald-300/70 bg-[#111018]/85 text-sm text-emerald-100">Drop to use these career files</div>}
     <header className="shrink-0 space-y-3 px-5 pb-3 pt-5 lg:px-6">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
@@ -422,9 +421,9 @@ export function GeneralQaView({ sessions = [], generalCareer = null, onGeneralCa
 
       {!awaitingFirstLoad && empty && !running && <UndoClear count={qa.undoCount} disabled={readOnly || busy} onUndo={() => mutate('undoClear', 'foundation')} />}
 
-      {needsDrop && <div className={`space-y-2 rounded-lg border border-dashed px-4 py-5 ${dropActive ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-white/20 bg-white/[0.03]'}`}>
+      {needsDrop && <div className={`space-y-2 rounded-lg border border-dashed px-4 py-5 ${dropInvited ? 'border-emerald-300/80 bg-emerald-500/15' : 'border-white/20 bg-white/[0.03]'}`}>
         {progress ? null : <>
-          <p className="text-sm font-medium text-white">{dropActive ? 'Drop to use these career files' : 'Drop your career files'}</p>
+          <p className="text-sm font-medium text-white">{dropInvited ? 'Drop to use these career files' : 'Drop your career files'}</p>
           <p className="text-xs text-white/60">Any format; use your original career notes, not application documents.</p>
           <button type="button" className={buttonClass} disabled={readOnly || !canChoose} onClick={() => { void chooseFiles(); }}>Choose files…</button>
         </>}

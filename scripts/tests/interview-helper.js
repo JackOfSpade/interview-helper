@@ -95,7 +95,7 @@ export default [
   {
     name: 'interview helper: renderer and IPC canonicalize repaired job URLs identically',
     run: async () => {
-      const { normalizeInterviewPreparationJobUrl } = await import('../../electron/ipc/interviewPreparation.js');
+      const { normalizeInterviewPreparationJobUrl } = await import('../../electron/ipc/interviewPreparationCommon.js');
       const urls = [
         ' https://jobs.example.test/openings/42?ref=canvas#details ',
         'https://www.google.com/search?q=Product+Manager&ibp=htl;jobs&htidocid=abc123#htivrt=jobs',
@@ -116,7 +116,7 @@ export default [
   {
     name: 'interview helper: strips secret and tracking URL data at renderer and IPC boundaries',
     run: async () => {
-      const { normalizeInterviewPreparationJobUrl } = await import('../../electron/ipc/interviewPreparation.js');
+      const { normalizeInterviewPreparationJobUrl } = await import('../../electron/ipc/interviewPreparationCommon.js');
       const privacyCases = [
         ['https://jobs.example.test/openings/42?access_token=top-secret&ref=canvas#candidate@example.test', 'https://jobs.example.test/openings/42'],
         ['https://research.example.test/article?token=abc123&signature=deadbeef&utm_source=email', 'https://research.example.test/article'],
@@ -392,7 +392,7 @@ export default [
   {
     name: 'interview helper: Google Jobs document ids keep their base64 padding and nothing else',
     run: async () => {
-      const { normalizeInterviewPreparationJobUrl } = await import('../../electron/ipc/interviewPreparation.js');
+      const { normalizeInterviewPreparationJobUrl } = await import('../../electron/ipc/interviewPreparationCommon.js');
       const padded = 'https://www.google.com/search?q=ada%40example.test&udm=8&htidocid=ZMarQLnfvtRm5rkhAAAAAA%3D%3D&hl=en&token=secret';
       const expected = 'https://www.google.com/search?udm=8&htidocid=ZMarQLnfvtRm5rkhAAAAAA%3D%3D&hl=en';
       assert(canonicalInterviewJobUrl(padded) === expected && normalizeInterviewPreparationJobUrl(padded) === expected,

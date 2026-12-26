@@ -26,7 +26,7 @@ export const DEFAULT_CANDIDATE_VOICE_GENDER = 'male';
 export const TAG_TIMEOUT_MS = 4000;
 // Lines tagged ahead (the steps of a worked exercise) go in one call, and nobody waits on it until a line opens, so it
 // may take longer; each line still waits at most TAG_TIMEOUT_MS from its own start.
-export const PREPARE_TIMEOUT_MS = 15000;
+const PREPARE_TIMEOUT_MS = 15000;
 // A line this short (a goodbye, a thank-you) is said as written: a call for tags would hold it longer than it takes to say.
 const UNTAGGED_WORDS = 10;
 const TRANSCRIPT_TURNS = 12;
@@ -94,17 +94,10 @@ export function candidateTagPrompt({ text, sentences: given = null, transcript =
 }
 
 /**
- * The line with the model's tags inserted, or null when there are none to insert. The reply is read
- * leniently: each "<number>: [tag]" line names a sentence; anything malformed or out of range is
- * ignored, and only the first tag for a sentence counts. The words of the line are never touched,
- * so there is nothing to check afterwards.
+ * The reply's tags by sentence index (0-based). The reply is read leniently: each "<number>: [tag]" line
+ * names a sentence; anything malformed or out of range is ignored, and only the first tag for a sentence
+ * counts. The words of the line are never touched, so there is nothing to check afterwards.
  */
-export function applyTags(original, reply) {
-  const sentences = splitSentences(String(original ?? '').trim());
-  return insertTags(sentences, parseTags(reply, sentences.length));
-}
-
-/** The reply's tags by sentence index (0-based), read leniently as applyTags describes. */
 function parseTags(reply, count) {
   const tags = new Map();
   for (const row of String(reply ?? '').split('\n')) {
@@ -129,29 +122,40 @@ function insertTags(sentences, tags, offset = 0) {
 }
 
 /**
+ * One tagging call: the reply's text, or null when it failed or was not back within `timeoutMs`
+ * (the call is then aborted through `controller`).
+ */
+async function askForTags({ tagText, prompt, controller, clock, timeoutMs }) {
+  let timer = null;
+  try {
+    const timeout = new Promise(resolve => { timer = clock.setTimeout(() => { try { controller.abort(); } catch { /* already stopped */ } resolve(null); }, timeoutMs); });
+    const reply = await Promise.race([Promise.resolve(tagText({ prompt, signal: controller.signal })).catch(() => null), timeout]);
+    return typeof reply === 'string' ? reply : reply?.text ?? null;
+  } catch {
+    return null;
+  } finally {
+    try { if (timer !== null) clock.clearTimeout(timer); } catch { /* fired */ }
+  }
+}
+
+/**
  * Tags for one line, or the line as written. Never throws: tags are an improvement, never a
  * reason to keep the interviewer waiting or to lose the line.
  */
 export async function tagCandidateLine({ tagText, text, transcript, brief, signal, clock = globalThis, timeoutMs = TAG_TIMEOUT_MS } = {}) {
   const line = String(text ?? '').trim();
   if (!line || typeof tagText !== 'function') return { text: line, tagged: false, tags: 0 };
+  if (signal?.aborted) return { text: line, tagged: false, tags: 0 };
   const controller = new AbortController();
   const stop = () => { try { controller.abort(); } catch { /* already stopped */ } };
-  if (signal?.aborted) return { text: line, tagged: false, tags: 0 };
   signal?.addEventListener?.('abort', stop, { once: true });
-  let timer = null;
   try {
-    const timeout = new Promise(resolve => { timer = clock.setTimeout(() => { stop(); resolve(null); }, timeoutMs); });
-    const reply = await Promise.race([
-      Promise.resolve(tagText({ prompt: candidateTagPrompt({ text: line, transcript, role: brief?.role, company: brief?.company }), signal: controller.signal })).catch(() => null),
-      timeout,
-    ]);
+    const reply = await askForTags({ tagText, prompt: candidateTagPrompt({ text: line, transcript, role: brief?.role, company: brief?.company }), controller, clock, timeoutMs });
     const sentences = splitSentences(line);
-    const tags = parseTags(typeof reply === 'string' ? reply : reply?.text, sentences.length);
+    const tags = parseTags(reply, sentences.length);
     const tagged = insertTags(sentences, tags);
     return tagged ? { text: tagged, tagged: true, tags: tags.size } : { text: line, tagged: false, tags: 0 };
   } finally {
-    try { if (timer !== null) clock.clearTimeout(timer); } catch { /* fired */ }
     signal?.removeEventListener?.('abort', stop);
   }
 }
@@ -161,7 +165,7 @@ export async function tagCandidateLine({ tagText, text, transcript, brief, signa
  * when the call fails, runs past `timeoutMs` or tags none of its sentences. Heard 2026-11-22: the seven steps of a
  * worked exercise went out as seven calls at once, and every one of them ran past the 4 s limit.
  */
-export async function tagCandidateLines({ tagText, texts = [], transcript, brief, clock = globalThis, timeoutMs = PREPARE_TIMEOUT_MS } = {}) {
+async function tagCandidateLines({ tagText, texts = [], transcript, brief, clock = globalThis, timeoutMs = PREPARE_TIMEOUT_MS } = {}) {
   const lines = (Array.isArray(texts) ? texts : []).map(value => String(value ?? '').trim());
   // `reply` is the model's answer (clipped) or null when there was none: a failed or late call, told apart in the log
   // from a reply that tagged nothing.
@@ -169,29 +173,16 @@ export async function tagCandidateLines({ tagText, texts = [], transcript, brief
   const split = lines.map(line => splitSentences(line));
   const all = split.flat();
   if (!all.length || typeof tagText !== 'function') return plain();
-  const controller = new AbortController();
-  let timer = null;
-  try {
-    const timeout = new Promise(resolve => { timer = clock.setTimeout(() => { try { controller.abort(); } catch { /* stopped */ } resolve(null); }, timeoutMs); });
-    const reply = await Promise.race([
-      Promise.resolve(tagText({ prompt: candidateTagPrompt({ sentences: all, transcript, role: brief?.role, company: brief?.company }), signal: controller.signal })).catch(() => null),
-      timeout,
-    ]);
-    const replyText = typeof reply === 'string' ? reply : reply?.text;
-    const tags = parseTags(replyText, all.length);
-    const shown = typeof replyText === 'string' ? clip(replyText, REPLY_LOGGED_MAX) : null;
-    let offset = 0;
-    return lines.map((text, index) => {
-      const tagged = insertTags(split[index], tags, offset);
-      const landed = split[index].filter((_, at) => tags.has(offset + at)).length;
-      offset += split[index].length;
-      return tagged ? { text: tagged, tagged: true, tags: landed, reply: shown } : { text, tagged: false, tags: 0, reply: shown };
-    });
-  } catch {
-    return plain();
-  } finally {
-    try { if (timer !== null) clock.clearTimeout(timer); } catch { /* fired */ }
-  }
+  const replyText = await askForTags({ tagText, prompt: candidateTagPrompt({ sentences: all, transcript, role: brief?.role, company: brief?.company }), controller: new AbortController(), clock, timeoutMs });
+  const tags = parseTags(replyText, all.length);
+  const shown = typeof replyText === 'string' ? clip(replyText, REPLY_LOGGED_MAX) : null;
+  let offset = 0;
+  return lines.map((text, index) => {
+    const tagged = insertTags(split[index], tags, offset);
+    const landed = split[index].filter((_, at) => tags.has(offset + at)).length;
+    offset += split[index].length;
+    return tagged ? { text: tagged, tagged: true, tags: landed, reply: shown } : { text, tagged: false, tags: 0, reply: shown };
+  });
 }
 
 /** The prepared result, or the line as written when it is not back within `ms` (the line is not held up longer). */

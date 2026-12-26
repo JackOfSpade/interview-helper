@@ -96,10 +96,6 @@ export function createWarmProcess(handle, outputLimit) {
   let dead = false;
   let sessionId;
   let rateLimit = null;
-  const idleWaiters = [];
-  function notifyIdle() {
-    if (dead || !pending && !queued.length) for (const resolve of idleWaiters.splice(0)) resolve();
-  }
   function fail(code) {
     if (dead) return;
     dead = true;
@@ -108,7 +104,6 @@ export function createWarmProcess(handle, outputLimit) {
     current?.cleanup();
     current?.reject(transportError(code));
     for (const waiting of queued.splice(0)) { waiting.cleanup(); waiting.reject(transportError(code)); }
-    notifyIdle();
     void handle.stop();
   }
   child.stdout.setEncoding('utf8');
@@ -153,7 +148,7 @@ export function createWarmProcess(handle, outputLimit) {
   });
   handle.done.then(() => fail('TRANSPORT_UNAVAILABLE'));
   function sendNext() {
-    if (dead || pending || !queued.length) { notifyIdle(); return; }
+    if (dead || pending || !queued.length) return;
     pending = queued.shift();
     bytes = 0;
     const message = { type: 'user', message: { role: 'user', content: pending.prompt }, parent_tool_use_id: null, uuid: pending.uuid, client_composed: true };
@@ -178,9 +173,6 @@ export function createWarmProcess(handle, outputLimit) {
         queued.push(current);
         sendNext();
       });
-    },
-    whenIdle() {
-      return dead || !pending && !queued.length ? Promise.resolve() : new Promise(resolve => idleWaiters.push(resolve));
     },
     close() { fail('CANCELLED'); return handle.stop(); },
   };

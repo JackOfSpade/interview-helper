@@ -18,23 +18,23 @@ function finiteOrNull(value) { return Number.isFinite(value) ? value : null; }
 // prosody.js reports 0 for a pitch or a pace it could not measure, and -120 dB for no speech: those are
 // gaps, not a flat, slow or silent voice, so they neither enter a baseline nor are compared with one.
 const SILENT_DB = -120;
-export const measuredPace = prosody => (prosody?.wordsPerMinute > 0 ? prosody.wordsPerMinute : null);
+const measuredPace = prosody => (prosody?.wordsPerMinute > 0 ? prosody.wordsPerMinute : null);
 export const measuredPitchRange = prosody => (prosody?.pitchMedianHz === 0 ? null : finiteOrNull(prosody?.pitchRangeSt));
 export const measuredLoudness = prosody => (prosody?.loudnessDb > SILENT_DB ? prosody.loudnessDb : null);
 
 // "Long pauses" are gaps a listener notices (a breath between phrases is 300 to 500 ms), counted per minute of speech
 // so a long answer is not "pausing more" just for being long. Short stretches count as this long, so one pause in a
 // few seconds of speech does not read as a high rate.
-export const LONG_PAUSE_MS = 700;
+const LONG_PAUSE_MS = 700;
 const PAUSE_RATE_MIN_SPAN_MS = 15000;
-export function longPauseCount(prosody) {
+function longPauseCount(prosody) {
   return Array.isArray(prosody?.pauses)
     ? prosody.pauses.filter(pause => Number(pause?.endMs) - Number(pause?.startMs) >= LONG_PAUSE_MS).length
     : finiteOrNull(prosody?.longPauseCount) ?? finiteOrNull(prosody?.pauseCount); // without the pauses, every one counts
 }
 // One long pause is a breath or a thought, not a habit: a turn needs at least this many before it can read as pausing more.
-export const MIN_LONG_PAUSES_FOR_RATIO = 2;
-export function longPausesPerMinute(prosody) {
+const MIN_LONG_PAUSES_FOR_RATIO = 2;
+function longPausesPerMinute(prosody) {
   const speechMs = finiteOrNull(prosody?.speechMs) ?? 0;
   const count = longPauseCount(prosody);
   if (count === null) return null;
@@ -86,7 +86,7 @@ export function createVoiceBaseline({ minSpeechMs = 20000 } = {}) {
     relative(prosody, tone) {
       const empty = {
         rateRatio: null, pauseRatio: null, pitchRangeDeltaSt: null, loudnessDeltaDb: null,
-        arousalDelta: null, dominanceDelta: null, valenceDelta: null, restarts: null,
+        arousalDelta: null, dominanceDelta: null, valenceDelta: null,
       };
       if (!ready() || !prosody) return empty;
       const base = medians();
@@ -112,7 +112,6 @@ export function createVoiceBaseline({ minSpeechMs = 20000 } = {}) {
         arousalDelta: toneDelta('arousal'),
         dominanceDelta: toneDelta('dominance'),
         valenceDelta: toneDelta('valence'),
-        restarts: Number.isFinite(prosody.restarts) ? prosody.restarts : null,
       };
     },
   };

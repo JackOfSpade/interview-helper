@@ -2,7 +2,7 @@
 // component so the decision can be tested without a DOM.
 
 /** True when the key press lands in something the user types into. */
-export function isEditableTarget(target) {
+function isEditableTarget(target) {
   if (!target || typeof target !== 'object') return false;
   const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;

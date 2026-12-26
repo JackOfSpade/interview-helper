@@ -229,9 +229,9 @@ export async function draftCandidateAnswer({ callText, signal, ...context } = {}
 // a person's pace. Stage `practice-call-draft-work` (careerWritingCore.js).
 
 export const DRAFT_WORK_STAGE = 'practice-call-draft-work';
-export const DRAFT_WORK_MAX_STEPS = 10;
+const DRAFT_WORK_MAX_STEPS = 10;
 /** When a step's line is said against the typing of its code: ahead of it, while it is typed, or once it is written. */
-export const WORK_ORDERS = Object.freeze(['before', 'during', 'after']);
+const WORK_ORDERS = Object.freeze(['before', 'during', 'after']);
 const SAY_MAX = 700;
 const BRIDGE_MAX = 120;
 const BRIDGES_MAX = 5; // bridges become lines of their own, beside the steps the reply may have

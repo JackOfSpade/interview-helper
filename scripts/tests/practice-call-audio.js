@@ -12,7 +12,6 @@ import { createInterviewerTrack } from '../../electron/practiceCall/audio/trackW
 import { mixTracks } from '../../electron/practiceCall/audio/mixdown.js';
 import { callMetrics, prosodyByEntry } from '../../electron/practiceCall/audio/callMetrics.js';
 import { createPracticeEar } from '../../electron/practiceCall/ear.js';
-import { pcm16To16k, resample } from '../../electron/practiceCall/audio/resample.js';
 import { trimWavEnd, trimWavStart } from '../../electron/practiceCall/audio/trimWav.js';
 
 // All fixtures here are synthetic: generated sines, seeded noise, silence and
@@ -33,12 +32,6 @@ function sine(hz, ms, sampleRate = RATE, amplitude = 0.3) {
   return out;
 }
 
-function pcm16(samples) {
-  const out = Buffer.alloc(samples.length * 2);
-  for (let i = 0; i < samples.length; i += 1) out.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), i * 2);
-  return out;
-}
-const crossings = samples => { let count = 0; for (let i = 1; i < samples.length; i += 1) if (samples[i - 1] < 0 && samples[i] >= 0) count += 1; return count; };
 
 // A steady tone with short gaps, so the speech detector (which needs quieter frames to judge against) sees speech.
 function voiceLine(ms, sampleRate, hz = 200) {
@@ -140,57 +133,48 @@ export default [
     },
   },
   {
+    // The first lags count towards YIN's running mean; without them a high voice reads an octave low.
+    name: 'practice call audio: a high voice in microphone noise is not tracked an octave low',
+    run() {
+      for (const [hz, noise] of [[290, 0.06], [300, 0.06], [350, 0.02]]) {
+        const tone = sine(hz, 1000);
+        const hiss = seededNoise(1000, { amplitude: noise });
+        const voiced = Array.from(trackPitch(tone.map((value, i) => value + hiss[i]), RATE).f0).filter(value => value > 0);
+        assert.ok(voiced.length >= 80, `${hz} Hz in noise ${noise}: ${voiced.length} voiced frames`);
+        const wrong = voiced.filter(value => Math.abs(value - hz) / hz > 0.05).length;
+        assert.equal(wrong, 0, `${hz} Hz in noise ${noise}: ${wrong} of ${voiced.length} frames off pitch`);
+      }
+    },
+  },
+  {
     name: 'practice call audio: prosody measures pauses, pace, pitch range and loudness on a synthetic turn',
     run() {
       const samples = concat(sine(120, 1000), silence(500), sine(240, 1000), silence(800), sine(120, 1000));
-      const labels = ['synthetic', 'tone', 'turn', 'with', 'eight', 'scripted', 'timing', 'marks'];
-      const words = labels.map((text, index) => ({ text, startMs: index * 375, endMs: index * 375 + 300 }));
-      const prosody = turnProsody({ samples, sampleRate: RATE, startMs: 0, words });
+      const prosody = turnProsody({ samples, sampleRate: RATE, startMs: 0 });
       assert.deepEqual(prosody.pauses, [{ startMs: 1000, endMs: 1500 }, { startMs: 2500, endMs: 3300 }]);
       assert.equal(prosody.pauseCount, 2);
       assert.equal(prosody.longestPauseMs, 800);
       assert.ok(Math.abs(prosody.speechMs - 3000) <= 20, `synthetic turn speechMs ${prosody.speechMs}`);
-      assert.ok(Math.abs(prosody.wordsPerMinute - 160) <= 2, `synthetic turn wpm ${prosody.wordsPerMinute}`);
       assert.ok(Math.abs(prosody.pitchRangeSt - 12) <= 1.5, `synthetic 120->240 Hz turn range ${prosody.pitchRangeSt} st`);
       const expectedDb = 20 * Math.log10(0.3 / Math.SQRT2);
       assert.ok(Math.abs(prosody.loudnessDb - expectedDb) <= 1, `synthetic -13.5 dBFS turn measured ${prosody.loudnessDb}`);
-      assert.equal(prosody.restarts, 0, 'distinct synthetic tokens are not restarts');
 
-      const silent = turnProsody({ samples: silence(600), sampleRate: RATE, startMs: 0, words: [] });
+      const silent = turnProsody({ samples: silence(600), sampleRate: RATE, startMs: 0 });
       assert.equal(silent.speechMs, 0);
       assert.deepEqual(silent.pauses, []);
-      assert.equal(silent.wordsPerMinute, 0);
-      assert.equal(silent.restarts, 0);
     },
   },
   {
     name: 'practice call audio: the async prosody gives the sync result and frees the event loop during a long turn',
     async run() {
       const samples = concat(...Array.from({ length: 10 }, (_, index) => concat(sine(110 + index * 15, 2500), silence(400))));
-      const words = Array.from({ length: 40 }, (_, index) => ({ text: `w${index}`, startMs: index * 700, endMs: index * 700 + 500 }));
-      const expected = turnProsody({ samples, sampleRate: RATE, startMs: 250, words });
+      const expected = turnProsody({ samples, sampleRate: RATE, startMs: 250 });
       let ticks = 0;
       const ticker = setInterval(() => { ticks += 1; }, 1);
       let measured;
-      try { measured = await turnProsodyAsync({ samples, sampleRate: RATE, startMs: 250, words }); } finally { clearInterval(ticker); }
+      try { measured = await turnProsodyAsync({ samples, sampleRate: RATE, startMs: 250 }); } finally { clearInterval(ticker); }
       assert.deepEqual(measured, expected);
       assert.ok(ticks > 0, 'timers ran while the pitch track was computed');
-    },
-  },
-  {
-    name: 'practice call audio: prosody restarts count immediately repeated tokens and pairs without word lists',
-    run() {
-      const samples = sine(150, 2000);
-      const scripted = (texts) => texts.map((text, index) => ({ text, startMs: index * 100, endMs: index * 100 + 80 }));
-      const prosody = turnProsody({
-        samples, sampleRate: RATE, startMs: 0,
-        words: scripted(['I', 'i.', 'think', 'I', 'THINK', 'so']),
-      });
-      assert.equal(prosody.restarts, 2, 'one repeated token and one repeated adjacent pair');
-      const distinct = turnProsody({ samples, sampleRate: RATE, startMs: 0, words: scripted(['alpha', 'beta', 'gamma']) });
-      assert.equal(distinct.restarts, 0);
-      const triple = turnProsody({ samples, sampleRate: RATE, startMs: 0, words: scripted(['go', 'go', 'go']) });
-      assert.equal(triple.restarts, 2, 'two immediate repeats in a triple');
     },
   },
   {
@@ -215,7 +199,7 @@ export default [
       assert.equal(baseline.ready(), false);
       assert.equal(baseline.snapshot(), null);
       const idle = baseline.relative({ wordsPerMinute: 150, pauseCount: 2, pitchRangeSt: 6, loudnessDb: -18 });
-      assert.deepEqual(Object.values(idle), [null, null, null, null, null, null, null, null], 'nothing is relative before the baseline is ready');
+      assert.deepEqual(Object.values(idle), [null, null, null, null, null, null, null], 'nothing is relative before the baseline is ready');
       const turn = { speechMs: 1000, wordsPerMinute: 120, pauseCount: 1, longestPauseMs: 400, pitchRangeSt: 8, loudnessDb: -20, pitchMedianHz: 150 };
       baseline.add(turn, { arousal: 0.5, dominance: 0.5, valence: 0.5 });
       assert.equal(baseline.ready(), false, 'one 1 s turn is under minSpeechMs');
@@ -228,7 +212,7 @@ export default [
       // 15 s of speech with two long (>= 700 ms) pauses is 8 per minute. The baseline turns give only a count (one
       // pause in a second of speech, counted over the 15 s floor: 4 per minute): (1 + 8) / (2 + 4).
       const relative = baseline.relative(
-        { speechMs: 15000, wordsPerMinute: 150, pauseCount: 3, pauses: [{ startMs: 0, endMs: 800 }, { startMs: 2000, endMs: 2400 }, { startMs: 5000, endMs: 6000 }], pitchRangeSt: 6, loudnessDb: -18, restarts: 1 },
+        { speechMs: 15000, wordsPerMinute: 150, pauseCount: 3, pauses: [{ startMs: 0, endMs: 800 }, { startMs: 2000, endMs: 2400 }, { startMs: 5000, endMs: 6000 }], pitchRangeSt: 6, loudnessDb: -18 },
         { arousal: 0.6, dominance: 0.4, valence: 0.5 },
       );
       assert.equal(relative.rateRatio, 1.25);
@@ -238,7 +222,6 @@ export default [
       assert.equal(relative.arousalDelta, 0.1);
       assert.equal(relative.dominanceDelta, -0.1);
       assert.equal(relative.valenceDelta, 0);
-      assert.equal(relative.restarts, 1);
       const missingTone = baseline.relative({ wordsPerMinute: 150, pauseCount: 2, pitchRangeSt: 6, loudnessDb: -18 });
       assert.equal(missingTone.arousalDelta, null, 'tone deltas need both sides');
     },
@@ -251,13 +234,13 @@ export default [
       assert.equal(VOICE_NOTE_THRESHOLDS.rateRatioSlow, 0.8);
       assert.equal(VOICE_NOTE_THRESHOLDS.pauseRatio, 1.6);
       assert.throws(() => { VOICE_NOTE_THRESHOLDS.pauseRatio = 9; }, TypeError, 'frozen thresholds reject writes');
-      const normal = { rateRatio: 1.1, pauseRatio: 1.2, pitchRangeDeltaSt: -1, loudnessDeltaDb: 2, arousalDelta: 0.01, dominanceDelta: -0.01, valenceDelta: 0.2, restarts: 1 };
+      const normal = { rateRatio: 1.1, pauseRatio: 1.2, pitchRangeDeltaSt: -1, loudnessDeltaDb: 2, arousalDelta: 0.01, dominanceDelta: -0.01, valenceDelta: 0.2 };
       assert.equal(composeVoiceNote(normal), null, 'normal speech relative to the user gets no note');
       assert.equal(composeVoiceNote(null), null);
-      assert.equal(composeVoiceNote({ rateRatio: 1.2, pauseRatio: 1.6, pitchRangeDeltaSt: -2, dominanceDelta: -0.08, arousalDelta: 0.08, restarts: 3 }),
+      assert.equal(composeVoiceNote({ rateRatio: 1.2, pauseRatio: 1.6, pitchRangeDeltaSt: -2, dominanceDelta: -0.08, arousalDelta: 0.08 }),
         'faster than your usual pace; more long pauses than usual; less confident than your usual', 'exactly at threshold counts, ties keep measure order');
-      assert.equal(composeVoiceNote({ pitchRangeDeltaSt: -6, restarts: 6, rateRatio: 1.3 }),
-        'flatter than usual; restarted several times; faster than your usual pace', 'the most salient measure comes first');
+      assert.equal(composeVoiceNote({ pitchRangeDeltaSt: -6, pauseRatio: 3.2, rateRatio: 1.3 }),
+        'flatter than usual; more long pauses than usual; faster than your usual pace', 'the most salient measure comes first');
       assert.equal(composeVoiceNote({ rateRatio: 0.8 }), 'slower than your usual pace');
       assert.equal(composeVoiceNote({ rateRatio: 0.79 }), 'slower than your usual pace');
       assert.equal(composeVoiceNote({ rateRatio: 1.19 }), null);
@@ -307,11 +290,11 @@ export default [
   },
   {
     name: 'practice call audio: track writer gives identical output for audio appended in chunks as for the whole line',
-    run() {
+    async run() {
       const dir = tempDir();
       const whole = Buffer.alloc(24000 * 2);
       for (let i = 0; i < 24000; i += 1) whole.writeInt16LE(Math.round(Math.sin(i / 7) * 20000), i * 2);
-      const render = (name, feed) => {
+      const render = async (name, feed) => {
         const track = createInterviewerTrack({ sampleRate: 24000 });
         feed(track);
         track.started('a', 100);
@@ -319,41 +302,45 @@ export default [
         track.resumed('a', 700);
         track.ended('a', 900, 1500);
         const out = path.join(dir, name);
-        track.finalize(out, { durationMs: 1800, fs });
+        await track.finalize(out, { durationMs: 1800, fs });
         return fs.readFileSync(out);
       };
-      const reference = render('whole.wav', track => track.addUtterance('a', whole, 24000));
+      const reference = await render('whole.wav', track => track.appendUtterance('a', whole, 24000));
       // Odd-sized chunks split samples across boundaries, as a stream does.
-      const chunked = render('chunked.wav', track => {
+      const chunked = await render('chunked.wav', track => {
         track.appendUtterance('a', Buffer.alloc(0), 24000);
         for (let at = 0; at < whole.length; at += 1001) track.appendUtterance('a', whole.subarray(at, at + 1001), 24000);
       });
       assert.ok(chunked.equals(reference), 'chunked input renders the same bytes as the whole line');
-      // Bytes appended after a whole line, and a render between appends, keep what came before.
-      const mixed = render('mixed.wav', track => {
-        track.addUtterance('a', whole.subarray(0, 5000), 24000);
-        track.appendUtterance('a', whole.subarray(5000, 20001), 24000);
-        track.appendUtterance('a', whole.subarray(20001), 24000);
-      });
-      assert.ok(mixed.equals(reference), 'appending after addUtterance keeps the earlier audio');
+      // A render between appends keeps what came before.
+      const grown = createInterviewerTrack({ sampleRate: 24000 });
+      grown.appendUtterance('a', whole.subarray(0, 16001), 24000);
+      grown.started('a', 100);
+      grown.paused('a', 300, 400);
+      await grown.finalize(path.join(dir, 'first.wav'), { durationMs: 1800, fs });
+      grown.appendUtterance('a', whole.subarray(16001), 24000);
+      grown.resumed('a', 700);
+      grown.ended('a', 900, 1500);
+      await grown.finalize(path.join(dir, 'grown.wav'), { durationMs: 1800, fs });
+      assert.ok(fs.readFileSync(path.join(dir, 'grown.wav')).equals(reference), 'appending after a render keeps the earlier audio');
     },
   },
   {
     name: 'practice call audio: track writer aligns played spans to the helper timeline sample by sample',
-    run() {
+    async run() {
       const dir = tempDir();
       const quantize = value => Math.round(Math.max(-1, Math.min(1, value)) * 32767) / 32768;
       const out = path.join(dir, 'interviewer.wav');
       const track = createInterviewerTrack({ sampleRate: 24000 });
-      track.addUtterance('first', int16Pcm(24000, 0.5), 24000);
+      track.appendUtterance('first', int16Pcm(24000, 0.5), 24000);
       track.started('first', 100);
       track.ended('first', 600, 700);
-      track.addUtterance('second', int16Pcm(24000, 0.25), 24000);
+      track.appendUtterance('second', int16Pcm(24000, 0.25), 24000);
       track.started('second', 500);
       track.paused('second', 400, 900);
       track.resumed('second', 1200);
       track.ended('second', 1000, 2200);
-      const result = track.finalize(out, { durationMs: 2000, fs });
+      const result = await track.finalize(out, { durationMs: 2000, fs });
       assert.equal(result.sampleRate, 24000);
       const { sampleRate, samples } = readWav(out);
       assert.equal(sampleRate, 24000);
@@ -370,9 +357,9 @@ export default [
       // A 16 kHz utterance is linearly resampled onto the 24 kHz timeline.
       const resampledPath = path.join(dir, 'resampled.wav');
       const resampled = createInterviewerTrack({ sampleRate: 24000 });
-      resampled.addUtterance('low', int16Pcm(1600, 0.4), 16000);
+      resampled.appendUtterance('low', int16Pcm(1600, 0.4), 16000);
       resampled.started('low', 0);
-      resampled.finalize(resampledPath, { durationMs: 200, fs });
+      await resampled.finalize(resampledPath, { durationMs: 200, fs });
       const low = readWav(resampledPath);
       assert.equal(low.samples.length, 4800);
       assert.equal(low.samples[0], quantize(0.4));
@@ -383,11 +370,11 @@ export default [
       // Overlapping utterances are summed and clipped to full scale.
       const loudPath = path.join(dir, 'overlap.wav');
       const loud = createInterviewerTrack({ sampleRate: 24000 });
-      loud.addUtterance('a', int16Pcm(2400, 0.8), 24000);
-      loud.addUtterance('b', int16Pcm(2400, 0.8), 24000);
+      loud.appendUtterance('a', int16Pcm(2400, 0.8), 24000);
+      loud.appendUtterance('b', int16Pcm(2400, 0.8), 24000);
       loud.started('a', 0);
       loud.started('b', 0);
-      loud.finalize(loudPath, { durationMs: 100, fs });
+      await loud.finalize(loudPath, { durationMs: 100, fs });
       const clipped = readWav(loudPath);
       assert.equal(clipped.samples.length, 2400);
       for (const value of clipped.samples) assert.equal(value, 32767 / 32768, 'summed overlap clips at full scale');
@@ -395,12 +382,12 @@ export default [
   },
   {
     name: 'practice call audio: mixdown upsamples the candidate, soft clips and reports the longer duration',
-    run() {
+    async run() {
       const dir = tempDir();
       const candidatePath = writeWav(path.join(dir, 'candidate.wav'), new Float32Array(4800).fill(0.2), 16000);
       const interviewerPath = writeWav(path.join(dir, 'interviewer.wav'), new Float32Array(4800).fill(0.3), 24000);
       const outPath = path.join(dir, 'mix.wav');
-      const result = mixTracks({ candidatePath, interviewerPath, outPath, fs });
+      const result = await mixTracks({ candidatePath, interviewerPath, outPath, fs });
       assert.equal(result.durationMs, 300, 'the longer of the two tracks');
       const mixed = readWav(outPath);
       assert.equal(mixed.sampleRate, 24000);
@@ -412,7 +399,7 @@ export default [
         assert.ok(Math.abs(mixed.samples[i] - expected) <= 2 / 32768, `mix sample ${i} ${mixed.samples[i]} vs ${expected}`);
       }
       const loudOut = path.join(dir, 'loud.wav');
-      const loud = mixTracks({
+      const loud = await mixTracks({
         candidatePath: writeWav(path.join(dir, 'loud-candidate.wav'), new Float32Array(1600).fill(0.9), 16000),
         interviewerPath: writeWav(path.join(dir, 'loud-interviewer.wav'), new Float32Array(2400).fill(0.9), 24000),
         outPath: loudOut, fs,
@@ -662,6 +649,28 @@ export default [
     },
   },
   {
+    name: 'practice call audio: finishing the interviewer track and mixing it leave the event loop free between blocks',
+    async run() {
+      const dir = tempDir();
+      const interviewerPath = path.join(dir, 'interviewer.wav');
+      let turns = 0;
+      const count = () => { turns += 1; next = setImmediate(count); };
+      let next = setImmediate(count);
+      try {
+        const track = createInterviewerTrack({ sampleRate: 24000 });
+        await track.finalize(interviewerPath, { durationMs: 5000, fs });
+        assert.ok(turns >= 4, `other work ran while five blocks were written (${turns})`);
+        turns = 0;
+        const candidatePath = writeWav(path.join(dir, 'candidate.wav'), silence(35000), RATE);
+        await mixTracks({ candidatePath, interviewerPath, outPath: path.join(dir, 'mix.wav'), fs });
+        assert.ok(turns >= 3, `other work ran while four blocks were mixed (${turns})`);
+      } finally {
+        clearImmediate(next);
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     name: 'practice call audio: only the file modules touch fs and every module has its contract export',
     run() {
       const source = name => fs.readFileSync(new URL(`../../electron/practiceCall/audio/${name}`, import.meta.url), 'utf8');
@@ -683,7 +692,7 @@ export default [
       };
       for (const [name, exported] of Object.entries(contracts)) {
         const text = source(name);
-        assert.ok(text.includes(`export function ${exported}`), `${name} exports ${exported}`);
+        assert.ok(new RegExp(`export (async )?function ${exported}\\b`, 'u').test(text), `${name} exports ${exported}`);
         assert.ok(text.includes('export default'), `${name} has a default export`);
       }
       assert.ok(source('wavReader.js').includes('fs = nodeFs'), 'wavReader defaults to node:fs and accepts an injected fs');
@@ -698,13 +707,13 @@ export default [
   },
   {
     name: "practice call audio: mixdown resamples a 44.1 kHz interviewer onto the 24 kHz timeline",
-    run() {
+    async run() {
       const dir = tempDir();
       const candidatePath = writeWav(path.join(dir, "candidate.wav"), silence(100, 16000), 16000);
       const interviewer = concat(silence(100, 44100), new Float32Array(4410).fill(0.5), silence(200, 44100));
       const interviewerPath = writeWav(path.join(dir, "interviewer.wav"), interviewer, 44100);
       const outPath = path.join(dir, "mix.wav");
-      const result = mixTracks({ candidatePath, interviewerPath, outPath, fs });
+      const result = await mixTracks({ candidatePath, interviewerPath, outPath, fs });
       assert.equal(result.durationMs, 400);
       const mixed = readWav(outPath);
       assert.equal(mixed.samples.length, 9600);
@@ -755,6 +764,60 @@ export default [
         await ear.settle(5000);
         const note = ear.voiceNote({ startMs: 12000, endMs: 24000 });
         assert.ok(note === null || typeof note === 'string', `voice note is text or nothing, got ${Object.prototype.toString.call(note)}`);
+      } finally {
+        ear.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+
+  {
+    name: 'practice ear: a flat answer after a lively one is noted as flatter than usual, with the real default parts',
+    async run() {
+      const dir = tempDir();
+      const file = path.join(dir, 'candidate.wav');
+      const phrase = hz => concat(sine(hz, 850), silence(150));
+      const lively = concat(...Array.from({ length: 8 }, (_, i) => phrase(i % 2 ? 240 : 120)));
+      const flat = concat(...Array.from({ length: 8 }, () => phrase(160)));
+      writeWav(file, concat(lively, flat), RATE);
+      const ear = createPracticeEar({
+        candidatePath: file, minSpeechMs: 3000,
+        inference: async () => ({ endOfTurn: async () => 0.9, tone: async () => ({ arousal: 0.5, dominance: 0.5, valence: 0.5 }), close() {} }),
+      });
+      try {
+        ear.noteSpeech({ startMs: 0, endMs: 8000 });
+        await ear.settle(5000);
+        ear.noteSpeech({ startMs: 8000, endMs: 16000 });
+        await ear.settle(5000);
+        assert.equal(ear.voiceNote({ startMs: 8000, endMs: 16000 }), 'flatter than usual');
+        assert.equal(ear.voiceNote({ startMs: 0, endMs: 8000 }), null, 'the baseline answer itself is unremarkable');
+        assert.equal(ear.voiceNote({ startMs: 16000, endMs: 17000 }), null, 'a span with nothing measured claims nothing');
+      } finally {
+        ear.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+
+  {
+    name: 'practice ear: the voice note reads the pace of a turn whose span is not any one segment',
+    async run() {
+      const dir = tempDir();
+      const file = path.join(dir, 'candidate.wav');
+      const phrases = concat(...Array.from({ length: 16 }, () => concat(sine(160, 850), silence(150))));
+      writeWav(file, phrases, RATE);
+      const ear = createPracticeEar({
+        candidatePath: file, minSpeechMs: 3000,
+        inference: async () => ({ endOfTurn: async () => 0.9, tone: async () => null, close() {} }),
+      });
+      try {
+        ear.noteSpeech({ startMs: 0, endMs: 8000, wordCount: 14 });
+        await ear.settle(5000);
+        ear.noteSpeech({ startMs: 8100, endMs: 12000, wordCount: 16 });
+        ear.noteSpeech({ startMs: 12100, endMs: 16000, wordCount: 16 });
+        await ear.settle(5000);
+        // The engine's turn starts where the last one ended, not where the recogniser's first segment does.
+        assert.equal(ear.voiceNote({ startMs: 8001, endMs: 16000 }), 'faster than your usual pace');
       } finally {
         ear.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -878,7 +941,7 @@ export default [
         assert.ok(first.speechMs > 0);
         assert.equal(first.wordsPerMinute, Math.round((14 / first.speechMs) * 60000 * 10) / 10, 'pace is words over speech time');
         assert.equal(turns[1].wordsPerMinute, 0, 'no word count, no pace claim');
-        for (const key of ['pauseCount', 'longestPauseMs', 'pitchMedianHz', 'pitchRangeSt', 'loudnessDb', 'restarts']) assert.ok(key in first, `turn has ${key}`);
+        for (const key of ['pauseCount', 'longestPauseMs', 'pitchMedianHz', 'pitchRangeSt', 'loudnessDb']) assert.ok(key in first, `turn has ${key}`);
         const snapshot = ear.baselineSnapshot();
         assert.ok(snapshot && snapshot.turns === 1, 'only the first speech feeds the baseline');
         assert.ok(snapshot.wordsPerMinute > 0, 'the baseline now has a pace to compare against');
@@ -964,135 +1027,37 @@ export default [
 
 
   {
-    name: 'resample: 24 kHz and 44.1 kHz voice audio comes out at 16 kHz with the same length in time and the same pitch',
-    run() {
-      for (const rate of [24000, 44100]) {
-        const out = pcm16To16k(pcm16(sine(200, 1000, rate)), rate);
-        assert.ok(Math.abs(out.length - 16000) <= 1, `${rate} Hz: one second stays one second`);
-        assert.ok(Math.abs(crossings(out) - 200) <= 2, `${rate} Hz: 200 Hz stays 200 Hz`);
-        const peak = out.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
-        assert.ok(peak > 0.25 && peak < 0.35, `${rate} Hz: level kept (${peak})`);
-      }
-      // Energy above the new Nyquist is filtered out, not folded down into the band.
-      const high = resample(sine(11000, 500, 44100), 44100, 16000);
-      assert.ok(high.reduce((max, value) => Math.max(max, Math.abs(value)), 0) < 0.15, 'a 11 kHz tone is attenuated rather than aliased');
-      assert.equal(resample(new Float32Array(0), 24000).length, 0);
-      assert.equal(resample(Float32Array.of(0.1, 0.2), 16000).length, 2, 'already 16 kHz');
-      assert.throws(() => resample(Float32Array.of(0.1), 0, 16000), RangeError);
-    },
-  },
-
-  {
-    name: 'practice ear: an AI-voice line is measured from its own audio against a baseline of its own, never the microphone baseline',
+    name: 'practice ear: the synthetic voice heard on the microphone has a baseline of its own and is never noted against the person',
     async run() {
       const dir = tempDir();
       const file = path.join(dir, 'candidate.wav');
-      writeWav(file, concat(sine(150, 3000), silence(300)), RATE);
+      writeWav(file, concat(voiceLine(6000, RATE, 150), voiceLine(6000, RATE, 220)), RATE);
       const tones = [];
-      const toneCalls = [];
-      // Like the real worker, the stand-in takes the chunk's buffer, which empties every view of it here.
+      let arousal = 0.3;
       const ear = createPracticeEar({
-        candidatePath: file, minSpeechMs: 5000, voicedMinSpeechMs: 5000,
-        inference: async () => ({ endOfTurn: async () => 0.9, tone: async chunk => { toneCalls.push(chunk.length); structuredClone(chunk.buffer, { transfer: [chunk.buffer] }); return { arousal: 0.5, dominance: 0.5, valence: 0.5 }; }, close() {} }),
+        candidatePath: file, minSpeechMs: 3000,
+        inference: async () => ({ endOfTurn: async () => 0.9, tone: async () => ({ arousal, dominance: 0.5, valence: 0.5 }), close() {} }),
         onToneSample: sample => tones.push(sample),
       });
       try {
-        // The microphone feeds its baseline first.
-        ear.noteSpeech({ startMs: 0, endMs: 3000, wordCount: 8 });
+        ear.noteSpeech({ startMs: 0, endMs: 6000, wordCount: 16 });
         await ear.settle(5000);
         const micBefore = JSON.stringify(ear.baselineSnapshot());
-        const micTones = tones.length;
-        assert.equal(ear.voicedBaselineSnapshot(), null, 'no voiced line measured yet');
-        // Three lines at 24 kHz: 10, 10 and 30 words over three seconds each.
-        const lines = [['a', 10], ['b', 10], ['c', 30]];
-        lines.forEach(([id, wordCount]) => ear.prepareVoiced({ id, pcm: pcm16(voiceLine(3000, 24000, 220)), sampleRate: 24000, wordCount }));
+        assert.equal(ear.voicedBaselineSnapshot(), null, 'none of the synthetic voice measured yet');
+        arousal = 0.9;
+        ear.noteSpeech({ startMs: 6000, endMs: 12000, wordCount: 16, voiced: true });
         await ear.settle(5000);
-        assert.ok(toneCalls.every(length => length >= 15000 && length <= 16000 * 6), 'the tone model gets 16 kHz chunks');
-        const first = await ear.voicedNote({ id: 'a', startMs: 10000, endMs: 13000, heardMs: 3000 });
-        assert.equal(first, null, 'the synthetic baseline is not ready after 3 s of its speech');
-        const second = await ear.voicedNote({ id: 'b', startMs: 14000, endMs: 17000, heardMs: 3000 });
-        assert.equal(second, null, 'ready, but the line sits on the baseline');
-        const pendingThird = ear.voicedNote({ id: 'c', startMs: 18000, endMs: 21000, heardMs: 3000 });
-        await ear.settle(5000);
-        assert.ok(ear.prosodyTurns().some(turn => turn.startMs === 18000 && turn.voiced), 'settle() waits for a voiced note, so the record has its line');
-        const third = await pendingThird;
-        assert.match(third, /faster than your usual pace/u, 'a faster line is noted against the synthetic voice\'s own pace');
         assert.equal(JSON.stringify(ear.baselineSnapshot()), micBefore, 'the microphone baseline never moved');
         const voiced = ear.voicedBaselineSnapshot();
-        assert.equal(voiced.turns, 2, 'only the first speech (up to the threshold) defines the synthetic baseline');
-        assert.ok(voiced.pitchMedianHz > 190 && voiced.pitchMedianHz < 250, `its pitch is the synthetic voice's, not the microphone's (${voiced.pitchMedianHz})`);
-        // The call record holds the measured lines, marked, on the transcript timeline.
-        const turns = ear.prosodyTurns();
-        assert.deepEqual(turns.map(turn => [turn.startMs, turn.endMs, turn.voiced === true]), [[0, 3000, false], [10000, 13000, true], [14000, 17000, true], [18000, 21000, true]]);
-        assert.equal(turns[3].wordCount, 30);
-        assert.ok(turns[3].wordsPerMinute > 0);
-        assert.ok(turns[1].pitchMedianHz > 190, 'measured on the 24 kHz audio after conversion');
-        const samples = tones.slice(micTones);
-        assert.ok(samples.length >= 3 && samples.every(sample => sample.voiced === true), 'voiced tone samples reach the call record');
-        assert.ok(samples.every(sample => sample.atMs >= 10000 && sample.endMs <= 21000), 'on the transcript timeline');
-        assert.equal(ear.toneSamples().length, tones.length, 'toneSamples lists both');
-        // The microphone's own note never uses a voiced sample.
-        assert.equal(ear.voiceNote({ startMs: 0, endMs: 3000, wordCount: 8 }), null);
+        assert.ok(voiced.pitchMedianHz > 190 && voiced.pitchMedianHz < 250, `its pitch is the synthetic voice's (${voiced.pitchMedianHz})`);
+        assert.deepEqual(ear.prosodyTurns().map(turn => turn.voiced === true), [false, true]);
+        assert.ok(tones.some(sample => sample.voiced === true) && ear.toneSamples().length === tones.length, 'its tone reaches the call record, marked');
+        assert.equal(ear.voiceNote({ startMs: 6000, endMs: 12000 }), null, 'its tone is not noted against the person');
+        assert.equal(ear.voiceNote({ startMs: 0, endMs: 12000 }), null, 'nor does it colour a note about the person');
       } finally {
         ear.close();
         fs.rmSync(dir, { recursive: true, force: true });
       }
-    },
-  },
-
-  {
-    name: 'practice ear: a voiced note covers only the heard part of a cut-off line; unknown ids, bad input and a closed ear give null without throwing',
-    async run() {
-      const ear = createPracticeEar({
-        candidatePath: path.join(os.tmpdir(), 'no-such-candidate.wav'), minSpeechMs: 1000,
-        inference: async () => ({ endOfTurn: async () => 0.9, tone: async () => ({ arousal: 0.5, dominance: 0.5, valence: 0.5 }), close() {} }),
-      });
-      try {
-        assert.equal(await ear.voicedNote({ id: 'never', startMs: 0, endMs: 1000, heardMs: 500 }), null, 'unknown id');
-        assert.doesNotThrow(() => ear.prepareVoiced());
-        assert.doesNotThrow(() => ear.prepareVoiced({ id: 'x', pcm: null, sampleRate: 24000 }));
-        assert.doesNotThrow(() => ear.prepareVoiced({ id: 'y', pcm: Buffer.alloc(8), sampleRate: 0 }));
-        ear.prepareVoiced({ id: 'cut', pcm: pcm16(concat(voiceLine(2000, 24000), silence(2000, 24000))), sampleRate: 24000, wordCount: 20 });
-        await ear.settle(5000);
-        assert.equal(await ear.voicedNote({ id: 'cut', startMs: 5000, endMs: 9000, heardMs: 2000 }), null);
-        const turn = ear.prosodyTurns()[0];
-        assert.deepEqual([turn.startMs, turn.endMs], [5000, 9000]);
-        assert.equal(turn.wordCount, 10, 'half the line was heard: half its words');
-        assert.ok(turn.speechMs > 1500 && turn.speechMs <= 2000, `speech time of the heard 2 s only (${turn.speechMs})`);
-        assert.equal(await ear.voicedNote({ id: 'cut', startMs: 5000, endMs: 5000 }), null, 'an empty span');
-        assert.equal(ear.prosodyTurns().length, 1, 'asking again does not add a second turn');
-      } finally { ear.close(); }
-      assert.equal(await ear.voicedNote({ id: 'cut', startMs: 5000, endMs: 9000, heardMs: 2000 }), null, 'closed');
-      assert.doesNotThrow(() => ear.prepareVoiced({ id: 'late', pcm: pcm16(sine(200, 500, 24000)), sampleRate: 24000 }));
-    },
-  },
-
-  {
-    name: 'practice ear: settle waits for voiced tone work, a note is not held up past a slow model, and the late tone still lands in the record',
-    async run() {
-      let release;
-      const gate = new Promise(resolveGate => { release = resolveGate; });
-      const tones = [];
-      const ear = createPracticeEar({
-        candidatePath: path.join(os.tmpdir(), 'no-such-candidate.wav'), minSpeechMs: 1000,
-        inference: async () => ({ endOfTurn: async () => 0.9, tone: async () => { await gate; return { arousal: 0.4, dominance: 0.4, valence: 0.4 }; }, close() {} }),
-        onToneSample: sample => tones.push(sample),
-      });
-      try {
-        ear.prepareVoiced({ id: 'slow', pcm: pcm16(voiceLine(2500, 24000, 180)), sampleRate: 24000, wordCount: 6 });
-        const started = Date.now();
-        await ear.settle(60);
-        assert.ok(Date.now() - started >= 50, 'settle waited for the voiced work until its timeout');
-        assert.deepEqual(tones, []);
-        const pending = ear.voicedNote({ id: 'slow', startMs: 0, endMs: 2500, heardMs: 2500 });
-        release();
-        assert.equal(await pending, null);
-        await ear.settle(2000);
-        assert.ok(tones.length >= 1 && tones.every(sample => sample.voiced === true), 'the tone arrived and was recorded once');
-        const count = tones.length;
-        await ear.voicedNote({ id: 'slow', startMs: 0, endMs: 2500, heardMs: 2500 });
-        assert.equal(tones.length, count, 'a second note does not record the same tone again');
-      } finally { ear.close(); }
     },
   },
 

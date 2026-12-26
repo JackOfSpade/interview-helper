@@ -1,7 +1,7 @@
 /**
  * Privacy-preserving URL canonicalization for Interview Helper.
  *
- * Interview setup and research citations are saved into a shareable canvas
+ * Interview setup and research citations are kept in the saved interview
  * and supplied to workers.  A normal web URL's query and fragment are not
  * safe metadata: they commonly carry signed links, identity, tracking, or
  * session state.  Keep only the small public Google Jobs identity needed to
@@ -47,7 +47,7 @@ export function normalizeInterviewPublicUrl(value) {
   // Do the established Google Jobs repair before stripping metadata.  It is
   // used only in this local calculation; the repaired free-form `q` never
   // crosses this function's boundary.
-  const repaired = normalizeJobListingExternalUrl({ url: candidate });
+  const repaired = normalizeJobListingExternalUrl(candidate);
   if (!repaired || repaired.length > MAX_URL_CHARS || hasControl(repaired)) return '';
   try {
     const url = new URL(repaired);

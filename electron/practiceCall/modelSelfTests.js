@@ -6,6 +6,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import { promises as nodeFs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { wavHeader } from './audio/wavFormat.js';
 import { createDialogueVoiceFactory, pcmDurationMs } from './eleven/dialogueVoice.js';
 import { createLiveTranscriber } from './eleven/liveScribe.js';
 import { transcribeVerbatim } from './eleven/scribe.js';
@@ -41,16 +42,6 @@ function wordsInOrder(expected, heard) {
     row = next;
   }
   return row[heard.length];
-}
-
-/** 16-bit mono PCM as a WAV file. */
-function wavOf(pcm, sampleRate) {
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVEfmt ', 8);
-  header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24); header.writeUInt32LE(sampleRate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
-  header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
 }
 
 const failed = reason => ({ ok: false, reason });
@@ -184,7 +175,7 @@ export function createModelSelfTests({
         if (spoken.words.length < expected.length || spoken.words.some(word => !Number.isFinite(word.startMs) || word.endMs > pcmDurationMs(spoken.pcm.length, spoken.sampleRate) + 1000)) return failed('it gives no usable word times');
         starts.push(spoken.firstAudioMs);
         const file = path.join(folder, `line-${index}.wav`);
-        await fs.writeFile(file, wavOf(spoken.pcm, spoken.sampleRate));
+        await fs.writeFile(file, Buffer.concat([wavHeader(spoken.pcm.length, spoken.sampleRate), spoken.pcm]));
         const heard = plainWords((await transcribe({ path: file, key, fetch, modelId: transcriptModel, signal })).text);
         if (line.tags.some(tag => heard.includes(tag))) return failed('it reads delivery notes such as "[warmly]" aloud');
         if (wordsInOrder(expected, heard) < expected.length * WORDS_KEPT) return failed('it does not say the words it is given');

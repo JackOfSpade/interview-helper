@@ -48,11 +48,47 @@ function cliArguments(config, help) {
   return args;
 }
 
+// `claude --help` says which flags this CLI takes. The answer only changes when the CLI is updated, so sessions share
+// one, kept per program file and its modification time (and per spawn function, so a stand-in never answers for another).
+const helpTexts = new WeakMap();
+const HELP_TIMEOUT_MS = 30_000;
+
+async function cliHelp(binary, { cwd, spawn, signal, handles }) {
+  let modified;
+  // A bare name found through PATH cannot show that it was updated, so it is asked every time.
+  try { modified = (await fs.stat(binary)).mtimeMs; } catch { return captureCliOutput(binary, ['--help'], { cwd, spawn, signal, handles, outputLimit: OUTPUT_LIMIT }); }
+  const known = helpTexts.get(spawn) ?? new Map();
+  helpTexts.set(spawn, known);
+  let entry = known.get(binary);
+  if (entry?.modified !== modified) {
+    // Shared, so it runs on its own time limit: one session giving up must not take the answer from the others.
+    const text = captureCliOutput(binary, ['--help'], { cwd: os.tmpdir(), spawn, signal: AbortSignal.timeout(HELP_TIMEOUT_MS), handles: new Set(), outputLimit: OUTPUT_LIMIT })
+      .catch(failure => {
+        if (known.get(binary)?.text === text) known.delete(binary);
+        throw failure.name === 'AbortError' ? error('TRANSPORT_UNAVAILABLE') : failure;
+      });
+    entry = { modified, text };
+    known.set(binary, entry);
+  }
+  return unlessAborted(entry.text, signal);
+}
+
+/** `promise`, or a cancellation as soon as `signal` aborts. */
+function unlessAborted(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(cancelled());
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 const finite = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 export async function createInterviewerSession(config = {}, { spawn = nodeSpawn } = {}) {
   assertInterviewerConfig(config);
   let closed = false;
+  const closing = new AbortController();
   let cwd;
   let warm;
   let lastTotalCost = 0;
@@ -74,7 +110,7 @@ export async function createInterviewerSession(config = {}, { spawn = nodeSpawn 
       if (closed || signal?.aborted) throw cancelled();
       cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'interview-practice-session-'));
       if (closed || signal?.aborted) { await fs.rm(cwd, { recursive: true, force: true }); throw cancelled(); }
-      const help = await captureCliOutput(binary, ['--help'], { cwd, spawn, signal, handles, outputLimit: OUTPUT_LIMIT });
+      const help = await cliHelp(binary, { cwd, spawn, signal: AbortSignal.any([closing.signal, ...(signal ? [signal] : [])]), handles });
       if (closed || signal?.aborted) throw cancelled();
       const handle = managedSpawn(binary, cliArguments(config, help), cwd, spawn); handles.add(handle);
       warm = createWarmProcess(handle, OUTPUT_LIMIT);
@@ -134,6 +170,7 @@ export async function createInterviewerSession(config = {}, { spawn = nodeSpawn 
     },
     async close() {
       closed = true;
+      closing.abort();
       await warm?.close();
       await Promise.all([...handles].map(handle => handle.stop()));
       if (cwd) await fs.rm(cwd, { recursive: true, force: true });

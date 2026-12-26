@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describeClaudeSdkMessage } from '../../electron/ipc/claudeTaskActivity.js';
-import { clearClaudeUsageLimit, claudeUsageLimit, claudeUsageWaitMs, drainClaudeCalls, holdClaude, trackClaudeCall, releaseClaude, reportClaudeUsageLimit, recheckClaudeUsageAfterAccountChange, setClaudeAccountLayerForTest, waitForClaudeRelease, waitForClaudeUsage } from '../../electron/ipc/claudePause.js';
+import { clearClaudeUsageLimit, claudeUsageLimit, drainClaudeCalls, holdClaude, trackClaudeCall, releaseClaude, reportClaudeUsageLimit, recheckClaudeUsageAfterAccountChange, setClaudeAccountLayerForTest, waitForClaudeRelease, waitForClaudeUsage } from '../../electron/ipc/claudePause.js';
 import { createClaudeTaskActivity } from '../../electron/ipc/claudeTaskActivity.js';
 import { registerClaudePauseHandlers, startClaudeTaskWorker, wakeClaudeTaskWorker } from '../../electron/ipc/claudeTaskWorker.js';
 import { CLAUDE_STALE_AFTER_MS, claudeProgressTimeLines, deriveClaudeTaskProgress } from '../../src/utils/claudeJobProgress.js';
@@ -93,8 +93,8 @@ export default [
     name: 'claude task activity: the store keeps only bounded known fields',
     run() {
       const hostile = normalizeClaudeTaskActivity({
-        running: -1, waiting: 'many', paused: 'yes', tasks: {
-          a: { state: 'running', phase: 'nonsense', prompt: 'secret', firstStartedAt: -5, target: 'x'.repeat(500), failure: 'no',
+        running: -1, waiting: 'many', tasks: {
+          a: { state: 'running', phase: 'nonsense', prompt: 'secret', firstStartedAt: -5, target: 'x'.repeat(500),
             steps: [{ at: 1, label: 'ok' }, { at: 'late', label: 'bad time' }, { at: 2, label: 42 }, null] },
           b: { state: 'unknown' },
           c: 'text',
@@ -102,14 +102,12 @@ export default [
       });
       assert.equal(hostile.running, 0);
       assert.equal(hostile.waiting, 0);
-      assert.equal(hostile.paused, false);
       assert.deepEqual(Object.keys(hostile.tasks), ['a']);
       const task = hostile.tasks.a;
       assert.equal(task.phase, 'starting');
       assert.equal('prompt' in task, false);
       assert.equal(task.firstStartedAt, null);
       assert.equal(task.target.length, 160);
-      assert.equal(task.failure, null);
       assert.deepEqual(task.steps, [{ at: 1, label: 'ok' }]);
       for (const bad of [null, 42, [], 'x']) assert.deepEqual({ ...normalizeClaudeTaskActivity(bad).tasks }, {});
     },
@@ -121,9 +119,9 @@ export default [
       const unknown = view(null);
       assert.equal(unknown.headline, 'Waiting for Claude to pick this up');
       assert.equal(unknown.since, null);
-      assert.equal(view(null, { paused: true }).headline, 'Paused until Claude is available');
+      assert.equal(view(null, { usageLimit: { resumeAt: 1 } }).headline, 'Paused until Claude usage resets');
       assert.equal(view({ state: 'queued', phaseStartedAt: 5, firstStartedAt: 5 }).headline, 'Waiting for an available Claude slot');
-      assert.equal(view({ state: 'queued' }, { paused: true }).tone, 'attention');
+      assert.equal(view({ state: 'queued' }, { usageLimit: { resumeAt: 1 } }).tone, 'attention');
       const base = { state: 'running', model: 'opus', effort: 'low', round: 1, firstStartedAt: 1, phaseStartedAt: 2, lastActivityAt: 3 };
       assert.equal(view({ ...base, phase: 'starting' }).headline, 'Starting Claude');
       assert.equal(view({ ...base, phase: 'thinking' }).headline, 'Claude is thinking');
@@ -152,15 +150,9 @@ export default [
       const checking = view({ ...base, state: 'checking' });
       assert.equal(checking.kind, 'claude-checking');
       assert.equal(checking.lastHeard, null, 'host checks do not claim Claude is streaming');
-      const retrying = view({ ...base, state: 'retrying', failure: { label: 'Claude did not finish in time', retryAt: 31000 } });
-      assert.equal(retrying.kind, 'claude-retrying');
-      assert.equal(retrying.detail, 'Claude did not finish in time.');
-      assert.equal(claudeProgressTimeLines(retrying, 1000).next, 'Next attempt in 30s');
-      assert.equal(claudeProgressTimeLines(retrying, 31000).next, 'Next attempt now');
-      assert.equal(claudeProgressTimeLines(retrying, 1000).heard, null);
-      const full = view({ ...base, phase: 'writing', round: 2, rejections: 1, toolTurns: 3, maxTurns: 16 }, { running: 4, waiting: 12 });
+      const full = view({ ...base, phase: 'writing', round: 2, toolTurns: 3 }, { running: 4, waiting: 12 });
       assert.equal(full.contextLabel, 'Opus · low effort · round 2');
-      assert.equal(full.summary, '1 rejected · Web research turn 3 of 16 · 4 tasks running · 12 waiting for a slot');
+      assert.equal(full.summary, '3 tool turns · 4 tasks running · 12 waiting for a slot');
       const many = view({ ...base, phase: 'writing', steps: Array.from({ length: 12 }, (_, at) => ({ at, label: `s${at}` })) });
       assert.deepEqual(many.steps.map(step => step.label), ['s4', 's5', 's6', 's7', 's8', 's9', 's10', 's11']);
     },
@@ -175,7 +167,7 @@ export default [
       activity.stage('job', 'Reading what you typed', { nodeId: 'node-1' });
       assert.equal(activity.view('job').nodeId, 'node-1');
       assert.equal(view().headline, 'Reading what you typed');
-      assert.equal(view({ paused: true }).headline, 'Paused until Claude is available', 'a pause still says so');
+      assert.equal(view({ usageLimit: { resumeAt: 1 } }).headline, 'Paused until Claude usage resets', 'a pause still says so');
       activity.begin('job', { model: 'sonnet', effort: 'high', countRound: false });
       assert.deepEqual([view().headline, view().detail], ['Reading what you typed', 'Starting Claude']);
       clock = 200;
@@ -226,11 +218,8 @@ export default [
     },
   },
   {
-    name: 'claude usage limit: a known reset sets the wait, an unknown one probes, and later failures cannot shorten it',
+    name: 'claude usage limit: later failures cannot shorten a known reset',
     async run() {
-      assert.equal(claudeUsageWaitMs(161_000, 100_000), 121_000, 'reset plus a grace minute');
-      assert.equal(claudeUsageWaitMs(null, 100_000), 600_000);
-      assert.equal(claudeUsageWaitMs(50_000, 100_000), 600_000, 'a reset in the past is not a wait');
       const resetsAt = Date.now() + 3_600_000;
       try {
         reportClaudeUsageLimit({ resetsAt });
@@ -262,7 +251,6 @@ export default [
     run() {
       const task = state => deriveClaudeTaskProgress({ activity: { held: ['node:hub'], tasks: { a: { state, nodeId: 'hub', phase: 'writing', model: 'opus' } } }, requestId: 'a' });
       assert.equal(task('queued').headline, 'Paused');
-      assert.equal(task('retrying').retryAt, null, 'a paused task promises no next attempt');
       assert.equal(task('running').headline, 'Claude is writing the answer');
       assert.match(task('running').summary, /Pausing after this call finishes/u);
       const limited = deriveClaudeTaskProgress({ activity: { usageLimit: { resumeAt: 1 }, tasks: { a: { state: 'queued' } } }, requestId: 'a' });

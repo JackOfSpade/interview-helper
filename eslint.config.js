@@ -8,7 +8,6 @@ export default defineConfig([
   globalIgnores([
     'dist-interview', 'dist-electron-interview', 'release-interview', // build output
     'tmp', 'temp', 'scratch',             // disposable local output, not maintained source
-    'vendor',                             // patched third-party packages (see vendor/deepmerge/README.md)
     'native/**/build',
   ]),
   {

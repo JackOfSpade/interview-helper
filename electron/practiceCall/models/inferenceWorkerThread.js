@@ -77,7 +77,7 @@ export function createRequestQueue({ runEndOfTurn, runTone, onResult, onError })
 // surface, so the real models and the real worker loop run without the native
 // runtime. Smart Turn feeds `input_features`, the tone model feeds `signal`;
 // both read `logits`, so the feeds pick the answer.
-export function createFakeOrt({ toneDelayMs = 40, endOfTurnDelayMs = 5 } = {}) {
+function createFakeOrt({ toneDelayMs = 40, endOfTurnDelayMs = 5 } = {}) {
   class Tensor {
     constructor(type, data, dims) {
       this.type = type;
@@ -113,7 +113,7 @@ function fakeOrtOptions(flag) {
 }
 
 // Serves `port` with both models; the host side lives in inferenceWorker.js.
-export function startInferenceWorker({ port, data = {} } = {}) {
+function startInferenceWorker({ port, data = {} } = {}) {
   if (!port) throw new Error('startInferenceWorker requires a port');
   const fake = fakeOrtOptions(data.fakeOrt);
   const ort = fake ? createFakeOrt(fake) : undefined;

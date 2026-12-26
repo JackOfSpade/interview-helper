@@ -256,7 +256,7 @@ export function QaCard({ card, scope, company, links, mutate, busy, readOnly, al
         <PractisedCount count={card.practiced} />
       </button>}
     {(open || alwaysOpen) && <div className="space-y-2 border-t border-white/10 p-3">
-      <InterviewQaBadges card={card} details />
+      <InterviewQaBadges card={card} />
       {(card.status === 'needs-prep' || card.status === 'empty') && !hasAnswer && <p className="text-xs text-amber-500">{scope === 'foundation' ? 'No prepared answer yet. Write your own answer here.' : 'No prepared answer yet. Write your own answer, or Prepare to fill empty answers.'}</p>}
       {card.gap && <p className="text-xs text-sky-200">Your career data does not show this, so this answer says so plainly, then gives the closest thing you have done. If you have done it, edit the card with your real answer.</p>}
       <AnswerEditor sections={sections} />

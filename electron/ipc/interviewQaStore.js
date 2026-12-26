@@ -82,14 +82,6 @@ export {
   undoClearInterviewQaTopics,
   fillInterviewQaTopics,
 } from './interviewQaTopicStore.js';
-export {
-  saveInterviewPractice,
-  loadInterviewPractice,
-  saveInterviewPracticeSession,
-  updateInterviewPracticeSession,
-  recordInterviewPracticeFeedback,
-  listInterviewPracticeSessions,
-} from './interviewQaPracticeStore.js';
 
 /** Validate and normalize a user edit payload into the stored card shape. */
 function userCardFromPayload(payload, { id }) {
@@ -183,7 +175,7 @@ async function writeAnswerEdit(userDataPath, { scope, cardId, question, generate
  * The answer it replaces is added to the card's passedOn list (newest last, all of them kept), so later rewrites differ from it.
  * If that answer was hand-edited, the generated one it was edited from is added before it.
  */
-export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate }) {
+export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, generate, signal }) {
   assertScope(scope);
   const find = store => store.cards.findIndex(item => item.id === cardId);
   const before = await readStore(userDataPath, scope, nodeId);
@@ -205,6 +197,8 @@ export async function rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, ca
   }
   const written = await generate({ question: first.question, answer, company: before.company || '', passedOn, siblings });
   return locked(userDataPath, scope, nodeId, async (historyKey) => {
+    // Cancelled while it was written or waited its turn: the answer stays as it is.
+    signal?.throwIfAborted();
     const store = await readStore(userDataPath, scope, nodeId);
     const index = find(store);
     const card = store.cards[index];
@@ -349,5 +343,3 @@ export async function redoInterviewQa({ userDataPath, nodeId, scope }) {
     return { ...section(store, scope, historyKey), ...meta };
   });
 }
-
-// ------------------------------------------------------- empty tabs only --

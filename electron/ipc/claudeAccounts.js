@@ -7,7 +7,8 @@ import fsDefault from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import electronPkg from 'electron';
-import { findClaudeBinaryCandidate } from './claudeBinaryCandidates.js';
+import { findClaudeBinaryCandidate, isExecutableFile } from './claudeBinaryCandidates.js';
+import { withoutClaudeIdentity } from './claudeIdentityEnv.js';
 import { CLAUDE_LIMIT_PROBE_MS, CLAUDE_LIMIT_RESET_GRACE_MS, CLAUDE_LIMIT_TYPES } from './claudeLimitConstants.js';
 
 const DEFAULT_CLAUDE_ACCOUNT_ID = 'default';
@@ -24,18 +25,8 @@ const MAX_SUBSCRIPTION_LENGTH = 40;
 const limitTypeOf = value => (typeof value === 'string' && CLAUDE_LIMIT_TYPES.has(value) ? value : null);
 const cleanText = (value, max) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null);
 
-function executableExists(fs, filePath) {
-  try {
-    if (!fs.statSync(filePath).isFile()) return false;
-    fs.accessSync(filePath, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function findClaudeBinary({ env = process.env, home = os.homedir(), fs = fsDefault } = {}) {
-  return findClaudeBinaryCandidate({ env, home, isExecutable: candidate => executableExists(fs, candidate) });
+  return findClaudeBinaryCandidate({ env, home, isExecutable: candidate => isExecutableFile(candidate, fs) });
 }
 
 function parseAuthStatus(text) {
@@ -145,13 +136,14 @@ export function createClaudeAccounts({
     return typeof accountId === 'string' ? listEntries().find(entry => entry.id === accountId) || null : null;
   }
 
+  // Status and sign-in run as calls do (claudeChildEnv, then applyClaudeAccountEnv):
+  // Claude Code keeps the default account's sign-in apart from one named by
+  // CLAUDE_CONFIG_DIR, so the default account must leave it unset.
   function accountEnv(dir) {
-    const out = {};
-    for (const [key, value] of Object.entries(env || {})) {
-      if (key === 'CLAUDECODE' || key === 'CLAUDE_CODE_ENTRYPOINT') continue;
-      out[key] = value;
-    }
-    out.CLAUDE_CONFIG_DIR = dir;
+    const out = withoutClaudeIdentity(env);
+    delete out.CLAUDECODE;
+    delete out.CLAUDE_CODE_ENTRYPOINT;
+    if (dir !== defaultDir() || inheritedConfigDir) out.CLAUDE_CONFIG_DIR = dir;
     return out;
   }
 
@@ -201,8 +193,6 @@ export function createClaudeAccounts({
     if (!entry) return Promise.resolve({ loggedIn: null, email: null, subscriptionType: null });
     const pending = runAuthStatus(entry.dir)
       .then((status) => {
-        // The account may have been removed while the CLI ran; its status must not come back.
-        if (!entryFor(accountId)) return status;
         const before = statusCache.get(accountId)?.status;
         statusCache.set(accountId, { at: now(), status });
         cachedList = null;
@@ -411,25 +401,6 @@ export function createClaudeAccounts({
     return { ok: true };
   }
 
-  function removeClaudeAccount(accountId) {
-    if (accountId === DEFAULT_CLAUDE_ACCOUNT_ID) return { ok: false, reason: 'default' };
-    const entry = entryFor(accountId);
-    if (!entry) return { ok: false, reason: 'unknown' };
-    removeDir(entry.dir);
-    const state = loadRegistry();
-    state.accounts = state.accounts.filter(item => item.id !== accountId);
-    statusCache.delete(accountId);
-    limits.delete(accountId);
-    if (state.activeId === accountId) state.activeId = null;
-    if (!state.activeId) {
-      const next = listEntries().find(item => isEligible(item));
-      state.activeId = next ? next.id : null;
-    }
-    persistRegistry();
-    notify();
-    return { ok: true };
-  }
-
   function subscribeClaudeAccounts(listener) {
     if (typeof listener !== 'function') return () => {};
     listeners.add(listener);
@@ -438,7 +409,6 @@ export function createClaudeAccounts({
 
   return {
     defaultDir,
-    activeClaudeAccountId: activeId,
     listClaudeAccounts,
     listClaudeAccountsCached,
     applyClaudeAccountEnv,
@@ -447,9 +417,7 @@ export function createClaudeAccounts({
     claudeAccountLimitState: limitState,
     addClaudeAccount,
     cancelClaudeAccountLogin,
-    removeClaudeAccount,
     subscribeClaudeAccounts,
-    refreshClaudeAccountStatus: refreshStatus,
   };
 }
 

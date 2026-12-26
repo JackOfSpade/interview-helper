@@ -7,7 +7,7 @@ import { classifyFailure, voiceError, redact } from './voiceErrors.js';
 
 export const SCRIBE_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
 export const SCRIBE_MODEL = 'scribe_v3';
-export const TIMESTAMP_GRANULARITY = 'word';
+const TIMESTAMP_GRANULARITY = 'word';
 
 const basename = filePath => String(filePath ?? '').split(/[\\/]/).pop() || 'audio.wav';
 
@@ -15,7 +15,7 @@ const MIME_BY_EXTENSION = {
   wav: 'audio/wav', m4a: 'audio/mp4', mp3: 'audio/mpeg', mp4: 'video/mp4', webm: 'audio/webm', ogg: 'audio/ogg',
 };
 
-export const mimeFor = filePath => MIME_BY_EXTENSION[basename(filePath).split('.').pop()?.toLowerCase()] ?? 'application/octet-stream';
+const mimeFor = filePath => MIME_BY_EXTENSION[basename(filePath).split('.').pop()?.toLowerCase()] ?? 'application/octet-stream';
 
 const toBytes = data => {
   if (Buffer.isBuffer(data)) return data;
@@ -25,22 +25,14 @@ const toBytes = data => {
 };
 
 async function readBytes(fs, filePath) {
-  if (!fs) throw voiceError('voice-protocol', 'no file system provided for transcription');
   try {
-    if (fs.promises?.readFile) return toBytes(await fs.promises.readFile(filePath));
-    if (typeof fs.readFile === 'function') {
-      return await new Promise((resolve, reject) => {
-        fs.readFile(filePath, (error, data) => (error ? reject(error) : resolve(toBytes(data))));
-      });
-    }
-    if (typeof fs.readFileSync === 'function') return toBytes(fs.readFileSync(filePath));
+    return toBytes(await fs.promises.readFile(filePath));
   } catch (cause) {
     throw voiceError('voice-protocol', 'could not read the audio file', { cause });
   }
-  throw voiceError('voice-protocol', 'no file system provided for transcription');
 }
 
-export function wordsFromResponse(body) {
+function wordsFromResponse(body) {
   const words = Array.isArray(body?.words) ? body.words : [];
   const ms = value => {
     if (value === null || value === undefined || value === '') return null;

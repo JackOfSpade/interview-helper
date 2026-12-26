@@ -9,7 +9,6 @@ import { prosodyByEntry } from '../practiceCall/audio/callMetrics.js';
 import { holdsWords } from './plan.js';
 import { MAX_QUESTIONS, PART_RESULTS } from './schedule.js';
 
-export const RECALL_REVIEW_STAGE = 'qa-recall-review';
 const NONE = -1;
 const NOTE = 220;
 const LINE = 400;

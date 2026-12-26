@@ -14,7 +14,6 @@ import { aiStepsSinceStart, createInterviewClaudeTransport, firstJsonObject, int
 import { clearClaudeUsageLimit, holdClaude, releaseClaude, setClaudeAccountLayerForTest } from '../../electron/ipc/claudePause.js';
 import { routedCall } from '../../electron/ipc/aiCallProviders.js';
 import { PARALLEL_RESEARCH_TOOLS, PARALLEL_TOOL_GUIDE, PARALLEL_EXHAUSTED_CODE, noteParallelLimit, parallelBlocked, parallelExhaustedError, parallelFreeLimited, parallelKeyAccepted, parallelPaidLimited, parallelPath, parallelPathDown, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
-import { planInterviewPracticeOrder, validatePracticeOrder } from '../../electron/ipc/interviewQaPractice.js';
 
 const statement = (text, evidenceIds = ['career-1']) => ({ text, evidenceIds, quotes: [] });
 // What the writer declares for the questions below; any other question is a posting question.
@@ -280,36 +279,6 @@ export default [
     replies = ['bad', 'bad', 'bad'];
     await assert.rejects(transport.callText('X', { task: 'interview-answer-bank', responseSchema: { type: 'object' } }), error => /no JSON object/.test(error.message) && error.code === 'VALIDATION_FAILED');
   } },
-  { name: 'interview practice: AI-planned order uses every question once with the introduction first', async run() {
-    const questions = ['Why are you interested in this company?', 'Tell me about yourself.', 'Design a rate limiter.'];
-    const opening = ['Tell me about yourself.'];
-    assert.deepEqual(validatePracticeOrder({ order: [1, 0, 2] }, questions, { opening }), [1, 0, 2]);
-    assert.throws(() => validatePracticeOrder({ order: [0, 1, 2] }, questions, { opening }), /order-intro/);
-    assert.throws(() => validatePracticeOrder({ order: [1, 0] }, questions, { opening }), /order-permutation/);
-    assert.throws(() => validatePracticeOrder({ order: [1, 1, 2] }, questions, { opening }), /order-permutation/);
-    const prompts = [];
-    const ordered = await planInterviewPracticeOrder({ questions: [...questions, 'tell me about yourself'], opening, company: 'Discord', callText: async (prompt, opts) => {
-      prompts.push(prompt); assert.equal(opts.claudeStage, 'qa-practice-order');
-      assert.throws(() => opts.responseValidator({ order: [2, 1, 0] }), /order-intro/);
-      return { order: [1, 0, 2] };
-    } });
-    assert.deepEqual(ordered, ['Tell me about yourself.', 'Why are you interested in this company?', 'Design a rate limiter.']);
-    assert.match(prompts[0], /an introduction first.*closing or reflective questions last/su, 'the plan asks for a natural interview arc');
-    assert.match(prompts[0], /The introduction is index 1: it must come first/u, 'the planner is told which question is the introduction');
-    // The writer's own introduction question: named by `opening`, not by its wording.
-    const own = ['What draws you to Discord?', 'Could you start with an introduction?', 'Design a rate limiter.'];
-    assert.deepEqual(validatePracticeOrder({ order: [1, 0, 2] }, own, { opening: [own[1]] }), [1, 0, 2]);
-    assert.throws(() => validatePracticeOrder({ order: [0, 1, 2] }, own, { opening: [own[1]] }), /order-intro/);
-    assert.deepEqual(validatePracticeOrder({ order: [0, 1, 2] }, own, { opening: [] }), [0, 1, 2], 'with no introduction named, nothing is forced first');
-    assert.deepEqual(validatePracticeOrder({ order: [0, 1, 2] }, own), [0, 1, 2], 'free wording is not recognised as an introduction on its own');
-    assert.deepEqual(validatePracticeOrder({ order: [0, 1, 2] }, questions), [0, 1, 2], 'with no opening given, the old introduction wording is not recognised');
-    const planned = await planInterviewPracticeOrder({ questions: own, opening: [own[1]], company: 'Discord', callText: async (prompt, opts) => {
-      assert.match(prompt, /introduction is index 1/u); assert.throws(() => opts.responseValidator({ order: [0, 1, 2] }), /order-intro/);
-      return { order: [1, 2, 0] };
-    } });
-    assert.deepEqual(planned, [own[1], own[2], own[0]]);
-    assert.deepEqual(await planInterviewPracticeOrder({ questions: ['Only one?'], callText: async () => { throw new Error('unused'); } }), ['Only one?']);
-  } },
   { name: 'interview Q&A offload: a routed qa-brief is answered by the offload call with the handoff messages', async run() {
     const runs = []; const offloads = []; const stages = [];
     const transport = createInterviewClaudeTransport({ resolveBinary: () => '/usr/bin/claude', env: {},
@@ -349,7 +318,7 @@ export default [
     assert.equal(interviewStageMayOffload('qa-card-repair'), false);
     assert.equal(interviewStageMayOffload('career-file-to-text'), false, 'a verbatim copy of a personal file never routes to another provider');
     assert.equal(interviewStageMayOffload('qa-disclosures'), true);
-    assert.equal(interviewStageMayOffload('qa-practice-order'), true);
+    assert.equal(interviewStageMayOffload('qa-technical-topics'), true);
   } },
   { name: 'interview Claude transport: typed-job stages use their own profiles; only typed-job-research gets Parallel tools and fails when Parallel is out', async run() {
     const runs = []; const research = [];

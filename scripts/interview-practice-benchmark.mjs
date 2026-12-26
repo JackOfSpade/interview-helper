@@ -9,6 +9,7 @@ import {
   CLASSIFIER_CASES, CLASSIFIER_INSTRUCTIONS, SCENARIOS, SYNTHETIC_BRIEF, SYNTHETIC_PLAN, classifierMessage,
 } from './fixtures/interview-practice-scenarios.mjs';
 import { isPathInside, resolveThroughExistingParent } from './lib/outside-repo.mjs';
+import { percentile as nearestRank } from './lib/percentile.mjs';
 import { mulberry32 } from './lib/prng.mjs';
 import { isMainModule } from './lib/entrypoint.mjs';
 
@@ -65,10 +66,9 @@ export function buildConfigs(models, efforts, ultracode = 'off') {
 /** Classifier configurations stay model x effort: the classifier never offers Workflow. */
 export const classifierConfigsOf = configs => configs.map(({ model, effort }) => ({ model, effort }));
 
-export function percentile(values, quantile) {
-  const sorted = values.filter(value => Number.isFinite(value) && value >= 0).sort((a, b) => a - b);
-  return sorted.length ? sorted[Math.max(0, Math.ceil(sorted.length * quantile) - 1)] : null;
-}
+/** Ignores records without a usable duration. */
+export const percentile = (values, quantile) =>
+  nearestRank(values.filter(value => Number.isFinite(value) && value >= 0), quantile);
 const mean = values => {
   const finite = values.filter(Number.isFinite);
   return finite.length ? finite.reduce((sum, value) => sum + value, 0) / finite.length : null;

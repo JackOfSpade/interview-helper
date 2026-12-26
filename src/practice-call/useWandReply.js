@@ -235,20 +235,25 @@ export function useWandReply(state, api) {
     const timer = setTimeout(() => setVoiceWait(null), VOICE_WAIT_MAX_MS);
     return () => clearTimeout(timer);
   }, [voiceWait, paused]);
+  // Held from a press until its draft is back: the spinner is not up yet while the run before it winds down.
+  const pressingRef = useRef(false);
   const suggestReply = async () => {
-    if (!canSuggest || spinning || interviewerLeft) return;
+    if (!canSuggest || spinning || interviewerLeft || pressingRef.current) return;
     // Muted: nothing is written or spoken; the call answers with "You're muted" and the wand is pressed again after unmuting.
     if (muted) { try { await api.draftAnswer(); } catch { /* bridge gone */ } return; }
     // Their AI voice is speaking: an accidental press does nothing, and the line (and the run it belongs to) goes on.
     if (liveRef.current?.candidateVoicing) { logEvent('wand', 'pressed while the line is being said: ignored'); return; }
     // Pressed while it types silently: this run ends where it is (the pad keeps what was typed) and a fresh one starts from there.
     const previous = workRef.current;
-    if (previous) { previous.stop = true; await previous.done; }
-    if (!mountedRef.current) return;
-    setSuggesting(true);
-    setSuggestError('');
     let result;
-    try { result = await api.draftAnswer(); } catch { result = null; }
+    pressingRef.current = true;
+    try {
+      if (previous) { previous.stop = true; await previous.done; }
+      if (!mountedRef.current) return;
+      setSuggesting(true);
+      setSuggestError('');
+      try { result = await api.draftAnswer(); } catch { result = null; }
+    } finally { pressingRef.current = false; }
     const text = typeof result?.text === 'string' ? result.text.trim().slice(0, CHAT_MAX_LENGTH) : '';
     if (!mountedRef.current) return;
     setSuggesting(false);

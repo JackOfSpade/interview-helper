@@ -14,7 +14,7 @@ const EVIDENCE_ID = /^(?:career|research)-[a-f0-9]{64}$/u;
 const POINT_ID = /^[A-Za-z0-9_-]{1,96}$/u;
 const POINT_KEYS = ['id', 'text', 'evidenceIds', 'quotes'];
 
-function plain(value) {
+export function plain(value) {
   return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 function exact(value, keys) {

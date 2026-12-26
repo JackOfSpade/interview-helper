@@ -1,6 +1,6 @@
 // The 44-byte PCM16 mono WAV layout shared by the practice call audio files.
 export const HEADER_BYTES = 44;
-export const TWO_POW_15 = 32768;
+const TWO_POW_15 = 32768;
 
 /** A 44-byte header for `dataBytes` of PCM16 mono audio at `sampleRate`. */
 export function wavHeader(dataBytes, sampleRate) {
@@ -19,6 +19,30 @@ export function wavHeader(dataBytes, sampleRate) {
   header.write('data', 36, 'ascii');
   header.writeUInt32LE(dataBytes, 40);
   return header;
+}
+
+/** 16-bit little-endian mono PCM bytes as floats in [-1, 1). A trailing odd byte is ignored. */
+export function pcm16ToFloat(pcm) {
+  if (!pcm || typeof pcm.length !== 'number') return new Float32Array(0);
+  const bytes = Buffer.isBuffer(pcm) ? pcm : Buffer.from(pcm.buffer ?? pcm, pcm.byteOffset ?? 0, pcm.byteLength ?? pcm.length);
+  const frames = bytes.length >> 1;
+  const out = new Float32Array(frames);
+  for (let i = 0; i < frames; i += 1) out[i] = bytes.readInt16LE(i * 2) / TWO_POW_15;
+  return out;
+}
+
+/**
+ * Writes a block of floats as PCM16 at byte `position`, each sample shaped by `curve` and clamped to full scale.
+ * Returns the position after it.
+ */
+export function writePcm16Floats(fd, fs, block, position, curve = value => value) {
+  const chunk = Buffer.alloc(block.length * 2);
+  for (let i = 0; i < block.length; i += 1) {
+    const value = Math.max(-1, Math.min(1, curve(block[i])));
+    chunk.writeInt16LE(Math.round(value * 32767), i * 2);
+  }
+  fs.writeSync(fd, chunk, 0, chunk.length, position);
+  return position + chunk.length;
 }
 
 /** Whole frames of PCM16 mono audio in a file of `size` bytes. */
@@ -44,7 +68,7 @@ export function readPcm16MonoHeader(fd, fs, { prefix, subject = '' } = {}) {
   if (audioFormat !== 1 || bits !== 16 || channels !== 1) {
     throw new Error(`${where} must be PCM16 mono, got format ${audioFormat} channels ${channels} bits ${bits}`);
   }
-  return { sampleRate, channels };
+  return { sampleRate, channels, header };
 }
 
 /**

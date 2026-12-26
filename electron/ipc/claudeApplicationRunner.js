@@ -5,11 +5,11 @@
 // here. This module imports no 'electron' API itself; everything
 // environment-specific is injected so it can be tested with fakes.
 import childProcess from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { applyClaudeAccountEnv } from './claudeAccounts.js';
 import { findClaudeBinaryCandidate } from './claudeBinaryCandidates.js';
+import { withoutClaudeIdentity } from './claudeIdentityEnv.js';
 import { CLAUDE_OUTPUT_TOKENS, CLAUDE_PROMPT_TOO_LONG } from './claudePromptLimit.js';
 import { clipText, claudeResetTimeMs, describeClaudeSdkMessage } from './claudeTaskActivity.js';
 import { CLAUDE_OPUS_MODEL, CLAUDE_SONNET_MODEL } from './careerWritingCore.js';
@@ -90,7 +90,7 @@ export function withWorkflowTool(tools) {
 // through Parallel Search's MCP tools (mcp__parallel__*).
 export const BUILT_IN_WEB_TOOLS = Object.freeze(['WebSearch', 'WebFetch']);
 export const CLAUDE_BUILT_IN_WEB_TOOL_REFUSED = 'CLAUDE_BUILT_IN_WEB_TOOL_REFUSED';
-export const CLAUDE_BUILT_IN_WEB_TOOL_REFUSED_MESSAGE = 'Claude\'s built-in web search is disabled in this app; web research uses Parallel Search.';
+const CLAUDE_BUILT_IN_WEB_TOOL_REFUSED_MESSAGE = 'Claude\'s built-in web search is disabled in this app; web research uses Parallel Search.';
 
 /**
  * Throws unless every offered tool is something other than a built-in web tool.
@@ -219,18 +219,7 @@ export function claudeCliArgs({
   ];
 }
 
-function defaultIsExecutable(filePath) {
-  try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return false;
-    fs.accessSync(filePath, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function resolveClaudeBinary({ env = process.env, homedir = '', isExecutable = defaultIsExecutable } = {}) {
+export function resolveClaudeBinary({ env = process.env, homedir = '', isExecutable } = {}) {
   const found = findClaudeBinaryCandidate({ env, home: homedir, isExecutable });
   if (found) return found;
   throw new ClaudeRunnerError('CLAUDE_CLI_MISSING', CLAUDE_MESSAGES.missing);
@@ -241,32 +230,8 @@ export function resolveClaudeBinary({ env = process.env, homedir = '', isExecuta
 // is told to use all of it, so batch sizes derived from that limit can be met.
 export const CLAUDE_MAX_OUTPUT_TOKENS = String(CLAUDE_OUTPUT_TOKENS);
 
-// Inherited from a Claude desktop session; each one names that session's account,
-// socket or OAuth grant. CLAUDE_CONFIG_DIR belongs to the account layer instead.
-const DESKTOP_IDENTITY_VARS = new Set([
-  'CLAUDE_CONFIG_DIR',
-  'CLAUDE_CODE_ACCOUNT_UUID',
-  'CLAUDE_CODE_ORGANIZATION_UUID',
-  'CLAUDE_CODE_USER_EMAIL',
-  'CLAUDE_CODE_OAUTH_SCOPES',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH',
-  'CLAUDE_CODE_SESSION_ID',
-  'CLAUDE_CODE_HOST_SESSION_ID',
-  'CLAUDE_CODE_MESSAGING_SOCKET',
-  'CLAUDE_CODE_MESSAGING_TOKEN',
-  'CLAUDE_CODE_CHILD_SESSION',
-]);
-
 export function claudeChildEnv(env = {}, binaryDir = '') {
-  const out = {};
-  for (const [key, value] of Object.entries(env || {})) {
-    if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_USE_')) continue;
-    // Desktop-session identity must not follow the app's child: it would run as
-    // whichever account launched the desktop app, not the account we chose.
-    if (DESKTOP_IDENTITY_VARS.has(key)) continue;
-    out[key] = value;
-  }
+  const out = withoutClaudeIdentity(env);
   out.CLAUDE_CODE_MAX_OUTPUT_TOKENS = CLAUDE_MAX_OUTPUT_TOKENS;
   if (binaryDir) out.PATH = out.PATH ? `${binaryDir}${path.delimiter}${out.PATH}` : binaryDir;
   return out;
@@ -311,10 +276,6 @@ function readClaudeStream(stdoutText) {
     last = obj;
   }
   return { last, provisional, limit, pendingTasks: tasks.pending, workflowStarted: tasks.workflowStarted };
-}
-
-export function parseClaudeStreamOutput(stdoutText) {
-  return parsedClaudeStream(readClaudeStream(stdoutText));
 }
 
 function parsedClaudeStream({ last: obj, provisional, pendingTasks }) {

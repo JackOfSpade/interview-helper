@@ -25,14 +25,6 @@ function decodedHash(url) {
   }
 }
 
-function compactSearchQuery(job) {
-  const parts = [job?.title, job?.company, job?.location]
-    .map(value => String(value || '').replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
-  const joined = parts.join(' ');
-  return /\bjobs?\b/i.test(joined) ? joined : `${joined || 'jobs'} jobs`;
-}
-
 /** True when a URL is Google's internal Jobs-card identity/share route. */
 export function isGoogleJobsInternalUrl(value) {
   const safe = normalizeExternalHttpUrl(value);
@@ -76,16 +68,11 @@ export function googleJobsDocumentId(value) {
 }
 
 /**
- * Return the user-facing destination for a saved job.
- *
- * New Google rows carry a direct employer/apply URL in `url` and keep the
- * internal result-card identity in `googleCardUrl`. Legacy canvases stored that
- * internal share route in `url`; repair those at click time so an old canvas no
- * longer opens Google's broken `webhp?ibp=htl;jobs` redirect.
+ * Return the user-facing destination for a job link. Google's internal Jobs share route opens its broken
+ * `webhp?ibp=htl;jobs` redirect, so it is rewritten to a search that shows the same card.
  */
-export function normalizeJobListingExternalUrl(job) {
-  const raw = job?.url || job?.googleCardUrl;
-  const safe = normalizeExternalHttpUrl(raw);
+export function normalizeJobListingExternalUrl(value) {
+  const safe = normalizeExternalHttpUrl(value);
   if (!safe || !isGoogleJobsInternalUrl(safe)) return safe;
 
   try {
@@ -94,7 +81,7 @@ export function normalizeJobListingExternalUrl(job) {
     const query = String(
       input.searchParams.get('q')
       || fragment.get('htiq')
-      || compactSearchQuery(job),
+      || 'jobs',
     ).replace(/\s+/g, ' ').trim();
     const documentId = googleDocumentId(input);
     const output = new URL('https://www.google.com/search');

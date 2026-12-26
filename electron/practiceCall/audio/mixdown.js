@@ -1,6 +1,8 @@
 // Mix candidate and interviewer WAVs into one 24 kHz mono 16-bit track.
-// Streamed in ~10 s blocks so a 45 minute call never sits in memory at once.
-import { HEADER_BYTES, wavHeader, pcm16FrameCount, readPcm16Floats, readPcm16MonoHeader } from './wavFormat.js';
+// Streamed in ~10 s blocks so a 45 minute call never sits in memory at once, with the event loop free
+// between blocks: this runs on the app's main process.
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { HEADER_BYTES, wavHeader, pcm16FrameCount, readPcm16Floats, readPcm16MonoHeader, writePcm16Floats } from './wavFormat.js';
 
 const OUT_RATE = 24000;
 const BLOCK_SECONDS = 10;
@@ -52,7 +54,7 @@ function closeAll(fds, fs) {
   return first;
 }
 
-export function mixTracks({ candidatePath, interviewerPath, outPath, fs } = {}) {
+export async function mixTracks({ candidatePath, interviewerPath, outPath, fs } = {}) {
   if (!fs) throw new Error('mixdown: mixTracks requires fs');
   const candidate = openTrack(candidatePath, fs, 'candidate');
   let interviewer;
@@ -73,14 +75,8 @@ export function mixTracks({ candidatePath, interviewerPath, outPath, fs } = {}) 
     let position = HEADER_BYTES;
     for (let offset = 0; offset < totalFrames; offset += blockFrames) {
       const count = Math.min(blockFrames, totalFrames - offset);
-      const block = mixBlock(count, offset, fs, candidate, interviewer);
-      const chunk = Buffer.alloc(count * 2);
-      for (let i = 0; i < count; i += 1) {
-        const value = Math.max(-1, Math.min(1, Math.tanh(block[i])));
-        chunk.writeInt16LE(Math.round(value * 32767), i * 2);
-      }
-      fs.writeSync(outFd, chunk, 0, chunk.length, position);
-      position += chunk.length;
+      position = writePcm16Floats(outFd, fs, mixBlock(count, offset, fs, candidate, interviewer), position, Math.tanh);
+      await yieldToEventLoop();
     }
   } finally {
     closeError = closeAll([outFd, candidate.fd, interviewer.fd], fs);

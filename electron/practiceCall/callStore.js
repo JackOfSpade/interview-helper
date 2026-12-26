@@ -1,5 +1,6 @@
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { atomicWriteFile } from '../utils/atomicWrite.js';
 import { DEBUG_LOG_FILE } from './callDebugLog.js';
 import { essentialParts } from '../recall/schedule.js';
 
@@ -68,7 +69,9 @@ async function assertRealDirectory(fs, target) {
 
 /**
  * `<userData>/practice-calls/<callId>/` (0700) holding call.json, the two WAV
- * tracks, call.m4a and analysis.json. Paths are derived only from validated
+ * tracks, call.m4a, analysis.json, the debug log (debug.jsonl), the shared
+ * screens' pictures (visuals/) and the replay's example answers (examples/,
+ * examples.json, example-voice.json). Paths are derived only from validated
  * call ids; every filesystem hop refuses symbolic links.
  */
 export function createCallStore({ rootDir, fs = fsPromises } = {}) {
@@ -116,7 +119,6 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     return dir ? path.join(dir, name) : null;
   }
 
-  let tempSeq = 0;
   async function writeJson(callId, name, value) {
     checkId(callId);
     const dir = await ensure(callId);
@@ -124,15 +126,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
     const entry = await lstatOrNull(fs, file);
     if (entry?.isSymbolicLink()) throw storeError('SYMLINK', 'symbolic links are not followed');
     // R13: a sibling temp file renamed into place never leaves a half-written record.
-    tempSeq += 1;
-    const temp = path.join(dir, `.${name}.${process.pid}.${tempSeq}.tmp`);
-    try {
-      await fs.writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-      await fs.rename(temp, file);
-    } catch (error) {
-      try { await fs.unlink(temp); } catch { /* temp never existed */ }
-      throw error;
-    }
+    await atomicWriteFile(file, `${JSON.stringify(value, null, 2)}\n`, { fs });
     return file;
   }
 
@@ -303,7 +297,6 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
           candidateTurns: Array.isArray(record.transcript) ? record.transcript.filter(turn => turn?.speaker === 'candidate').length : 0,
           interviewers: (record.persona ? 1 : 0) + (Array.isArray(record.panel) ? record.panel.length : 0),
           answeredQuestions: Array.isArray(record.answeredQuestions) ? record.answeredQuestions.length : 0,
-          setupAttempts: Array.isArray(record.setup?.attempts) ? record.setup.attempts.length : null,
           timings: record.timings && typeof record.timings === 'object'
             ? Object.fromEntries(Object.entries(record.timings).filter(([, value]) => typeof value === 'number' && Number.isFinite(value)))
             : null,
@@ -406,15 +399,7 @@ export function createCallStore({ rootDir, fs = fsPromises } = {}) {
       const file = path.join(folder, name);
       const entry = await lstatOrNull(fs, file);
       if (entry?.isSymbolicLink()) throw storeError('SYMLINK', 'symbolic links are not followed');
-      tempSeq += 1;
-      const temp = path.join(folder, `.${name}.${process.pid}.${tempSeq}.tmp`);
-      try {
-        await fs.writeFile(temp, bytes, { mode: 0o600 });
-        await fs.rename(temp, file);
-      } catch (error) {
-        try { await fs.unlink(temp); } catch { /* temp never existed */ }
-        throw error;
-      }
+      await atomicWriteFile(file, bytes, { fs, encoding: null });
       return file;
     },
     /** The example answers written for the call's questions, by question turn index ({} when none). */

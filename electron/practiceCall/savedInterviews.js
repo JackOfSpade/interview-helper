@@ -1,5 +1,6 @@
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { atomicWriteFile } from '../utils/atomicWrite.js';
 
 /**
  * Interviews kept so the same one can be held again without planning it anew:
@@ -62,18 +63,7 @@ export function createSavedInterviewStore({ rootDir, fs = fsPromises, now = () =
     if (!isSavedInterviewId(id)) throw new TypeError('Not a saved interview id.');
     return path.join(rootDir, id);
   };
-  let tempSeq = 0;
-  async function writeJson(dir, value) {
-    tempSeq += 1;
-    const temp = path.join(dir, `.${FILE}.${process.pid}.${tempSeq}.tmp`);
-    try {
-      await fs.writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-      await fs.rename(temp, path.join(dir, FILE));
-    } catch (error) {
-      try { await fs.unlink(temp); } catch { /* never written */ }
-      throw error;
-    }
-  }
+  const writeJson = (dir, value) => atomicWriteFile(path.join(dir, FILE), `${JSON.stringify(value)}\n`, { fs });
   async function readEntry(id) {
     const dir = dirOf(id);
     const stat = await lstatOrNull(fs, dir);

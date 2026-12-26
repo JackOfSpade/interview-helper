@@ -14,7 +14,6 @@ import {
   claudeChildEnv,
   claudeCliArgs,
   classifyClaudeFailure,
-  parseClaudeStreamOutput,
   resolveClaudeBinary,
   runClaudeStage,
   withWorkflowTool,
@@ -189,8 +188,8 @@ export default [
   },
   {
     name: 'claude runner: stream parsing picks the last result line',
-    run() {
-      const text = [
+    async run() {
+      const stdout = [
         JSON.stringify({ type: 'system', subtype: 'init' }),
         resultLine({ result: 'first' }),
         'not json',
@@ -198,48 +197,43 @@ export default [
         resultLine({ result: 'second', models: ['claude-sonnet-5-5', 'claude-haiku'] }),
         '',
       ].join('\n');
-      assert.deepEqual(parseClaudeStreamOutput(text), {
-        isError: false, subtype: 'success', result: 'second', apiErrorStatus: null,
-        models: ['claude-sonnet-5-5', 'claude-haiku'], sessionId: 's1', durationMs: 42,
-      });
-      assert.equal(parseClaudeStreamOutput(JSON.stringify({ type: 'assistant' })), null);
-      assert.equal(parseClaudeStreamOutput(resultLine({ subtype: 'error_during_execution' })).isError, true);
+      const { promise } = await stageWith({ stdout });
+      assert.deepEqual(await promise, { text: 'second', model: 'claude-sonnet-5-5', durationMs: 42 });
+      const none = await stageWith({ stdout: JSON.stringify({ type: 'assistant' }) });
+      assert.equal((await rejection(none.promise)).code, 'CLAUDE_ERROR');
+      const failed = await stageWith({ stdout: resultLine({ subtype: 'error_during_execution' }) });
+      assert.equal((await rejection(failed.promise)).code, 'CLAUDE_ERROR');
     },
   },
   {
     name: 'claude runner: stream parsing keeps the reported cost and token usage',
-    run() {
+    async run() {
       const usage = { input_tokens: 10, output_tokens: 5 };
-      const parsed = parseClaudeStreamOutput(resultLine({ result: 'priced', totalCostUsd: 0.42, usage }));
-      assert.deepEqual(parsed, {
-        isError: false, subtype: 'success', result: 'priced', apiErrorStatus: null,
-        models: ['claude-sonnet-5-5'], sessionId: 's1', durationMs: 42,
-        costUsd: 0.42, usage: { input_tokens: 10, output_tokens: 5 },
-      });
-      assert.equal(parsed.costUsd, 0.42);
-      assert.equal(parsed.usage.input_tokens, 10);
-      assert.equal(parsed.usage.output_tokens, 5);
+      const { promise } = await stageWith({ stdout: resultLine({ result: 'priced', totalCostUsd: 0.42, usage }) });
+      assert.deepEqual(await promise, { text: 'priced', model: 'claude-sonnet-5-5', durationMs: 42, costUsd: 0.42, usage });
       // A zero-cost run is still a real cost, not a missing one.
-      assert.equal(parseClaudeStreamOutput(resultLine({ totalCostUsd: 0 })).costUsd, 0);
+      const free = await stageWith({ stdout: resultLine({ totalCostUsd: 0 }) });
+      assert.equal((await free.promise).costUsd, 0);
     },
   },
   {
     name: 'claude runner: an unusable cost or usage leaves its key out',
-    run() {
-      const parseExtra = extra => parseClaudeStreamOutput(JSON.stringify({
-        type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's1', duration_ms: 42, ...extra,
-      }));
+    async run() {
+      const parseExtra = async extra => {
+        const { promise } = await stageWith({ stdout: JSON.stringify({
+          type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's1', duration_ms: 42, modelUsage: { 'claude-sonnet-5-5': {} }, ...extra,
+        }) });
+        return promise;
+      };
       const has = (parsed, key) => Object.prototype.hasOwnProperty.call(parsed, key);
       for (const total_cost_usd of ['0.42', 'NaN', -0.01, -1, null, true, {}]) {
-        assert.equal(has(parseExtra({ total_cost_usd }), 'costUsd'), false, `total_cost_usd ${JSON.stringify(total_cost_usd)} is not a usable cost`);
+        assert.equal(has(await parseExtra({ total_cost_usd }), 'costUsd'), false, `total_cost_usd ${JSON.stringify(total_cost_usd)} is not a usable cost`);
       }
-      assert.equal(has(parseExtra({}), 'costUsd'), false, 'a missing total_cost_usd yields no costUsd');
-      assert.equal(has(parseExtra({ total_cost_usd: 0 }), 'costUsd'), true, 'a zero cost is reported');
+      assert.equal(has(await parseExtra({}), 'costUsd'), false, 'a missing total_cost_usd yields no costUsd');
+      assert.equal(has(await parseExtra({ total_cost_usd: 0 }), 'costUsd'), true, 'a zero cost is reported');
       for (const usage of ['input_tokens', 12, true, [10, 5], null]) {
-        assert.equal(has(parseExtra({ usage }), 'usage'), false, `usage ${JSON.stringify(usage)} is not an object`);
+        assert.equal(has(await parseExtra({ usage }), 'usage'), false, `usage ${JSON.stringify(usage)} is not an object`);
       }
-      assert.equal(has(parseExtra({}), 'usage'), false, 'a missing usage yields no usage key');
-      assert.deepEqual(parseExtra({ usage: { input_tokens: 10 } }).usage, { input_tokens: 10 });
     },
   },
   {
@@ -451,16 +445,17 @@ export default [
   },
   {
     name: 'claude runner: a stub that arrives after the workflow finished is still not the answer',
-    run() {
+    async run() {
       const lines = [
         workflowLaunchLine(),
         JSON.stringify({ type: 'system', subtype: 'task_started', task_id: 'w1' }),
         JSON.stringify({ type: 'system', subtype: 'task_notification', task_id: 'w1', status: 'completed' }),
         resultLine({ result: 'stub' }),
       ];
-      assert.equal(parseClaudeStreamOutput(lines.join('\n')).workflowUnfinished, true);
-      assert.equal(parseClaudeStreamOutput([...lines, resultLine({ result: 'final' })].join('\n')).result, 'final');
-      assert.equal('workflowUnfinished' in parseClaudeStreamOutput([...lines, resultLine({ result: 'final' })].join('\n')), false);
+      const stub = await stageWith({ stdout: lines.join('\n') });
+      assert.equal((await rejection(stub.promise)).code, 'CLAUDE_WORKFLOW_UNFINISHED');
+      const answered = await stageWith({ stdout: [...lines, resultLine({ result: 'final' })].join('\n') });
+      assert.equal((await answered.promise).text, 'final');
     },
   },
   {
@@ -510,20 +505,20 @@ export default [
         resultLine({ result: 'DONE' }),
         '',
       ].join('\n');
-      assert.equal('workflowUnfinished' in parseClaudeStreamOutput(stdout), false);
       const { promise } = await stageWith({ stdout });
       assert.equal((await promise).text, 'DONE');
     },
   },
   {
     name: 'claude runner: a successful Workflow tool result keeps the following result provisional',
-    run() {
+    async run() {
       const stdout = [
         workflowLaunchLine(),
         JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'started' }] } }),
         resultLine({ result: 'The workflow is running in the background.' }),
       ].join('\n');
-      assert.equal(parseClaudeStreamOutput(stdout).workflowUnfinished, true);
+      const { promise } = await stageWith({ stdout });
+      assert.equal((await rejection(promise)).code, 'CLAUDE_WORKFLOW_UNFINISHED');
     },
   },
   {

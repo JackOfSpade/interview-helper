@@ -26,8 +26,8 @@ const flatClass = active => `grid h-10 w-10 place-items-center rounded-full tran
 // How long a tile that just left takes to fade out before it is removed (matches .pc-leave).
 const LEAVE_MS = 300;
 
-function SpeakingBadge({ small = false }) {
-  return <span aria-hidden="true" className={`pc-bars absolute flex items-center justify-center gap-[3px] rounded-full bg-[#1a73e8] ${small ? 'right-2 top-2 h-5 w-5' : 'right-3 top-3 h-7 w-7'}`}><i /><i /><i /></span>;
+function SpeakingBadge() {
+  return <span aria-hidden="true" className="pc-bars absolute right-3 top-3 flex h-7 w-7 items-center justify-center gap-[3px] rounded-full bg-[#1a73e8]"><i /><i /><i /></span>;
 }
 
 // Tile grid per head count. Classes are literal strings so Tailwind keeps them.
@@ -230,12 +230,12 @@ export default function InCall({ state, api }) {
     }
     // In the grid the candidate's own picture floats over the bottom right corner, so with three
     // or more tiles the last tile carries its name at the top instead of under that picture.
-    const labelTop = !compact && shown.length >= 3 && position === shown.length - 1;
+    const labelTop = shown.length >= 3 && position === shown.length - 1;
     return <section key={item.id || index} aria-label={name} data-speaking={speaking ? 'true' : 'false'} data-presenting={presentingNow ? 'true' : undefined}
-      className={`${gone ? 'pc-leave ' : freshIds.includes(item.id) ? 'pc-rise ' : ''}relative grid min-h-0 place-items-center overflow-hidden rounded-xl bg-[#3c4043] outline outline-[3px] -outline-offset-[3px] transition-[outline-color] duration-200 ${compact ? 'min-w-0 flex-1 basis-0 md:max-h-32' : layout.tile(position)} ${speaking ? 'outline-[#8ab4f8]' : 'outline-transparent'}`}>
-      <Avatar person={item} className={`${compact ? 'h-10 w-10 text-sm' : layout.avatar} transition-[box-shadow,opacity] duration-300 ${speaking ? 'shadow-[0_0_0_10px_rgba(138,180,248,0.18)]' : ''}`} />
-      {speaking && <SpeakingBadge small={compact} />}
-      <p data-label-top={labelTop ? 'true' : undefined} className={`absolute truncate font-medium text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.6)] ${compact ? 'bottom-1.5 left-2 right-2 text-xs' : labelTop ? 'left-4 right-14 top-3 text-sm' : 'bottom-3 left-4 right-4 text-sm'}`}>{name}{speaking && <span className="sr-only"> speaking</span>}{item.role && !compact && <span className="block truncate text-xs font-normal text-[#e8eaed]/80">{item.role}</span>}</p>
+      className={`${gone ? 'pc-leave ' : freshIds.includes(item.id) ? 'pc-rise ' : ''}relative grid min-h-0 place-items-center overflow-hidden rounded-xl bg-[#3c4043] outline outline-[3px] -outline-offset-[3px] transition-[outline-color] duration-200 ${layout.tile(position)} ${speaking ? 'outline-[#8ab4f8]' : 'outline-transparent'}`}>
+      <Avatar person={item} className={`${layout.avatar} transition-[box-shadow,opacity] duration-300 ${speaking ? 'shadow-[0_0_0_10px_rgba(138,180,248,0.18)]' : ''}`} />
+      {speaking && <SpeakingBadge />}
+      <p data-label-top={labelTop ? 'true' : undefined} className={`absolute truncate font-medium text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.6)] ${labelTop ? 'left-4 right-14 top-3 text-sm' : 'bottom-3 left-4 right-4 text-sm'}`}>{name}{speaking && <span className="sr-only"> speaking</span>}{item.role && <span className="block truncate text-xs font-normal text-[#e8eaed]/80">{item.role}</span>}</p>
     </section>;
   };
   const cardsOpen = panel === 'cards';

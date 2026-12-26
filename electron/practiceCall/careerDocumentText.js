@@ -7,7 +7,7 @@
  */
 import { careerDataFromCareerSnapshot, careerSnapshotStorageRoot, readPinnedCareerSnapshot } from '../ipc/careerText.js';
 
-export const CAREER_DOCUMENT_MAX_CHARS = 40000;
+const CAREER_DOCUMENT_MAX_CHARS = 40000;
 
 /** Keeps every file represented: the budget is shared evenly, and a short file gives its spare room to the others. */
 export function capCareerDocumentText(text, maxChars = CAREER_DOCUMENT_MAX_CHARS) {

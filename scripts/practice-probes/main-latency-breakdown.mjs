@@ -17,12 +17,7 @@ import { isMainModule } from '../lib/entrypoint.mjs';
 import { createInterviewerSession } from '../../electron/interviewPracticeTransport.js';
 import { buildInterviewerInstructions, formatTurnMessage } from '../../electron/interviewPracticeCallPrompt.js';
 import { connectedMarker } from '../../electron/interviewPracticeCallEngine.js';
-import { activeElapsed, callPlanFrom, percentile } from './main-first-sentence.mjs';
-
-const REACTIONS = [
-  'Mm-hm, okay, I follow that.', 'Yeah, sure, happy to.', 'Ah, okay, I hear you.', 'Gotcha, okay, thanks for that.',
-  'Fair enough, yeah, that\'s alright.', 'Right, yeah, got it.', 'No worries, that\'s totally fine.', 'I see. Okay, thanks for walking me through that.',
-];
+import { activeElapsed, percentile, REACTIONS, standInOptions } from './main-first-sentence.mjs';
 
 /** A spawn that adds env and taps stdin writes and raw stdout events with timestamps. */
 function tappedSpawn(extraEnv, tap, extraArgs = []) {
@@ -69,13 +64,7 @@ async function main() {
     },
   };
   const extraEnv = values.thinking === 'off' ? { MAX_THINKING_TOKENS: '0' } : {};
-  const options = {
-    persona: { name: call.persona?.name, role: call.persona?.role, team: call.persona?.team, temperament: call.persona?.temperament, voice: call.persona?.voice },
-    brief: { company: 'Nexon Korea', role: 'Client Programmer, action RPG' },
-    plan: [], targetMinutes: [25, 30],
-    panel: (call.panel || []).map(e => ({ id: e.id, name: e.name, role: e.role, focus: e.focus, joins: e.joins, voice: e.voice })),
-    callPlan: callPlanFrom(call),
-  };
+  const options = standInOptions(call);
   const session = await createInterviewerSession({ model: values.model, effort: values.effort }, { spawn: tappedSpawn(extraEnv, tap, values.settings ? ['--settings', values.settings] : []) });
   const rows = [];
   try {

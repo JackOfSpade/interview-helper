@@ -17,19 +17,20 @@
  */
 
 import { clipText } from './clipText.js';
+import { MAX_PLAN_VISUALS } from './planValidation.js';
 
 export const VISUAL_PICK_STAGE = 'practice-call-visual-pick';
 export const VISUAL_DIAGRAM_STAGE = 'practice-call-diagram';
-export const COMMONS_API_URL = 'https://commons.wikimedia.org/w/api.php';
+const COMMONS_API_URL = 'https://commons.wikimedia.org/w/api.php';
 // Wikimedia asks automated clients to name themselves; no personal details are sent.
 export const COMMONS_USER_AGENT = 'InterviewPracticeDesktop/1.0 (practice interview app; image search)';
-export const MAX_VISUALS = 4;
+export const MAX_VISUALS = MAX_PLAN_VISUALS;
 export const CANDIDATES = 6;
-export const THUMB_WIDTH = 1024;
+const THUMB_WIDTH = 1024;
 // Web images are full size (no thumbnails); larger files are skipped.
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_SVG_CHARS = 60000;
-export const VISUALS_BUDGET_MS = 90000;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_SVG_CHARS = 60000;
+const VISUALS_BUDGET_MS = 90000;
 const DESCRIPTION_MAX = 400;
 // The sentence a chosen picture adds to the top of its screen's text.
 const LEAD_MAX = 240;
@@ -143,7 +144,7 @@ export async function findWebImages({ fetch: fetchImpl = globalThis.fetch, searc
   return loaded.filter(Boolean).slice(0, count);
 }
 
-export const PICK_SCHEMA = Object.freeze({
+const PICK_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['choice', 'description'],
   properties: {
     choice: { type: 'integer', minimum: 0, maximum: CANDIDATES, description: 'The number of the image to show, or 0 for none.' },
@@ -174,7 +175,7 @@ export function pickPrompt({ screen, shows, candidates }) {
   ].join('\n');
 }
 
-export const DIAGRAM_SCHEMA = Object.freeze({
+const DIAGRAM_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['svg', 'description'],
   properties: {
     svg: { type: 'string', maxLength: MAX_SVG_CHARS, description: 'The whole SVG document, or empty when a diagram would not help.' },
@@ -211,7 +212,8 @@ const SVG_ELEMENTS = new Set(['svg', 'g', 'rect', 'circle', 'ellipse', 'line', '
  * where nothing could run anyway; this keeps out anything that loads or runs, in case that ever changes.
  */
 export function safeSvg(value) {
-  const svg = String(value ?? '').trim().replace(/^<\?xml[^>]*\?>\s*/u, '');
+  // Comments are dropped first: an ordinary one must not cost the diagram, and the checks read what is shown.
+  const svg = String(value ?? '').replace(/<!--[\s\S]*?-->/gu, '').trim().replace(/^<\?xml[^>]*\?>\s*/u, '');
   if (!svg.startsWith('<svg') || !svg.endsWith('</svg>') || svg.length > MAX_SVG_CHARS) return null;
   if (/<!|<\?|\bon[a-z]+\s*=|javascript:|\bdata:(?:[a-z0-9.+-]+\/|;|,)|@import|<style/iu.test(svg)) return null;
   for (const match of svg.matchAll(/<\/?\s*([a-zA-Z][\w:-]*)/gu)) if (!SVG_ELEMENTS.has(match[1].toLowerCase())) return null;
@@ -287,6 +289,3 @@ export async function makeVisuals({ parts = [], fetch: fetchImpl, searchImages =
   // A visual finishing after the budget is not added: the screens are settled from here.
   return new Map(made);
 }
-
-/** A visual as the window gets it: a data URL, read once per screen. */
-export const visualDataUrl = visual => `data:${visual.mime};base64,${Buffer.from(visual.data).toString('base64')}`;

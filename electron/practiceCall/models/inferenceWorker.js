@@ -2,7 +2,7 @@
 // inferenceWorkerThread.js so the app bundle can build it as its own entry:
 // this module never starts itself, it only spawns that file by path. The old
 // design spawned `new URL(import.meta.url)`, but in the packaged app vite
-// bundles this module into dist-electron/main.cjs, so the worker thread booted
+// bundles this module into dist-electron-interview/main.cjs, so the worker thread booted
 // the whole application. Callers pass the built worker path
 // (`inferenceWorkerPath`) instead; the sibling file is only inferred when this
 // module itself is loaded as inferenceWorker.js.
@@ -19,7 +19,7 @@ function asFloat32(samples) {
   throw new Error('inference requests need a float sample array');
 }
 
-// A bundle such as dist-electron/main.cjs has no worker file next to it, so the
+// A bundle such as dist-electron-interview/main.cjs has no worker file next to it, so the
 // sibling entry is inferred only from the unbundled source module's own URL.
 export function resolveWorkerPath({ workerPath, metaUrl = import.meta.url } = {}) {
   if (typeof workerPath === 'string' && workerPath) return workerPath;

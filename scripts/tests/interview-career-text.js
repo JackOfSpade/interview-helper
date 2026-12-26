@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assert } from './testHelpers.js';
+import { assert, bestCpuMs } from './testHelpers.js';
 import {
   careerDataFromCareerSnapshot, careerSnapshotStorageRoot, careerTextCandidateName, careerTextEvidence,
   careerTextSnapshotId, importCareerTextFiles, latestJobSnapshot, readPinnedCareerSnapshot, storeCareerText,
 } from '../../electron/ipc/careerText.js';
+import { loadInterviewHelperCareerSnapshot } from '../../electron/ipc/interviewHelper.js';
 
 const P = 'interview career text: ';
 async function rejects(promise, pattern) {
@@ -35,6 +36,17 @@ export default [
     assert(kept.includes('New work.') && kept.includes('degree') && kept.includes('Python'), kept);
     assert(!kept.includes('Old'), kept);
     assert(items.some(item => item.text.includes('Old work.')), 'the full career data keeps every job');
+  } },
+  { name: `${P}the snapshot the writers load still says which pieces are from an earlier job`, async run() {
+    await temp(async dir => {
+      const stored = await storeCareerText({ userDataPath: dir, sources: one([
+        '## Work', '### Engineer', '**Old Co**', '*May 2019 – April 2021*', '- Old work.',
+        '### Engineer', '**New Co**', '*May 2021 – June 2026*', '- New work.',
+      ].join('\n')) });
+      const loaded = await loadInterviewHelperCareerSnapshot({ snapshotId: stored.snapshotId, userDataPath: dir });
+      const kept = latestJobSnapshot(loaded).profile.otherEvidence.map(item => item.text).join('\n');
+      assert(kept.includes('New work.') && !kept.includes('Old work.'), kept);
+    });
   } },
   { name: `${P}markdown headings become context and list items split into pieces`, run() {
     const items = careerTextEvidence(SAMPLE);
@@ -145,11 +157,85 @@ export default [
       await rejects(importCareerTextFiles({ filePaths: [file], userDataPath: dir, allowedPrivateRoots: [path.join(dir, 'elsewhere')], isSensitivePath: () => true }), /cannot be used/u);
     });
   } },
-  { name: P + 'a long unbroken line is read at once and an address is still left out', run: () => {
-    const started = Date.now();
-    careerTextEvidence(one(`## Experience\n\n- ${'QUJD'.repeat(100_000)}\n`));
-    assert(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+  { name: `${P}a resume without blank lines keeps every line, split at line ends`, run() {
+    const lines = Array.from({ length: 60 }, (_, index) => `Led project number ${index + 1} for the platform group and wrote its notes`);
+    const items = careerTextEvidence(one([...lines, 'Education', 'Computer science degree, 2010 - 2014'].join('\n')));
+    const joined = items.map(item => item.text).join(' ');
+    assert(lines.every(line => joined.includes(line)) && joined.includes('Computer science degree, 2010 - 2014'), 'no line is lost or cut');
+    assert(items.length > 1 && items.every(item => item.text.length <= 2000), `pieces: ${items.map(item => item.text.length)}`);
+    const single = careerTextEvidence(one(Array.from({ length: 200 }, (_, index) => `Sentence ${index + 1} describes a task.`).join(' ')));
+    assert(single.every(item => item.text.length <= 2000 && item.text.endsWith('.')), 'one long line splits at sentence ends');
+    assert(single.map(item => item.text).join(' ').includes('Sentence 200 describes'), 'the end of a long line is kept');
+  } },
+  { name: `${P}splitting keeps the ids of the pieces after it, and an address removes only its own line`, run() {
+    const long = Array.from({ length: 60 }, (_, index) => `Ran weekly review number ${index + 1} with the group`).join('\n');
+    const items = careerTextEvidence(one(`${long}\n\n- Wrote the migration guide.`));
+    assert(items.at(-1).id === 'career-text-0002', `the later piece keeps its id: ${items.map(item => item.id)}`);
+    assert(new Set(items.map(item => item.id)).size === items.length, 'ids stay unique');
+    const merged = careerTextEvidence(one('Sample Person\nsample@example.test\n2019 - 2021\nBuilt the release tooling.'));
+    const text = merged.map(item => item.text).join(' ');
+    assert(text.includes('release tooling') && text.includes('2019 - 2021') && !text.includes('sample@'), text);
+  } },
+  { name: `${P}more headings than the item cap still keeps the last one`, run() {
+    const source = Array.from({ length: 500 }, (_, index) => `## Area ${index + 1}\n\nOwned service ${index + 1}.`).join('\n\n');
+    const items = careerTextEvidence(one(source));
+    const joined = items.map(item => item.text).join('\n');
+    assert(items.length <= 400 && joined.includes('Owned service 500.') && joined.includes('Area 500'), `${items.length}`);
+  } },
+  { name: `${P}heading and bold-only lines with nothing under them are kept, numbered after every other piece`, run() {
+    const items = careerTextEvidence(one([
+      '# Sample Person', '## Experience', '**Engineer, New Co (2021 - 2024)**', '**Engineer, Old Co (2018 - 2021)**', '**Intern, First Co (2016 - 2017)**',
+      '## Skills', '- Python', '## Projects', '## Education', 'Computer science degree.',
+    ].join('\n')));
+    const byText = new Map(items.map(item => [item.text.split('\n').at(-1), item]));
+    assert(['Engineer, New Co (2021 - 2024)', 'Engineer, Old Co (2018 - 2021)', 'Intern, First Co (2016 - 2017)'].every(job => byText.get(job)?.text === `Sample Person\nExperience\n${job}`), JSON.stringify(items.map(item => item.text)));
+    assert(items.length === 5 && !byText.has('Projects'), `a bare section title is no piece: ${JSON.stringify(items.map(item => item.text))}`);
+    assert(byText.get('Python').id === 'career-text-0001' && byText.get('Computer science degree.').id === 'career-text-0002', 'the other pieces keep their ids');
+    assert(!byText.get('Engineer, New Co (2021 - 2024)').earlierJob && byText.get('Engineer, Old Co (2018 - 2021)').earlierJob && byText.get('Intern, First Co (2016 - 2017)').earlierJob, 'each job line knows its own dates');
+  } },
+  { name: `${P}a title line above an employer and its dates is left out with that earlier job`, run() {
+    const items = careerTextEvidence(one([
+      '## Work', '**Lead**', '**New Co**', '*May 2021 - June 2024*', '- New work.',
+      '**Analyst**', '**Old Co**', '*May 2018 - April 2021*', '- Old work.',
+    ].join('\n')));
+    const kept = latestJobSnapshot({ profile: { otherEvidence: items } }).profile.otherEvidence.map(item => item.text).join('\n');
+    assert(kept.includes('Lead') && kept.includes('New work.') && !kept.includes('Analyst') && !kept.includes('Old'), kept);
+    assert(items.some(item => item.text === 'Work\nAnalyst'), 'the full career data keeps the title');
+  } },
+  { name: `${P}the person's name alone on a bold line is no piece`, run() {
+    const items = careerTextEvidence(one('**Sample Person**\n**Engineer, Acme (2021 - 2024)**'));
+    assert(items.length === 1 && items[0].text === 'Engineer, Acme (2021 - 2024)', JSON.stringify(items));
+  } },
+  { name: P + 'a long unbroken line is read at once and an address is still left out', run: async () => {
+    const ms = await bestCpuMs(() => careerTextEvidence(one(`## Experience\n\n- ${'QUJD'.repeat(100_000)}\n`)), { limitMs: 10_000 });
+    assert(ms < 10_000, `${ms} ms`);
     const evidence = JSON.stringify(careerTextEvidence(one('## Experience\n\n- Reach me at sample.person@mail.example.co.uk any time\n- Built the release tooling.\n')));
     assert(!/sample\.person/u.test(evidence) && /release tooling/u.test(evidence), evidence);
+  } },
+  { name: `${P}a line that gives a phone number or profile link beside other words stays out, where an address is near or it is only a title`, run() {
+    const header = 'San Francisco, California | (415) 555-0199 | linkedin.com/in/sample';
+    const pasted = careerTextEvidence(one(['Sample Person', header, 'LinkedIn: linkedin.com/in/sample', 'sample@example.test', 'sample@example.test 2019 - 2021',
+      'github.com/sample and gitlab.com/sample', 'Software Engineer at Acme Corporation 2019-03 - 2021-05', 'Built the billing system.'].join('\n')));
+    const titles = careerTextEvidence(one(`# Sample Person\n**Product Manager | ${header}**\n## Experience\n- Built billing.`));
+    const text = [...pasted, ...titles].map(item => item.text).join('\n');
+    assert(!/0199|\.com|@/u.test(text), text);
+    assert(text.includes('2019-03 - 2021-05') && text.includes('billing system') && text.includes('Built billing.'), text);
+  } },
+  { name: `${P}pieces added to a nearly full file never change how the others are joined`, run() {
+    const bullets = Array.from({ length: 399 }, (_, index) => `- Shipped item ${index + 1} for the team`).join('\n');
+    const long = 'This is a sentence about the work. '.repeat(70).trim();
+    const plain = careerTextEvidence(one(`## Work\n${bullets}\n\nShort closing note.`));
+    const added = careerTextEvidence(one(`## Work\n${bullets}\n\n${long}\n\n**Engineer, Acme Widgets**`));
+    const texts = new Map(added.map(item => [item.id, item.text]));
+    assert(plain.length === 400 && plain.slice(0, 399).every(item => texts.get(item.id) === item.text), 'pieces keep their ids and text');
+    const joined = added.map(item => item.text).join(' ');
+    assert(added.length < 410 && joined.split('This is a sentence').length === 71 && joined.includes('Engineer, Acme Widgets'), `${added.length}`);
+  } },
+  { name: `${P}a job heading dated by year and month is kept and dates its job`, run() {
+    const items = careerTextEvidence(one([
+      '## Work', '### Acme Widgets Ltd 2021.06 - 2024.02', '- New work.', '### Acme Tools Ltd 2018-03 - 2021-05', '- Old work.',
+    ].join('\n')));
+    const texts = items.map(item => `${item.earlierJob ? 'earlier ' : ''}${item.text}`);
+    assert(JSON.stringify(texts) === JSON.stringify(['Work\nAcme Widgets Ltd 2021.06 - 2024.02\nNew work.', 'earlier Work\nAcme Tools Ltd 2018-03 - 2021-05\nOld work.']), JSON.stringify(texts));
   } },
 ];

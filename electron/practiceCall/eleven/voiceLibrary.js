@@ -7,14 +7,11 @@
  * Every call is injected (fetch, fs) so tests never touch the network or the disk.
  */
 import fsPromises from 'node:fs/promises';
-import { SUBSCRIPTION_URL } from './dialogueVoice.js';
 import { atomicWriteFile } from '../../utils/atomicWrite.js';
 import { classifyFailure, redact, voiceError } from './voiceErrors.js';
 import {
   contradictsGender, hasKnownGender, isEnglishVoice, isStandardPrice, languageOf, normalizeGender, rateOf, textOf,
 } from './voiceCatalog.js';
-
-export { SUBSCRIPTION_URL };
 
 const SHARED_VOICES_URL = 'https://api.elevenlabs.io/v1/shared-voices';
 export const ACCOUNT_VOICES_URL = 'https://api.elevenlabs.io/v1/voices';

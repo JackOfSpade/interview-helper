@@ -1,5 +1,5 @@
 import nodeFs from 'node:fs/promises';
-import path from 'node:path';
+import { atomicWriteFile } from '../utils/atomicWrite.js';
 
 // How many past calls asked each prepared question or technical topic. Counts are filed per
 // posting (or per interview, for one with no posting yet), and under `general` for the General questions. It only steers which questions the
@@ -12,11 +12,11 @@ const MAX_JOBS = 200;
 // Newest last; one line each, kept short because they go back into prompts.
 const MAX_NOTES_PER_ID = 5;
 const MAX_OWN_NOTES = 8;
-const NOTE_CHARS = 300;
+export const NOTE_CHARS = 300;
 const MAX_NOTE_IDS = 60;
 
 /** One line, whitespace collapsed, cut at a word end when it is too long. Empty when there is nothing. */
-export function noteText(value) {
+function noteText(value) {
   const line = String(value ?? '').replace(/\s+/gu, ' ').trim();
   if (line.length <= NOTE_CHARS) return line;
   const cut = line.slice(0, NOTE_CHARS + 1);
@@ -90,22 +90,10 @@ export function createQuestionHistory({ filePath, fs = nodeFs } = {}) {
       throw error;
     }
   }
-  let writes = 0;
   // One read-modify-write at a time, so two calls ending together both keep their counts.
   let queue = Promise.resolve();
-  async function save(jobs) {
-    // Atomic: a crash mid-write leaves the old file, never half of a new one.
-    writes += 1;
-    const tmp = `${filePath}.${process.pid}.${Date.now().toString(36)}.${writes}.tmp`;
-    await fs.mkdir?.(path.dirname(filePath), { recursive: true });
-    try {
-      await fs.writeFile(tmp, JSON.stringify({ version: 1, jobs }), { encoding: 'utf8', mode: 0o600 });
-      await fs.rename(tmp, filePath);
-    } catch (error) {
-      try { await fs.rm?.(tmp, { force: true }); } catch { /* nothing to clean up */ }
-      throw error;
-    }
-  }
+  // Atomic: a crash mid-write leaves the old file, never half of a new one.
+  const save = jobs => atomicWriteFile(filePath, JSON.stringify({ version: 1, jobs }), { fs, mkdir: true });
   return Object.freeze({
     async counts(nodeId) {
       if (typeof nodeId !== 'string' || !nodeId) return {};

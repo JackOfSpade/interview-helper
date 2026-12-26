@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const AI_REPLAY_SAMPLES_DIR = 'ai-replay-samples';
-export const AI_USAGE_FILE = 'claude-task-usage.jsonl';
+const AI_USAGE_FILE = 'claude-task-usage.jsonl';
 const AI_REPLAY_KEEP_PER_TASK = 24;
 // Task names become directory names, so only this shape is accepted.
 const TASK_NAME = /^[a-z0-9-]{1,80}$/;

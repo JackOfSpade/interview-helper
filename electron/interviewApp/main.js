@@ -16,7 +16,7 @@ import { createPracticeAudioHelper, practiceAudioHelperPath } from '../interview
 import { createMicrophoneAccess } from '../practiceCall/microphoneAccess.js';
 import { createRecallService, registerRecallHandlers } from '../recall/service.js';
 import { createRecallSets } from '../recall/sets.js';
-import { getInterviewPracticeRegistry } from '../ipc/interviewPracticeRegistry.js';
+import { recordPracticeFeedback } from '../ipc/interviewQaPracticeStore.js';
 import { aiStepsSinceStart, createInterviewClaudeTransport } from '../ipc/interviewClaudeTransport.js';
 import { claudeUsageLimit, recheckClaudeUsageAfterWake } from '../ipc/claudePause.js';
 import { claudePauseDiagnosticsMarkdown, recordClaudePauseEvent } from '../ipc/claudePauseDiagnostics.js';
@@ -401,9 +401,9 @@ if (!app.requestSingleInstanceLock()) {
         devServerUrl: DEV_SERVER_URL ? new URL('interview.html', DEV_SERVER_URL).toString() : null,
         distHtmlPath: RENDERER_HTML,
         callText: practiceCallText,
-        registry: getInterviewPracticeRegistry(),
         serviceOptions: {
           planText: practicePlanText,
+          recordPracticeFeedback: entry => recordPracticeFeedback({ userDataPath: roots.data, ...entry }),
           recall: {
             ...recall,
             reviewText: ({ prompt, schema, signal } = {}) => reviewTransport.callText(prompt, { signal, task: 'recall-review', claudeStage: 'qa-recall-review', responseSchema: schema }),

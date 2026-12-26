@@ -5,7 +5,7 @@
  * node --import ./scripts/test-stubs/register.mjs scripts/interview-live-prepare-harness.mjs \
  *   --user-data "<dir>" --snapshot-id <id> --job-url <url> \
  *   --bundle-dir "<applied-job folder>" --out /tmp/interview-live-prep \
- *   [--transport claude|replay] [--ultracode on|off] \
+ *   [--transport claude|replay] [--ultracode on|off] [--ultracode-off-tasks <task,task>] \
  *   [--research native|tavily|parallel|merged] [--merge-from "<dirA>,<dirB>"] \
  *   [--merge-second tavily|parallel] [--stop-after all|brief] \
  *   [--research-profile <model>:<effort>]
@@ -41,7 +41,10 @@
  * Every Claude attempt is recorded: 001.prompt.txt / 001.response.txt and one
  * calls.jsonl line with task, stage, attempt, duration, cost, usage, Workflow
  * use and error code. Replay consumes those numbered response files verbatim
- * from --out, so a live run's transcripts replay without the CLI or network.
+ * from --out, so a live run's transcripts replay without the CLI or network:
+ * research is answered from its saved response like every other call, and an
+ * attempt that saved an error fails with it again. Replay a run with the same
+ * --research kind (merged or not) it was recorded with.
  * Prompts/responses and sealed artifacts contain private evidence: --out is
  * private (0700 directories/0600 files). Console output is metadata only.
  */
@@ -357,6 +360,8 @@ export function createMeasuredRunStage({ runStage, recorder, currentCall = () =>
     try {
       reply = await runStage({
         ...args,
+        // Which numbered transcript this attempt is; a replay reads that one.
+        callNumber: call.record.number,
         onActivity: event => {
           call.activity(event);
           if (typeof args.onActivity === 'function') args.onActivity(event);
@@ -670,6 +675,48 @@ export function summarizeStageTotals({ calls = [], transportCalls = [] } = {}) {
   return { stages, totals };
 }
 
+/**
+ * A replayed attempt: the saved response of that attempt number. An attempt that
+ * failed in the saved run has only its error file, and fails with it again.
+ */
+export function createReplayRunStage({ output, readFile = readPrivate } = {}) {
+  const saved = async name => {
+    try { return await readFile(path.join(output, name)); }
+    catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+  };
+  return async function replayRunStage({ callNumber } = {}) {
+    const text = await saved(`${callNumber}.response.txt`);
+    if (text !== null) return { text, model: 'replay', durationMs: 0 };
+    const failure = await saved(`${callNumber}.error.txt`);
+    if (failure === null) {
+      throw Object.assign(new Error(`The saved run has no ${callNumber}.response.txt or ${callNumber}.error.txt.`), { code: 'REPLAY_RESPONSE_MISSING' });
+    }
+    const [code, ...message] = failure.replace(/\n$/u, '').split('\n');
+    throw Object.assign(new Error(message.join('\n')), { code });
+  };
+}
+
+/**
+ * The call that answers research outside the transport, for every --research
+ * but merged. A replay answers from the saved run: the live arms spend money,
+ * so none of them is built, nor the SDK they run on loaded.
+ */
+export async function createResearchCall({ transport, research, profile, recorder, beginCall, replayStage,
+  loadSdkStage = async () => boundSdkStage((await import('../electron/ipc/claudeApplicationSdkStage.js')).runClaudeSdkStage),
+} = {}) {
+  if (transport === 'replay') {
+    return async function replayResearch(prompt, opts = {}) {
+      beginCall({ task: RESEARCH_TASK, stage: RESEARCH_STAGE });
+      const { text } = await replayStage({ text: String(prompt ?? ''), model: profile.model, effort: profile.effort });
+      opts.responseValidator?.(text);
+      return text;
+    };
+  }
+  const { create, readKey } = RESEARCH_ARM_SETUP[research];
+  // An unset or unreadable Parallel key is fine: Parallel also answers anonymously.
+  return create({ runClaudeSdkStage: await loadSdkStage(), ...(readKey ? { readKey } : {}), profile, recorder, beginCall });
+}
+
 // How runHarness wires each live research arm (tools, server label, turn cap).
 const RESEARCH_ARM_SETUP = Object.freeze({
   native: { create: createNativeResearchCall, tools: NATIVE_RESEARCH_TOOLS, mcpServer: null, maxTurns: NATIVE_RESEARCH_MAX_TURNS },
@@ -709,7 +756,7 @@ export async function runHarness(args) {
   const json = (name, value) => writeText(name, `${JSON.stringify(value, null, 2)}\n`);
   // A replay directory already holds the numbered transcripts; never overwrite them.
   const saveTranscript = async (name, value) => {
-    if (args.transport === 'replay' && name.endsWith('.response.txt')) return;
+    if (args.transport === 'replay' && /\.(response|error)\.txt$/u.test(name)) return;
     await writeText(name, value);
   };
   const appendCall = async line => {
@@ -771,7 +818,13 @@ export async function runHarness(args) {
       ...(await fs.promises.readdir(output)).filter(name => /^answer-round-\d+\.validation\.json$/u.test(name))]) {
       await fs.promises.unlink(path.join(output, name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
-    const prep = await import('../electron/ipc/interviewPreparation.js');
+    const prep = {
+      ...await import('../electron/ipc/interviewPreparationCommon.js'),
+      ...await import('../electron/ipc/interviewPreparationBundle.js'),
+      ...await import('../electron/ipc/interviewBriefResearch.js'),
+      ...await import('../electron/ipc/interviewPreparedBrief.js'),
+      ...await import('../electron/ipc/interviewPreparedAnswers.js'),
+    };
     const helper = await import('../electron/ipc/interviewHelper.js');
     const career = await import('../electron/ipc/careerText.js');
     const transportModule = await import('../electron/ipc/interviewClaudeTransport.js');
@@ -796,13 +849,7 @@ export async function runHarness(args) {
         ...INPUT_FILES.map(name => path.join(bundleDirectory, name))] };
     recorder = createCallRecorder({ save: saveTranscript, append: appendCall });
     report.calls = recorder.calls;
-    // Replay answers one numbered response file per Claude attempt, in order.
-    let replayIndex = 0;
-    const replayRunStage = async () => {
-      replayIndex += 1;
-      const text = await readPrivate(path.join(output, `${String(replayIndex).padStart(3, '0')}.response.txt`));
-      return { text, model: 'replay', durationMs: 0 };
-    };
+    const replayRunStage = createReplayRunStage({ output });
     const { careerWritingStageProfile } = await import('../electron/ipc/careerWritingCore.js');
     const productionResearchProfile = careerWritingStageProfile(RESEARCH_STAGE);
     if (!productionResearchProfile?.model || !productionResearchProfile?.effort) fail('RESEARCH_PROFILE_UNAVAILABLE');
@@ -850,22 +897,19 @@ export async function runHarness(args) {
     const transportRaw = measured(transport.callRaw);
     let researchCall = null;
     if (args.research in RESEARCH_ARM_SETUP) {
-      const { create, readKey, tools, mcpServer, maxTurns } = RESEARCH_ARM_SETUP[args.research];
-      const sdkStage = await import('../electron/ipc/claudeApplicationSdkStage.js');
-      researchCall = create({
-        runClaudeSdkStage: await boundSdkStage(sdkStage.runClaudeSdkStage),
-        // An unset or unreadable Parallel key is fine: Parallel also answers anonymously.
-        ...(readKey ? { readKey } : {}),
-        profile: researchProfile,
-        recorder,
-        // Booked like a transport call, so stageTotals counts the research handoff.
-        beginCall: ({ task, stage: researchStage }) => {
-          currentCall = { task, stage: researchStage, attempts: 0 };
-          transportCalls.push(currentCall);
-          return { task, stage: researchStage, attempt: 0 };
-        },
+      const { tools, mcpServer, maxTurns } = RESEARCH_ARM_SETUP[args.research];
+      // Booked like a transport call, so stageTotals counts the research handoff.
+      const beginCall = ({ task, stage: researchStage }) => {
+        currentCall = { task, stage: researchStage, attempts: 0 };
+        transportCalls.push(currentCall);
+        return { task, stage: researchStage, attempt: 0 };
+      };
+      researchCall = await createResearchCall({
+        transport: args.transport, research: args.research, profile: researchProfile, recorder, beginCall,
+        replayStage: createMeasuredRunStage({ runStage: replayRunStage, recorder, currentCall: () => currentCall }),
       });
-      Object.assign(report.research, { tools: [...tools], mcpServer, maxTurns, persistSession: false, ultracode: false });
+      if (args.transport === 'replay') report.research.callPath = 'replay';
+      else Object.assign(report.research, { tools: [...tools], mcpServer, maxTurns, persistSession: false, ultracode: false });
     } else if (args.research === 'merged') {
       // No research: both source sets come from two earlier runs' accepted research.
       const sources = [];

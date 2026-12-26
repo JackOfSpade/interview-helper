@@ -7,21 +7,19 @@ import { bundleComponent, withDom } from './fixtures/practice-connector/mountCom
 import { BUNDLE_TIMEOUT_MS, withTimeout } from './fixtures/practice-connector/harness.js';
 import { CLAUDE_TASK_STATUS_CHANNEL, claudeTaskWorkerStatus, registerClaudeTaskStatusHandler } from '../../electron/ipc/claudeTaskWorker.js';
 import { noteParallelLimit, parallelPath, resetParallelLimit } from '../../electron/ipc/parallelSearch.js';
-import { CLAUDE_PAUSE_COPY, claudePauseNotice, claudeUsageLimitNotice, searchLimitNotice } from '../../src/utils/claudeTaskPause.js';
+import { claudeUsageLimitNotice, searchLimitNotice } from '../../src/utils/claudeTaskPause.js';
 import { normalizeClaudeTaskActivity } from '../../src/utils/claudeTaskActivityStore.js';
 import { claudeAccountAddMessage } from '../../src/utils/claudeAccountsActions.js';
 import { applyClaudeTaskStatus, getClaudeTaskStatus, subscribeClaudeTaskStatus } from '../../src/utils/claudeTaskStatusStore.js';
 
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve)); };
-// The codes the renderer's notice knows.
-const CLAUDE_TASK_PAUSE_CODES = ['CLAUDE_USAGE_LIMIT', 'CLAUDE_NOT_SIGNED_IN', 'CLAUDE_CLI_MISSING', 'PARALLEL_SEARCH_EXHAUSTED', 'OFFLOAD_CREDIT_EXHAUSTED'];
 const source = path => fs.readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
 export default [
   {
-    name: 'claude pause notice: the status never reports a paused queue',
+    name: 'claude pause notice: the status says nothing while web search works',
     run() {
-      assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null });
+      assert.deepEqual({ ...claudeTaskWorkerStatus() }, {});
     },
   },
   {
@@ -31,7 +29,7 @@ export default [
       try {
         noteParallelLimit('free', { status: 429 });
         parallelPath('pk-test-key-0123456789');
-        assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null }, 'paid still answers: nothing to say');
+        assert.deepEqual({ ...claudeTaskWorkerStatus() }, {}, 'paid still answers: nothing to say');
         noteParallelLimit('paid', { text: 'Error executing tool web_search: 402: Insufficient credit in account' });
         const status = claudeTaskWorkerStatus();
         assert.equal(status.searchPaused, true);
@@ -39,7 +37,7 @@ export default [
         assert(status.searchNotice.length <= 300, 'the renderer cuts at 300 characters');
         assert(source('src/components/ClaudePauseNotice.jsx').includes('status?.searchPaused === true'), 'the notice offers Resume');
         resetParallelLimit();
-        assert.deepEqual({ ...claudeTaskWorkerStatus() }, { paused: false, pauseCode: null });
+        assert.deepEqual({ ...claudeTaskWorkerStatus() }, {});
         assert.equal(parallelPath('pk-test-key-0123456789'), 'free');
       } finally { resetParallelLimit(); }
     },
@@ -51,25 +49,11 @@ export default [
       const removed = [];
       registerClaudeTaskStatusHandler({
         ipcMain: { removeHandler: channel => removed.push(channel), handle: (channel, fn) => handlers.set(channel, fn) },
-        status: () => ({ active: true, paused: true, pauseCode: 'CLAUDE_NOT_SIGNED_IN' }),
+        status: () => ({ searchNotice: 'Limited.' }),
       });
       assert.deepEqual(removed, [CLAUDE_TASK_STATUS_CHANNEL]);
-      assert.deepEqual(await handlers.get(CLAUDE_TASK_STATUS_CHANNEL)(), { active: true, paused: true, pauseCode: 'CLAUDE_NOT_SIGNED_IN' });
+      assert.deepEqual(await handlers.get(CLAUDE_TASK_STATUS_CHANNEL)(), { searchNotice: 'Limited.' });
       assert(source('electron/interviewApp/main.js').includes('registerClaudeTaskStatusHandler({ ipcMain })'));
-    },
-  },
-  {
-    name: 'claude pause notice: shows a short line with the reason only while paused',
-    run() {
-      assert.equal(claudePauseNotice(null), null);
-      assert.equal(claudePauseNotice({ active: true, paused: false, pauseCode: null }), null);
-      assert.equal(claudePauseNotice({ paused: true, pauseCode: 'SOMETHING_ELSE' }), null, 'an unknown code is not shown');
-      for (const code of CLAUDE_TASK_PAUSE_CODES) {
-        const notice = claudePauseNotice({ active: true, paused: true, pauseCode: code });
-        assert.equal(notice.headline, CLAUDE_PAUSE_COPY.headline);
-        assert(notice.headline.includes('paused') && notice.headline.includes('resume'));
-        assert(notice.reason.length > 20 && !notice.reason.includes('ChatGPT'));
-      }
     },
   },
   {
@@ -83,14 +67,14 @@ export default [
       let calls = 0;
       const stop = subscribeClaudeTaskStatus(() => { calls += 1; });
       try {
-        applyClaudeTaskStatus({ paused: false, pauseCode: null, searchNotice: 'Limited.' });
-        applyClaudeTaskStatus({ paused: false, pauseCode: null, searchNotice: 'Limited.' });
+        applyClaudeTaskStatus({ searchNotice: 'Limited.' });
+        applyClaudeTaskStatus({ searchNotice: 'Limited.' });
         assert.equal(calls, 1, 'an unchanged notice does not notify again');
         assert.equal(getClaudeTaskStatus().searchNotice, 'Limited.');
-        applyClaudeTaskStatus({ paused: false, pauseCode: null, searchNotice: 'Limited.', searchPaused: true });
+        applyClaudeTaskStatus({ searchNotice: 'Limited.', searchPaused: true });
         assert.equal(calls, 2, 'a pause behind the same words still notifies');
         assert.equal(getClaudeTaskStatus().searchPaused, true, 'so the notice can offer Resume');
-        applyClaudeTaskStatus({ paused: false, pauseCode: null });
+        applyClaudeTaskStatus({});
         assert.equal(getClaudeTaskStatus().searchNotice, null, 'the notice clears when the worker stops reporting it');
         assert.equal(getClaudeTaskStatus().searchPaused, false);
         applyClaudeTaskStatus(null);
@@ -99,17 +83,14 @@ export default [
     },
   },
   {
-    name: 'claude pause notice: the dock status store notifies only on a real change',
+    name: 'claude pause notice: the dock status store holds only what the worker sends',
     run() {
-      let calls = 0;
-      const stop = subscribeClaudeTaskStatus(() => { calls += 1; });
+      const stop = subscribeClaudeTaskStatus(() => {});
       try {
-        applyClaudeTaskStatus({ active: true, paused: true, pauseCode: 'CLAUDE_USAGE_LIMIT' });
-        applyClaudeTaskStatus({ active: true, paused: true, pauseCode: 'CLAUDE_USAGE_LIMIT' });
-        assert.equal(calls, 1);
-        assert.equal(getClaudeTaskStatus().pauseCode, 'CLAUDE_USAGE_LIMIT');
+        applyClaudeTaskStatus({ searchNotice: 'Limited.' });
+        assert.deepEqual(Object.keys(getClaudeTaskStatus()).sort(), ['searchNotice', 'searchPaused']);
         applyClaudeTaskStatus(null);
-        assert.equal(getClaudeTaskStatus().paused, false);
+        assert.equal(getClaudeTaskStatus().searchNotice, null);
       } finally { stop(); }
     },
   },
@@ -137,12 +118,12 @@ export default [
             await bundle.module.act(async () => {
               bundle.module.applyClaudeTaskActivity({ running: 1, waiting: 0, tasks: { a: {
                 state: 'running', phase: 'tool', tool: 'WebSearch', target: 'Acme careers', model: 'opus', effort: 'low', round: 1,
-                toolTurns: 3, maxTurns: 16, firstStartedAt: Date.now() - 65000, phaseStartedAt: Date.now() - 5000, lastActivityAt: Date.now() - 1000,
+                toolTurns: 3, firstStartedAt: Date.now() - 65000, phaseStartedAt: Date.now() - 5000, lastActivityAt: Date.now() - 1000,
                 steps: [{ at: Date.now() - 5000, label: 'Searching the web: Acme careers' }],
               } } });
             });
             assert.match(region.textContent, /Searching the web/);
-            assert.match(region.textContent, /Web research turn 3 of 16/);
+            assert.match(region.textContent, /3 tool turns/);
             assert.match(region.textContent, /Total elapsed: 1 min/);
             assert.equal(window.document.querySelector('ol li span').textContent, 'Searching the web: Acme careers');
             assert.equal(window.document.querySelectorAll('button, a, input, select').length, 0, 'live steps add no controls');
@@ -255,26 +236,11 @@ export default [
     },
   },
   {
-    name: 'claude pause notice: exhausted Parallel Search shows its own paused message with the fix',
-    run() {
-      const notice = claudePauseNotice({ active: true, paused: true, pauseCode: 'PARALLEL_SEARCH_EXHAUSTED' });
-      assert.equal(notice.headline, CLAUDE_PAUSE_COPY.headline);
-      assert.equal(notice.reason, CLAUDE_PAUSE_COPY.reasons.PARALLEL_SEARCH_EXHAUSTED);
-      assert(notice.reason.includes('so web research is paused. Finished work is saved.'));
-      assert(notice.reason.includes('platform.parallel.ai'), 'the message names where to add credits or a key');
-      assert(notice.reason.includes('then press Resume'));
-      assert.equal(/built-in search/u.test(notice.reason), false, 'no built-in fallback is ever mentioned');
-      // The same notice renders for every pause code the worker reports.
-      assert.equal(claudePauseNotice({ active: false, paused: false, pauseCode: null }), null);
-      assert.equal(claudePauseNotice({ active: true, paused: false, pauseCode: 'PARALLEL_SEARCH_EXHAUSTED' }), null);
-    },
-  },
-  {
     name: 'claude pause notice: a plain subscriber that attaches after others left reads the status again',
     async run() {
       const previous = globalThis.window;
       let reads = 0;
-      globalThis.window = { electronAPI: { getClaudeTaskStatus: async () => { reads += 1; return { paused: true, pauseCode: 'CLAUDE_USAGE_LIMIT' }; } } };
+      globalThis.window = { electronAPI: { getClaudeTaskStatus: async () => { reads += 1; return { searchNotice: 'Limited.' }; } } };
       try {
         for (let round = 0; round < 2; round += 1) {
           const stop = subscribeClaudeTaskStatus(() => {});

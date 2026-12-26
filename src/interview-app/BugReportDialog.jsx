@@ -117,7 +117,7 @@ export function BugReportDialog({ onClose, selectedIndex = -1 }) {
         <textarea id="bug-report-description" autoFocus className="mt-1 h-28 w-full resize-none rounded-md border border-white/15 bg-[#0f0e14] p-2 text-sm text-white placeholder:text-white/40 focus:border-violet-400/60 focus:outline-none" placeholder="What you did, what you expected, and what happened instead…" value={description} onChange={event => setDescription(event.target.value)} />
         {tooLong && <p className="mt-1 text-xs text-amber-300">The description is too long ({description.length.toLocaleString()} characters; the limit is {DESCRIPTION_MAX.toLocaleString()}).</p>}
       </div>
-      <p className="text-[11px] leading-snug text-white/45">The report holds app versions, the state of each interview (no names, links or text), the Claude worker, messages on screen, buttons pressed, and recent errors and log lines. It does not hold your career text, questions, answers or recordings.</p>
+      <p className="text-[11px] leading-snug text-white/45">The report holds app versions and logs, your interviews (names, job links, career file names, folder paths), practice call transcripts and debug logs, which can quote your career data, questions and answers, messages on screen and buttons pressed. Keys, passwords and tokens are masked. Recordings are not included.</p>
       {result && <p role={result.tone === 'error' ? 'alert' : 'status'} className={`break-words rounded-md border px-2 py-1.5 text-xs ${tone[result.tone]}`}>{result.text}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className="px-3 py-1.5 text-xs text-white/60 hover:text-white" onClick={onClose}>{result?.tone === 'ok' ? 'Done' : 'Cancel'}</button>

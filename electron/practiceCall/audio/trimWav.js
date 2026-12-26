@@ -8,24 +8,20 @@
 // an hour-long track is never held in memory, and a failed write leaves the original whole.
 import nodeFs from 'node:fs';
 
-import { HEADER_BYTES } from './wavFormat.js';
+import { HEADER_BYTES, readPcm16MonoHeader } from './wavFormat.js';
 
 const COPY_BYTES = 1 << 20;
+const BYTES_PER_FRAME = 2;
 
-/** The header and body size of one 44-byte-header PCM WAV. */
+/** The header and body size of one 44-byte-header PCM16 mono WAV. */
 function inspect(path, fs) {
   const fd = fs.openSync(path, 'r');
   try {
-    const header = Buffer.alloc(HEADER_BYTES);
-    const got = fs.readSync(fd, header, 0, HEADER_BYTES, 0);
-    if (got < HEADER_BYTES || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') {
-      throw new Error('trim: not a RIFF/WAVE file');
-    }
-    const sampleRate = header.readUInt32LE(24);
-    const blockAlign = header.readUInt16LE(32);
-    if (!sampleRate || !blockAlign) throw new Error('trim: unreadable WAV header');
     const { size, mode } = fs.fstatSync(fd);
-    return { path, header, sampleRate, blockAlign, mode, bodyBytes: size - HEADER_BYTES };
+    if (size < HEADER_BYTES) throw new Error('trim: not a RIFF/WAVE file');
+    const { sampleRate, header } = readPcm16MonoHeader(fd, fs, { prefix: 'trim' });
+    if (!sampleRate) throw new Error('trim: unreadable WAV header');
+    return { path, header, sampleRate, mode, bodyBytes: size - HEADER_BYTES };
   } finally { fs.closeSync(fd); }
 }
 
@@ -66,11 +62,11 @@ const inspectAll = (paths, fs) => {
 /** Remove the first `startMs` of every 44-byte-header PCM WAV in `paths`, in place. */
 export function trimWavStart({ paths, startMs, fs = nodeFs } = {}) {
   const lead = Math.max(0, Math.round(Number(startMs) || 0));
-  if (!Array.isArray(paths) || !paths.length) throw new Error('trim: no tracks given');
-  if (!lead) return { trimmedMs: 0 };
+  // With no tracks, fall through to inspectAll, which says so.
+  if (!lead && paths?.length) return { trimmedMs: 0 };
   for (const track of inspectAll(paths, fs)) {
-    const { sampleRate, blockAlign, bodyBytes } = track;
-    const skip = Math.min(bodyBytes - (bodyBytes % blockAlign), Math.floor((lead * sampleRate) / 1000) * blockAlign);
+    const { sampleRate, bodyBytes } = track;
+    const skip = Math.min(bodyBytes - (bodyBytes % BYTES_PER_FRAME), Math.floor((lead * sampleRate) / 1000) * BYTES_PER_FRAME);
     rewrite(track, skip, bodyBytes - skip, fs);
   }
   return { trimmedMs: lead };
@@ -83,7 +79,7 @@ export function trimWavStart({ paths, startMs, fs = nodeFs } = {}) {
 export function trimWavEnd({ paths, endMs, fs = nodeFs } = {}) {
   const end = Math.max(0, Math.round(Number(endMs) || 0));
   for (const track of inspectAll(paths, fs)) {
-    const keep = Math.floor((end * track.sampleRate) / 1000) * track.blockAlign;
+    const keep = Math.floor((end * track.sampleRate) / 1000) * BYTES_PER_FRAME;
     if (keep < track.bodyBytes) rewrite(track, 0, keep, fs);
   }
   return { endMs: end };

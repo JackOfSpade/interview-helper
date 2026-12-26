@@ -5,15 +5,15 @@
  */
 import { wrapUntrustedText } from '../ipc/promptSafety.js';
 
-export const RECALL_PLAN_STAGE = 'qa-recall-plan';
+const RECALL_PLAN_STAGE = 'qa-recall-plan';
 const MAX_PARTS = 6;
 const MAX_FACTS = 4;
 const WORDINGS = 3;
-export const MAX_CUE_CHARS = 60;
+const MAX_CUE_CHARS = 60;
 const MAX_CUE_WORDS = 6;
 const MAX_LINE = 200;
 
-export const RECALL_PLAN_SCHEMA = Object.freeze({
+const RECALL_PLAN_SCHEMA = Object.freeze({
   type: 'object', additionalProperties: false, required: ['event', 'parts', 'wordings'],
   properties: {
     event: { type: 'boolean', description: 'Whether the answer tells of something that happened to the person.' },
@@ -42,7 +42,7 @@ export const isCurrentPlan = plan => typeof plan?.event === 'boolean' && plan.pa
 /** Whether `needle` is in `text` as whole words, ignoring case and punctuation. */
 export const holdsWords = (text, needle) => { const wanted = plain(needle); return !!wanted && ` ${plain(text)} `.includes(` ${wanted} `); };
 
-export function recallPlanPrompt({ question, sentences }) {
+function recallPlanPrompt({ question, sentences }) {
   return `A person wrote this interview answer and is learning to say it from memory, in their own words: they replay what happened and describe it, they do not learn the text. Split it into the parts they will be checked on.
 
 EVENT: true when the answer mainly tells of something the person lived through (a project, a problem, a conversation, their career so far). False when it mainly gives reasons, opinions, plans, a self-description or an explanation, even if it mentions an example in passing.

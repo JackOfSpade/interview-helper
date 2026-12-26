@@ -2,7 +2,6 @@
 // to the helper (what the candidate hears) and to the interviewer track (what the recording keeps).
 
 export function createPlaybackMirror(helper, track, createCodec, warn) {
-  const chunks = new Map();
   // One codec per utterance: its frame buffer and encoder state belong to that line alone.
   const codecs = new Map();
   let codecWarned = false;
@@ -30,34 +29,20 @@ export function createPlaybackMirror(helper, track, createCodec, warn) {
     if (!codec) return null;
     try { const tail = codec.flush?.(); return tail && tail.length ? Buffer.from(tail) : null; } catch { return null; }
   };
-  // A track that takes chunks as they come joins and converts them once; any other gets the whole line each time.
-  const appends = typeof track?.appendUtterance === 'function';
-  const record = (id, buffer, rate) => {
-    if (appends) {
-      rates.set(id, rate);
-      safe(() => track.appendUtterance(id, buffer, rate));
-      return;
-    }
-    const list = chunks.get(id) || [];
-    list.push(Buffer.from(buffer));
-    chunks.set(id, list);
-    rates.set(id, rate);
-    // R1: keep the writer's duration current so pause/ended positions are valid.
-    register(id, Buffer.concat(list), rate);
-  };
   const rates = new Map();
-  const safe = (fn, ...args) => { try { return fn?.(...args); } catch { return undefined; } };
-  // R1: the track writer throws 'unknown utterance' unless the id is registered first.
-  const register = (id, pcm, sampleRate) => safe(() => track?.addUtterance?.(id, pcm, sampleRate));
-  const free = id => { chunks.delete(id); rates.delete(id); codecs.delete(id); };
+  const safe = fn => { try { return fn?.(); } catch { return undefined; } };
+  // R1: the track writer throws 'unknown utterance' unless the id is registered first, and each chunk keeps the
+  // line's duration current, so pause and ended positions are valid.
+  const record = (id, buffer, rate) => {
+    rates.set(id, rate);
+    safe(() => track?.appendUtterance?.(id, buffer, rate));
+  };
+  const free = id => { rates.delete(id); codecs.delete(id); };
   return {
     play(id, sampleRate) {
       const result = helper.play?.(id, sampleRate);
       const rate = sampleRate || rates.get(id) || 24000;
-      rates.set(id, rate);
-      chunks.set(id, chunks.get(id) || []);
-      if (appends) safe(() => track.appendUtterance(id, Buffer.alloc(0), rate));
-      else register(id, Buffer.alloc(0), rate);
+      record(id, Buffer.alloc(0), rate);
       return result;
     },
     pushAudio(id, pcm, sampleRate) {
@@ -78,7 +63,6 @@ export function createPlaybackMirror(helper, track, createCodec, warn) {
     endUtterance(id) {
       const tail = drainCodec(id);
       if (tail) { record(id, tail, rates.get(id) || 24000); helper.pushAudio?.(id, tail, rates.get(id) || 24000); }
-      if (!appends) register(id, Buffer.concat(chunks.get(id) || []), rates.get(id) || 24000);
       free(id);
       return helper.endUtterance?.(id);
     },
@@ -92,7 +76,8 @@ export function createPlaybackMirror(helper, track, createCodec, warn) {
     resume(id) { return helper.resume?.(id); },
     mute(muted) { return helper.mute?.(muted); },
     // The candidate's voice mixed into the microphone signal: it goes on the candidate's own track (candidate.wav),
-    // so nothing here is recorded on the interviewer track and no codec touches it. An older helper cannot inject.
+    // so nothing here is recorded on the interviewer track and no codec touches it. The engine asks canInject before it
+    // takes a wand line during a pause, or keeps the wand's quiet pause open until that line's voice is made.
     canInject() { return helper.canInject?.() === true; },
     inject(id, sampleRate) { return helper.inject?.(id, sampleRate); },
     injectAudio(id, pcm) { return helper.injectAudio?.(id, pcm); },

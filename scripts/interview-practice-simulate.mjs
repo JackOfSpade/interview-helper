@@ -5,6 +5,7 @@
  * (scripts/fixtures/ami-within-turn-pauses.json); everything else is SYNTHETIC: latencies are sampled from lognormals fitted to the
  * Phase 0 p50/p95 numbers and the candidate is scripted (see scripts/fixtures/interview-practice-call-scenarios.mjs).
  */
+import { percentile } from './lib/percentile.mjs';
 import { mulberry32 } from './lib/prng.mjs';
 import { isMainModule } from './lib/entrypoint.mjs';
 import { createPracticeCallEngine, DEFAULT_CALL_THRESHOLDS } from '../electron/interviewPracticeCallEngine.js';
@@ -44,7 +45,7 @@ export const VOICE_LATER_LINE_MS = 250;
 /** What a spoken word costs in the fake voice for the acknowledgement: about 330 ms per word. */
 export const ACK_MS_PER_WORD = 330;
 
-export { mulberry32 };
+export { mulberry32, percentile };
 
 /** mu = ln p50, sigma = (ln p95 - ln p50) / 1.645. */
 export function lognormalParams({ p50, p95 }) {
@@ -72,12 +73,6 @@ export function createLatencies(seed, openerSpec = OPENER_WHOLE, mainSpec = PHAS
     voice: createLognormal(stream(4), PHASE0.voice),
     cancelLagMs: () => 1 + Math.floor(helper() * 15),
   };
-}
-
-export function percentile(values, p) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
 }
 
 const flush = async () => { for (let step = 0; step < 30; step += 1) await Promise.resolve(); };

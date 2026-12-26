@@ -15,7 +15,6 @@ import { percentile } from './main-first-sentence.mjs';
 import { createInterviewerSession } from '../../electron/interviewPracticeTransport.js';
 import { buildOpenerInstructions, formatTurnMessage } from '../../electron/interviewPracticeCallPrompt.js';
 
-const BARE_WORDS = 2; // a candidate line this short gets no length note, like in the engine
 const words = value => String(value ?? '').replace(/\[[^\]]*\]/g, ' ').split(/\s+/).filter(Boolean);
 const letters = value => String(value ?? '').toLowerCase().replace(/[^a-z']/g, '');
 

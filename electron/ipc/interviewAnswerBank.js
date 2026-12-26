@@ -19,7 +19,8 @@ import { INTERVIEW_CARD_KINDS, INTERVIEW_CARD_KIND_NAMES, INTERVIEW_CARD_SETS, c
 import { interviewQuestionFailure, interviewQuestionContext, interviewQuestionCareerText } from './interviewQuestionText.js';
 import { sha256Hex } from '../utils/sha256Hex.js';
 import { interviewAnswerRuleGuide } from './interviewAnswerRules.js';
-import { sanitizeInterviewExtensions, validateInterviewExtensionPoint } from './interviewAnswerExtensions.js';
+import { plain, sanitizeInterviewExtensions, validateInterviewExtensionPoint } from './interviewAnswerExtensions.js';
+import { normalizeQuestion } from './interviewQaCardText.js';
 
 const HASH = /^[a-f0-9]{64}$/u;
 const EVIDENCE_ID = /^(?:career|research)-[a-f0-9]{64}$/u;
@@ -66,8 +67,8 @@ function isNarrowInterviewWhyCard(card) {
 }
 
 const sha = sha256Hex;
-const canonicalQuestion = value => (typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : '');
-function plain(value) { return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype; }
+// Anything but text reads as no question (normalizeQuestion would turn a number into its digits).
+const canonicalQuestion = value => (typeof value === 'string' ? normalizeQuestion(value) : '');
 function stable(value) {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
   if (plain(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`;

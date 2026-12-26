@@ -53,7 +53,7 @@ function compiledPattern(pattern) {
 function validate(value, schema, path, errors) {
   if (!schema || typeof schema !== 'object') return;
 
-  // These combinators are not currently used by aiSchemas.js, but supporting
+  // No response schema currently uses these combinators, but supporting
   // them keeps this validator honest if a response contract gains a modest
   // union/composition before we adopt a declared full JSON-Schema package.
   if (Array.isArray(schema.allOf)) {

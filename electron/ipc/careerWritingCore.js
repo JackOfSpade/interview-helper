@@ -18,8 +18,6 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   'qa-brief': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'low' }), // [routed]
   // qa-disclosures, 2026-11-12: Sonnet low matched Opus low's extraction and mapping answers on 2 real prompts x 2 runs at about 43% less; Haiku dropped extracted questions. 2026-12-21 (5.6, 24 prompts): 9.00 against 7.56 for Haiku low (docs/ai-model-selection.md).
   'qa-disclosures': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
-  // qa-practice-order, 2026-11-12: Blind judge gave Opus low reruns 10 and 10, production 9; every Sonnet and Haiku setting scored 2-8, and one Haiku answer repeated a question (docs/ai-model-selection.md).
-  'qa-practice-order': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'low' }),
   // qa-card-repair, 2026-12-21 (Sonnet 5.6, Opus 5.6): on 4 real repairs x 3 rounds, blind-judged twice, Sonnet low scored 7.44 over its two rounds against Opus low 6.70 over three, with no serious fault (Opus low 5), and all 8 replies passed the app's checks first time, at about half the cost (docs/ai-model-selection.md).
   'qa-card-repair': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
   // qa-write, 2026-12-21 (5.6): on 4 real banks x 2 rounds, blind-judged twice, Opus low scored 7.88 and 8.00 against Sonnet medium 7.00 and 6.25 and Sonnet high 7.63 and 6.88, with fuller, more specific stories; all 8 banks written through the app passed, with 5 cards sent to repair against 8. It costs about twice as much, $0.77 against $0.35 a bank (docs/ai-model-selection.md).
@@ -48,9 +46,9 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   'qa-approach-reminders': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'medium' }), // [routed]
   // qa-gap-answers (which unanswered questions the career text cannot answer, and the honest admission, closest experience and reminders for those; one call per Prepare that has unanswered cards). 2026-11-20: on 3 real prompts x 2 runs, blind-judged, Opus low tied Opus medium (7.50 vs 7.50, reruns 7.33 and 7.67) with no false gaps, at about 15% less; every Sonnet, Haiku and DeepSeek setting scored lower or called real experience a gap. 2026-12-21 (5.6): Sonnet low scored the same at half the cost, but the app's wording check dropped more of its lines, so Opus low stays (docs/ai-model-selection.md).
   'qa-gap-answers': Object.freeze({ model: CLAUDE_OPUS_MODEL, effort: 'low' }),
-  // qa-technical-topics (the list of technical subjects a posting's interview would test, one call per posting): Sonnet low, not yet tested. Chosen by analogy with qa-disclosures, another extraction from supplied text where Sonnet low kept everything and Haiku dropped items.
   // qa-answer-rewrite (one saved answer written again on request; electron/ipc/interviewAnswerRewrite.js): Sonnet medium. 2026-12-21 (5.6): on 8 saved answers, blind-judged, 7.75 against Opus low 7.44 and Sonnet low 7.25, which costs the same as medium (docs/ai-model-selection.md).
   'qa-answer-rewrite': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'medium' }),
+  // qa-technical-topics (the list of technical subjects a posting's interview would test, one call per posting): Sonnet low, not yet tested. Chosen by analogy with qa-disclosures, another extraction from supplied text where Sonnet low kept everything and Haiku dropped items.
   'qa-technical-topics': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }), // [routed]
   // Typed-job stages (a typed link, or a company and role, turned into a job for Prepare; electron/ipc/interviewTypedJob.js). All are tested (docs/ai-model-selection.md).
   // typed-job-intake: short-text understanding into JSON, like job-preference-interpretation, where Haiku medium was judged best.
@@ -63,7 +61,7 @@ export const INTERVIEW_QA_STAGE_PROFILES = Object.freeze({
   'typed-job-listing': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
   // listing-summary: a two-or-three-sentence summary and up to five key points of a job listing, shown before a practice call (one call per listing, saved; electron/ipc/interviewListingSummary.js). Sonnet low. 2026-12-21 (5.6): on 15 real listings, blind-judged, 8.40 and 8.47 against at most 7.13 for any DeepSeek setting and 5.17 for Haiku low, which left out requirements or broke the length limit (docs/ai-model-selection.md).
   'listing-summary': Object.freeze({ model: CLAUDE_SONNET_MODEL, effort: 'low' }),
-  // career-file-to-text: Claude reads one dropped image (or document) and copies its text out verbatim, in reading order, with [unreadable] for a part it cannot read (electron/ipc/interviewCareerFileConversion.js). 2026-11-20: on 3 rendered résumé images (one column, two columns, rotated and blurred) x 2 runs, Haiku high copied every word exactly, as Sonnet low and medium did, at about a fifteenth of the cost; Haiku medium dropped a word once. Synthetic images only; re-check on a real photo or scan (docs/ai-model-selection.md).
+  // career-file-to-text: Claude reads one dropped image and copies its text out verbatim, in reading order, with [unreadable] for a part it cannot read (electron/ipc/careerFileToText.js). 2026-11-20: on 3 rendered résumé images (one column, two columns, rotated and blurred) x 2 runs, Haiku high copied every word exactly, as Sonnet low and medium did, at about a fifteenth of the cost; Haiku medium dropped a word once. Synthetic images only; re-check on a real photo or scan (docs/ai-model-selection.md).
   'career-file-to-text': Object.freeze({ model: CLAUDE_HAIKU_MODEL, effort: 'high' }),
 });
 

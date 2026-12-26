@@ -288,17 +288,24 @@ export function createPracticeAudioHelper({
     send(session, 'control', utteranceId, { type: 'play', utteranceId, sampleRate });
     return true;
   };
-  const pushAudio = (utteranceId, pcm) => {
-    requireId(utteranceId);
-    if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new TypeError('pcm must be a Buffer of 16-bit samples with an even length.');
-    const session = current;
-    if (!session || session.dropped.has(utteranceId)) return false;
+  /** Audio for one utterance, in lines the helper can read; false once it cannot (or no longer) be taken. */
+  const sendPcm = (session, utteranceId, pcm, type) => {
     for (let offset = 0; offset < pcm.length; offset += MAX_PCM_CHUNK_BYTES) {
       if (!live(session) || session.dropped.has(utteranceId)) return false;
       const chunk = pcm.subarray(offset, Math.min(offset + MAX_PCM_CHUNK_BYTES, pcm.length));
-      send(session, 'audio', utteranceId, { type: 'audio', utteranceId, pcm: chunk.toString('base64') });
+      send(session, 'audio', utteranceId, { type, utteranceId, pcm: chunk.toString('base64') });
     }
     return true;
+  };
+  const requirePcm = pcm => {
+    if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new TypeError('pcm must be a Buffer of 16-bit samples with an even length.');
+  };
+  const pushAudio = (utteranceId, pcm) => {
+    requireId(utteranceId);
+    requirePcm(pcm);
+    const session = current;
+    if (!session || session.dropped.has(utteranceId)) return false;
+    return sendPcm(session, utteranceId, pcm, 'audio');
   };
   const endUtterance = utteranceId => {
     requireId(utteranceId);
@@ -362,15 +369,10 @@ export function createPracticeAudioHelper({
   };
   const injectAudio = (utteranceId, pcm) => {
     requireId(utteranceId);
-    if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new TypeError('pcm must be a Buffer of 16-bit samples with an even length.');
+    requirePcm(pcm);
     const session = current;
     if (!session || !session.canInject || session.dropped.has(utteranceId)) return false;
-    for (let offset = 0; offset < pcm.length; offset += MAX_PCM_CHUNK_BYTES) {
-      if (!live(session) || session.dropped.has(utteranceId)) return false;
-      const chunk = pcm.subarray(offset, Math.min(offset + MAX_PCM_CHUNK_BYTES, pcm.length));
-      send(session, 'audio', utteranceId, { type: 'inject-audio', utteranceId, pcm: chunk.toString('base64') });
-    }
-    return true;
+    return sendPcm(session, utteranceId, pcm, 'inject-audio');
   };
   const injectEnd = utteranceId => {
     requireId(utteranceId);

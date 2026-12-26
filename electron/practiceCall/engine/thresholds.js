@@ -57,18 +57,16 @@ export const DEFAULT_CALL_THRESHOLDS = Object.freeze({
   // colleague will finish. A cut-in is not given it, an interruption overlaps.
   handoverQuietMinMs: 1200,
   handoverQuietMaxMs: 1800,
-  // The candidate's voice (a sent chat message spoken on the call). Once this much of a line has been heard, the
-  // interviewer is asked whether a real interviewer would cut in, and again every cutInEveryMs after that, while at
-  // least cutInMinLeftMs of the line is still to come. A voice that has sent no audio by candidateVoiceStartMs (the
-  // tags and the first audio) has failed, and the message reaches the interviewer as typed text instead.
-  cutInFirstMs: 12000,
-  cutInEveryMs: 10000,
-  cutInMinLeftMs: 2500,
-  candidateVoiceStartMs: 15000,
   // The interviewer cutting into the candidate's LIVE speech (the microphone): the first look comes once the answer has run
   // cutInFirstMs, then one every cutInEveryMs while the candidate is still speaking. A person cannot stop at once, so for
   // cutInYieldMs after such a cut-in starts playing, the candidate's trailing speech is never taken as an interruption of it.
+  // The timed looks run only without a watcher session, which is how the unit suites and scripts use them.
+  cutInFirstMs: 12000,
+  cutInEveryMs: 10000,
   cutInYieldMs: 2500,
+  // A sent chat message is spoken in the candidate's voice. A voice that has sent no audio by candidateVoiceStartMs (the
+  // tags and the first audio) has failed; it is tried once more and then reported as lost, never passed on as text.
+  candidateVoiceStartMs: 15000,
   // With a watcher session (sessions.watcher) the timed looks above are replaced by watcher checks: the first once the answer
   // has run cutInFirstMs, then one at every breath and at least one every watchEveryMs while the candidate talks without a
   // break, one at a time. A check not answered within watchTimeoutMs counts as <listen/>. A cut-in written while the
@@ -93,10 +91,8 @@ export const DEFAULT_CALL_THRESHOLDS = Object.freeze({
   // After a voice line heard whole, the first look waits up to this long (from the line's end) for the recogniser's
   // final on its last words.
   injectFinalWaitMs: 1200,
-  // The tone note of a line spoken in the candidate's voice (ear.voicedNote) is waited for at most this long.
-  voicedNoteWaitMs: 300,
-  // The candidate's voice injected into the microphone (the helper can mix it into the mic signal): the line is then
-  // the candidate speaking, not an app-played utterance. When an interviewer reply starts playing over such a line, the
+  // The candidate's voice is injected into the microphone (the helper mixes it into the mic signal): the line is then
+  // the candidate speaking. When an interviewer reply starts playing over such a line, the
   // candidate stops the way a person does: after a reaction time drawn from candidateYieldMinMs..candidateYieldMaxMs,
   // at the end of the word being said, with a short fade (candidateYieldFadeMs, also used for a pause or hang-up).
   candidateYieldMinMs: 300,

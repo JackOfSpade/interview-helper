@@ -5,10 +5,10 @@
 
 import { hasControl as containsControlCharacters, normalizeInterviewPublicUrl } from './interviewUrlPrivacy.js';
 
-// Setup data is persisted with an Interview Helper node, so keep its URL
+// Setup data is persisted with the saved interview, so keep its URL
 // canonicalization deliberately small and deterministic.  In particular, do
-// not accept credential-bearing URLs: a canvas is a shareable document and is
-// never an appropriate place to retain a secret.
+// not accept credential-bearing URLs: app state is never an appropriate place to
+// retain a secret.
 export function canonicalInterviewJobUrl(value) {
   // Keep renderer persistence exactly in lockstep with the main-process
   // boundary. This returns a URL stripped of arbitrary query/fragment data.
@@ -40,7 +40,7 @@ export function interviewPreparationInputDigest({ snapshotId, jobUrl, bundleArti
 
 /**
  * Accept only a compact, display-oriented preparation result.  This keeps
- * accidental profile/source-text blobs from being written into canvas JSON.
+ * accidental profile/source-text blobs from being written into app state.
  */
 export function validInterviewPreparationBrief(value, { snapshotId, bundleArtifactId, bundleDigest } = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
@@ -64,7 +64,7 @@ export function validInterviewPreparationBrief(value, { snapshotId, bundleArtifa
     if (!Array.isArray(value[field]) || value[field].length > 8 || !value[field].every(item => (
       item && typeof item === 'object' && !Array.isArray(item)
       && !!preparationText(item.fact, 1200) && !!preparationText(item.sourceId, 80)
-      // A brief can be restored from a canvas without repeating IPC. Require
+      // A brief can be restored from app state without repeating IPC. Require
       // its displayed citation to already be the privacy-safe canonical form,
       // rather than merely accepting a value that *could* be sanitized.
       && typeof item.sourceUrl === 'string' && canonicalInterviewJobUrl(item.sourceUrl) === item.sourceUrl
@@ -79,7 +79,7 @@ export function validInterviewPreparationBrief(value, { snapshotId, bundleArtifa
     && ['resume', 'coverLetter'].includes(item.documentKind) && !!preparationText(item.point, 1200)
     // Quote provenance is checked in the main process before this compact
     // projection crosses IPC. Never persist resume/cover-letter excerpts in
-    // a shareable canvas document.
+    // app state.
     && Object.keys(item).every(key => ['documentKind', 'point'].includes(key))
   ))) return false;
   if (!Array.isArray(value.sources) || value.sources.length > 16 || !value.sources.every(item => (
@@ -89,7 +89,7 @@ export function validInterviewPreparationBrief(value, { snapshotId, bundleArtifa
     && Object.keys(item).every(key => ['sourceId', 'sourceUrl', 'sourceDate'].includes(key))
   ))) return false;
   // A strict allow-list prevents a profile, raw listing, or file payload from
-  // being smuggled into canvas state alongside an otherwise plausible brief.
+  // being smuggled into app state alongside an otherwise plausible brief.
   return Object.keys(value).every(key => [
     'version', 'briefId', 'createdAt', 'inputs', 'role', 'roleThemes',
     'companyFacts', 'recentContext', 'likelyQuestions', 'questionsToAsk',

@@ -8,7 +8,7 @@ export const READY_LEVEL = 3;
 export const MAX_LEVEL = 4;
 const INTERVAL_DAYS = Object.freeze([1, 1, 2, 4, 7]);
 /** Questions the app picks for one interview: short enough that the feedback comes while the answers are still in mind. */
-export const SESSION_QUESTIONS = 4;
+const SESSION_QUESTIONS = 4;
 /** The most a person can pick for one: what one review can mark (RECALL_REVIEW_SCHEMA). */
 export const MAX_QUESTIONS = 8;
 const FEWEST_QUESTIONS = 3;
@@ -16,7 +16,7 @@ const FEWEST_QUESTIONS = 3;
 const pad = value => String(value).padStart(2, '0');
 /** The local calendar day of a time, as YYYY-MM-DD: "a later day" is a later date on the person's own clock. */
 export const dayOf = time => { const at = new Date(time); return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`; };
-export const addDays = (day, count) => { const [year, month, date] = day.split('-').map(Number); return dayOf(new Date(year, month - 1, date + count, 12)); };
+const addDays = (day, count) => { const [year, month, date] = day.split('-').map(Number); return dayOf(new Date(year, month - 1, date + count, 12)); };
 
 export const emptyRecord = () => ({ level: 0, levelDay: null, due: null });
 
@@ -55,7 +55,7 @@ export function advance(record, { outcome, spoken = true, reworded = false, whol
 
 const COMMON = new Set('about after again also because been before being could does each even every from have into just like made make more most much only other over really said same should some something still such than that their them then there these they thing things this those through time want wanted were what when where which while will with work worked would your'.split(' '));
 /** The words that tell one text from another. */
-export const tellingWords = text => new Set((String(text).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || []).filter(word => !COMMON.has(word)));
+const tellingWords = text => new Set((String(text).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || []).filter(word => !COMMON.has(word)));
 function likeness(left, right) {
   if (!left.size || !right.size) return 0;
   let shared = 0;

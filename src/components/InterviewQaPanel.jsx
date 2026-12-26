@@ -116,11 +116,11 @@ export function InterviewQaPanel({ nodeId, snapshotId, jobUrl = null, bundleArti
     const method = { save: 'saveInterviewQaCard', add: 'addInterviewQaCard', delete: 'deleteInterviewQaCard', clear: 'clearInterviewQaCards', undoClear: 'undoClearInterviewQaCards', rewrite: 'rewriteInterviewQaAnswer', undo: 'undoInterviewQa', redo: 'redoInterviewQa' }[operation];
     const args = operation === 'clear' || operation === 'undoClear' || operation === 'undo' || operation === 'redo' ? { nodeId, scope } : operation === 'rewrite' ? { nodeId, scope, cardId: card.id, snapshotId, bundleArtifactId } : operation === 'delete' ? { nodeId, scope, cardId: card.id } : { nodeId, scope, card };
     const reply = await requestQaChange(method, args, operation, 'Q&A editing is unavailable in this app version.');
-    // An edit reply carries no counts: keep the ones already shown.
+    // A card the reply gives no count for keeps the one already shown.
     setQa(previous => {
       const counts = new Map(previous[scope].cards.map(item => [item.id, item.practiced]));
       const keepTopics = scope === 'company' && operation !== 'undo' && operation !== 'redo';
-      return { ...previous, [scope]: { ...previous[scope], undoCount: 0, ...reply, cards: reply.cards.map(item => ({ ...item, practiced: counts.get(item.id) || 0 })), ...(keepTopics ? { topics: previous.company.topics } : {}) } };
+      return { ...previous, [scope]: { ...previous[scope], undoCount: 0, ...reply, cards: reply.cards.map(item => ({ ...item, practiced: item.practiced ?? (counts.get(item.id) || 0) })), ...(keepTopics ? { topics: previous.company.topics } : {}) } };
     });
     // Other interviews reload the shared sets; local edits use the
     // authoritative returned section instead of a second, racing read.

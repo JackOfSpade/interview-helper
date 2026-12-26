@@ -4,9 +4,9 @@
 
 import { createSessionHandle, firstOutput, makeTensor } from './onnxRuntime.js';
 
-export const TONE_INPUT = 'signal';
-export const TONE_OUTPUT = 'logits';
-export const TONE_DIMENSIONS = Object.freeze(['arousal', 'dominance', 'valence']);
+const TONE_INPUT = 'signal';
+const TONE_OUTPUT = 'logits';
+const TONE_DIMENSIONS = Object.freeze(['arousal', 'dominance', 'valence']);
 
 function asFloat32(samples) {
   if (samples instanceof Float32Array) return samples;

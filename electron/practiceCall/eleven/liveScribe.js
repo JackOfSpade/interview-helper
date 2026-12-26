@@ -13,7 +13,7 @@
 import { openGrowingWav } from '../audio/wavReader.js';
 import { redact, voiceError } from './voiceErrors.js';
 
-export const LIVE_SCRIBE_URL = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime';
+const LIVE_SCRIBE_URL = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime';
 export const LIVE_SCRIBE_MODEL = 'scribe_v3_live';
 
 const RATE = 16000;

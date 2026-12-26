@@ -88,7 +88,7 @@ function steady(context, out, at, hertz, seconds, level) {
 // The tone a caller hears while the other phone rings, as the North American phone network
 // plays it (the Precise Tone Plan's audible ringing): 440 Hz and 480 Hz together, two seconds
 // on and four seconds off.
-export const RINGBACK_HERTZ = Object.freeze([440, 480]);
+const RINGBACK_HERTZ = Object.freeze([440, 480]);
 export const RINGBACK_ON_SECONDS = 2;
 export const RINGBACK_CYCLE_MS = 6000;
 

@@ -1,6 +1,6 @@
 // A career-file import has two deliberately separate phases.  The compiler
 // owns source paths and may publish an approved immutable snapshot; providers
-// only receive the opaque snapshot id.  Keeping this receipt on the hub makes
+// only receive the opaque snapshot id.  Keeping this receipt on the saved interview makes
 // that boundary survive a render or a manual-AI pause.
 
 function text(value) {

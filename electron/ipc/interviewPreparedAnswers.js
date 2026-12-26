@@ -40,16 +40,6 @@ import {
 import { ID_RE, sha256, throwIfAborted, stable, privateStoreRoot } from './interviewPreparationCommon.js';
 import { exactObject, isPublishedInterviewBrief, loadInterviewPreparedBrief } from './interviewPreparedBrief.js';
 
-/** Every spoken line of these cards, marked as accepted (there is no AI review of wording). */
-function acceptedVerdicts({ cards }) {
-  return cards.flatMap((card, index) => [
-    { path: `cards[${index}].headline`, entailed: true },
-    ...(Array.isArray(card.bullets) ? card.bullets : []).map((_, at) => ({ path: `cards[${index}].bullets[${at}]`, entailed: true })),
-    { path: `cards[${index}].example`, entailed: true },
-    ...(Array.isArray(card.extensions) ? card.extensions : []).map((_, at) => ({ path: `cards[${index}].extensions[${at}]`, entailed: true })),
-  ]);
-}
-
 /** Writes the answer cards from the career text and the research brief. Research keeps its no-candidate contract. */
 export async function buildInterviewPreparedAnswers({ brief, snapshotId, canonicalJobUrl, bundleArtifactId, signal, userDataPath,
   loadBundle = loadPrivateInterviewPreparationBundle, loadSnapshot = loadInterviewHelperCareerSnapshot, callText,
@@ -83,53 +73,25 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
   });
   throwIfAborted(signal);
   let cards = validateInterviewAnswerDraft(draft, undefined, { sets }).cards;
-  const approved = new Map();
-  // Reuse only exact claims that passed semantic review against these sealed
-  // evidence IDs. A rejected proposition never becomes a host fallback.
+  // Only claims of cards that passed the host's checks against these sealed evidence IDs
+  // may be reused by the fallback below.
   const claimKey = claim => stable({ text: claim?.text, evidenceIds: claim?.evidenceIds });
-  const approvedClaims = new Map(); const rejectedClaims = new Set();
-  const approvedExtensions = new Set(); const rejectedExtensions = new Set();
+  const approvedClaims = new Map();
+  const approvedExtensions = new Set();
   const priorBullets = new Map();
-  const recordReview = (candidate, verdicts) => {
-    for (const verdict of verdicts) {
-      const match = /^cards\[(\d+)\]\.(headline|example|(bullets|extensions)\[(\d+)\])$/u.exec(verdict.path);
-      const card = candidate.cards[Number(match[1])];
-      const value = match[3] ? card[match[3]][Number(match[4])] : card[match[2]];
-      const { stage: _stage, ...claim } = value;
-      const key = claimKey(claim);
-      // Optional claims never become replacement memorized claims in the
-      // required-card fallback, and their rejection cannot reject that card.
-      if (match[3] === 'extensions') {
-        if (!verdict.entailed) { rejectedExtensions.add(key); approvedExtensions.delete(key); }
-        else if (!rejectedExtensions.has(key)) approvedExtensions.add(key);
-        continue;
-      }
-      if (!verdict.entailed) { rejectedClaims.add(key); approvedClaims.delete(key); }
-      else if (!rejectedClaims.has(key)) approvedClaims.set(key, structuredClone(claim));
+  // No AI review of the wording: the person reads and edits every card. A card that passes
+  // the host's own checks is kept as written.
+  const approve = card => {
+    for (const { stage: _stage, ...claim } of [card.headline, ...(Array.isArray(card.bullets) ? card.bullets : []), card.example]) {
+      approvedClaims.set(claimKey(claim), structuredClone(claim));
     }
-  };
-  const dropRejectedExtensions = (candidate, verdicts) => {
-    const rejected = new Map();
-    for (const verdict of verdicts.filter(item => !item.entailed)) {
-      const match = /^cards\[(\d+)\]\.extensions\[(\d+)\]$/u.exec(verdict.path);
-      if (!match) continue;
-      const indices = rejected.get(Number(match[1])) || new Set();
-      indices.add(Number(match[2])); rejected.set(Number(match[1]), indices);
-    }
-    for (const [index, card] of candidate.cards.entries()) {
-      if (!Object.hasOwn(card, 'extensions')) continue;
-      const indices = rejected.get(index);
-      // Resolve duplicate optional details only after negative semantic
-      // verdicts are removed, so a false proposition cannot displace a safe
-      // sibling with a different evidence binding.
-      const extensions = card.extensions.filter((_, point) => !indices?.has(point));
-      card.extensions = sanitizeInterviewExtensions({ ...card, extensions }, evidence);
-    }
+    // Optional claims never become replacement memorized claims in the required-card fallback.
+    for (const point of Array.isArray(card.extensions) ? card.extensions : []) approvedExtensions.add(claimKey(point));
   };
   const withFallbackExtensions = (candidate, original, reviewedOnly = false) => {
     if (!Object.hasOwn(original, 'extensions')) return candidate;
     const proposed = (Array.isArray(original.extensions) ? original.extensions : [])
-      .filter(point => !rejectedExtensions.has(claimKey(point)) && (!reviewedOnly || approvedExtensions.has(claimKey(point))));
+      .filter(point => !reviewedOnly || approvedExtensions.has(claimKey(point)));
     const extensions = sanitizeInterviewExtensions({ ...candidate, extensions: proposed }, evidence, { compareSiblingDetails: reviewedOnly });
     return { ...candidate, extensions };
   };
@@ -180,16 +142,15 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
     const recovered = { ...card, headline: recoverQuote(card.headline),
       bullets: Array.isArray(card.bullets) ? card.bullets.map(recoverQuote) : card.bullets, example: recoverQuote(card.example),
       ...(Object.hasOwn(card, 'extensions') ? { extensions: Array.isArray(card.extensions) ? card.extensions.map(hydrateExtension) : [] } : {}) };
-    return { ...recovered, ...(Object.hasOwn(card, 'extensions') ? { extensions: sanitizeInterviewExtensions(recovered, evidence, { compareSiblingDetails: false })
-      .filter(point => !rejectedExtensions.has(claimKey(point))) } : {}) };
+    return { ...recovered, ...(Object.hasOwn(card, 'extensions') ? { extensions: sanitizeInterviewExtensions(recovered, evidence, { compareSiblingDetails: false }) } : {}) };
   }));
   // Claim failures are accepted as internal draft data. Only this host loop
   // requests repairs, so the transport cannot rewrite previously passing cards.
-  // Every retained claim still needs both mechanical and semantic approval.
+  // Every retained claim still has to pass the host's checks.
   const inspectAll = () => {
     let inspected = inspectInterviewAnswerCards(cards, context, { lockedIds, floors: true, sets });
     // Missing behavioral breadth is an evidence warning, never permission to
-    // add facts. The same factual and semantic guards still apply after this.
+    // add facts. The same factual guards still apply after this.
     const thinIds = new Set(inspected.failures.filter(issue => issue.rule === 'INTERVIEW_ANSWER_QUESTION_FIT')
       .map(issue => cards[issue.cardIndex]?.id));
     if (thinIds.size) {
@@ -210,15 +171,7 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
     }
     failures = inspectAll();
     const invalid = new Set(failures.map(failure => failure.cardId));
-    const pending = cards.filter(card => !invalid.has(card.id) && approved.get(card.id) !== stable(card));
-    if (pending.length) {
-      const candidate = { cards: pending, evidence };
-      // No AI review of the wording: the person reads and edits every card. A card that passes
-      // the host's own checks is kept as written.
-      recordReview(candidate, acceptedVerdicts(candidate));
-      for (const card of pending) if (!invalid.has(card.id)) approved.set(card.id, stable(card));
-    }
-    for (const card of cards) if (!invalid.has(card.id)) lockedIds.add(card.id);
+    for (const card of cards.filter(card => !invalid.has(card.id))) { approve(card); lockedIds.add(card.id); }
     await report('validation', round, cards, failures);
     if (!failures.length) {
       const bank = validateInterviewAnswerBank({ cards }, context, { sets });
@@ -265,16 +218,6 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
   }
   const omitted = new Set(failures.map(failure => failure.cardId));
   const validatedClaims = [...approvedClaims.values()];
-  const whyFallbackCandidates = card => {
-    const permitted = claim => claim && !rejectedClaims.has(claimKey(claim));
-    // Do not let a known-false own reason consume the bounded candidate pool
-    // before a separately reviewed reason for this question can be considered.
-    return interviewWhyFallbackCandidates({ ...card,
-      headline: permitted(card.headline) ? card.headline : undefined,
-      bullets: (Array.isArray(card.bullets) ? card.bullets : []).filter(permitted),
-      example: permitted(card.example) ? card.example : undefined,
-    }, context, validatedClaims);
-  };
   // A repair can accidentally repeat a locked card's bullet. Restore an
   // earlier approved detail from this same card rather than discarding safe
   // new headline/example wording. Never invent or paraphrase a replacement.
@@ -300,22 +243,21 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
       priorDetailRecovery.set(card.id, candidate);
     }
   }
-  // First use already reviewed propositions. Narrowing only removes claims;
+  // First use already approved claims. Narrowing only removes claims;
   // the mechanical validator rechecks the new question/format and citations.
   const replacements = new Map();
   const extensionsAwaitingReview = new Map();
   for (const card of cards.filter(card => omitted.has(card.id))) {
     const candidates = isRequiredInterviewCard(card)
       ? interviewRequiredFallbackCandidates(card, context, { validatedClaims, validatedOnly: true })
-      : whyFallbackCandidates(card);
+      : interviewWhyFallbackCandidates(card, context, validatedClaims);
     const supported = candidates.find(candidate => [candidate.headline, ...candidate.bullets, candidate.example]
       .every(claim => approvedClaims.has(claimKey(claim))));
     if (supported) {
       const candidate = withFallbackExtensions(supported, card);
       if (candidate.extensions?.some(point => !approvedExtensions.has(claimKey(point)))) {
-        // A mechanically failing draft never reached semantic review. Its
-        // narrowed answer is safe, but optional points still need the final
-        // fallback handoff before any of them can be sealed.
+        // A mechanically failing draft's points were never approved. Its narrowed answer
+        // is safe, but they go through the fallback step below before any is sealed.
         extensionsAwaitingReview.set(card.id, candidate);
       } else {
         replacements.set(card.id, withFallbackExtensions(supported, card, true)); omitted.delete(card.id);
@@ -324,40 +266,28 @@ async function writeInterviewAnswerCards({ context, sets, savedGeneral, callText
   }
   cards = recoverResumeConsistency(cards.map(card => replacements.get(card.id) || card));
   // Required questions survive with fewer verified claims. Inspect candidate
-  // fallbacks with every ordinary truth guard, then review them together in a
-  // single semantic handoff. No third writing/repair round is permitted.
+  // fallbacks with every ordinary truth guard. No third writing/repair round is permitted.
   const fallbackTargets = cards.filter(card => omitted.has(card.id)
     && (isRequiredInterviewCard(card) || cardKind(card) === 'motivation' || priorDetailRecovery.has(card.id)));
   if (fallbackTargets.length) {
-    // Review already-supported replacements first so the bounded candidate
-    // batch cannot crowd out their previously unreviewed optional material.
+    // Already-supported replacements come first so the bounded candidate
+    // batch cannot crowd them out.
     const fallbackCards = [...extensionsAwaitingReview.values(), ...fallbackTargets.filter(card => !extensionsAwaitingReview.has(card.id))
       .flatMap(card => (isRequiredInterviewCard(card)
       ? interviewRequiredFallbackCandidates(card, context)
       : (priorDetailRecovery.has(card.id) ? [priorDetailRecovery.get(card.id)]
-        : whyFallbackCandidates(card).slice(0, 1)))
+        : interviewWhyFallbackCandidates(card, context, validatedClaims).slice(0, 1)))
       .map(candidate => withFallbackExtensions(candidate, card)))]
-      .filter(card => [card.headline, ...card.bullets, card.example].every(claim => !rejectedClaims.has(claimKey(claim)))).slice(0, 20);
-    if (fallbackCards.length) {
-      const candidate = { cards: fallbackCards, evidence };
-      const verdicts = acceptedVerdicts(candidate);
-      recordReview(candidate, verdicts);
-      const submittedExtensionCounts = fallbackCards.map(card => card.extensions?.length || 0);
-      dropRejectedExtensions(candidate, verdicts);
-      fallbackCards.forEach((card, index) => {
-        if (!submittedExtensionCounts[index]) return;
-        fallbackExtensionReviews.push({ cardId: card.id, submittedCount: submittedExtensionCounts[index],
-          rejectedCount: verdicts.filter(verdict => !verdict.entailed && verdict.path.startsWith(`cards[${index}].extensions[`)).length,
-          retainedCount: card.extensions.length, unreviewedDroppedCount: 0 });
-      });
-      const rejected = new Set(verdicts.filter(verdict => !verdict.entailed && !verdict.path.includes('.extensions[')).map(verdict => Number(/^cards\[(\d+)\]/u.exec(verdict.path)[1])));
-      fallbackCards.forEach((card, index) => {
-        if (!rejected.has(index) && !replacements.has(card.id)
-          && [card.headline, ...card.bullets, card.example].every(claim => !rejectedClaims.has(claimKey(claim)))) replacements.set(card.id, card);
-      });
-      cards = recoverResumeConsistency(cards.map(card => replacements.get(card.id) || card));
-      for (const id of replacements.keys()) omitted.delete(id);
+      .slice(0, 20);
+    for (const card of fallbackCards) {
+      const submittedCount = card.extensions?.length || 0;
+      // Duplicate optional details are resolved here, sibling against sibling.
+      if (Object.hasOwn(card, 'extensions')) card.extensions = sanitizeInterviewExtensions(card, evidence);
+      if (submittedCount) fallbackExtensionReviews.push({ cardId: card.id, submittedCount, retainedCount: card.extensions.length });
     }
+    for (const card of fallbackCards) if (!replacements.has(card.id)) replacements.set(card.id, card);
+    cards = recoverResumeConsistency(cards.map(card => replacements.get(card.id) || card));
+    for (const id of replacements.keys()) omitted.delete(id);
     const unsafe = fallbackTargets.filter(card => omitted.has(card.id) && isRequiredInterviewCard(card));
     if (unsafe.length) {
       await report('fallback', 2, cards, failures.filter(issue => omitted.has(issue.cardId)));

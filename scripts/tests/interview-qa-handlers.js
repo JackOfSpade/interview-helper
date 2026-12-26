@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { registerInterviewPreparationHandlers, validateInterviewPrepareArgs, validateGeneralQaGenerateArgs, validateGeneralQaCancelArgs } from '../../electron/ipc/interviewPreparation.js';
+import { registerInterviewPreparationHandlers } from '../../electron/ipc/interviewPreparation.js';
+import { validateInterviewPrepareArgs, validateGeneralQaGenerateArgs, validateGeneralQaCancelArgs } from '../../electron/ipc/interviewPreparationArgs.js';
 import { addInterviewQaCard, fillInterviewQaGeneral, interviewQaPostingKey, interviewQaStoreKey } from '../../electron/ipc/interviewQaStore.js';
 import { createQuestionHistory } from '../../electron/practiceCall/questionHistory.js';
 
@@ -325,6 +326,45 @@ export default [
       assert.equal(await history.adopt('missing', 'posting:def'), false);
     } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
   } },
+  { name: 'interview Q&A handlers: undo, redo and every other company reply keep the practiced counts of cards and topics', async run() {
+    await withHandlers(async ({ call, counts }) => {
+      const added = await call('add-interview-qa-card', { nodeId: 'node-1', scope: 'company', card: card('Why this role?') });
+      const cardId = added.cards[0].id;
+      const withTopic = await call('add-interview-qa-topic', { nodeId: 'node-1', text: 'Rate limiting' });
+      const topicId = withTopic.topics[0].id;
+      counts.set('node-1', { [cardId]: 2, [topicId]: 3 });
+      const practiced = reply => [reply.cards.map(item => item.practiced), reply.topics.map(item => item.practiced)];
+      const args = { nodeId: 'node-1', scope: 'company' };
+      assert.deepEqual(practiced(await call('save-interview-qa-card', { ...args, card: { ...added.cards[0], answer: 'Edited.' } })), [[2], [3]], 'save');
+      assert.deepEqual(practiced(await call('undo-interview-qa', args)), [[2], [3]], 'undo');
+      assert.deepEqual(practiced(await call('redo-interview-qa', args)), [[2], [3]], 'redo');
+      await call('clear-interview-qa-cards', args);
+      assert.deepEqual(practiced(await call('undo-clear-interview-qa-cards', args)), [[2], [3]], 'undo clear');
+      assert.deepEqual(practiced(await call('add-interview-qa-topic', { nodeId: 'node-1', text: 'Caching' })), [[2], [3, 0]], 'a topic reply keeps the card counts too');
+      assert.deepEqual(practiced(await call('delete-interview-qa-card', { ...args, cardId })), [[], [3, 0]], 'delete');
+    });
+  } },
+  { name: 'Q&A rewrite handlers: cancelling the task stops the AI call and leaves the answer as it was', async run() {
+    const snapshot = { snapshotId: SNAPSHOT, profile: { roles: [], otherEvidence: [{ id: 'career-text-0001', kind: 'career-text', label: 'Work', text: 'I built release tooling.', evidenceSegmentIds: [] }] } };
+    let onCall = null;
+    const aiTransport = { ...noAi, withActivity: () => ({ callText: (prompt, options) => onCall(options), callRaw: noAi.callRaw }) };
+    await withGeneral(async ({ call }) => {
+      const added = await call('add-general-qa-card', { card: card('Tell me about yourself.') });
+      const args = { cardId: added.cards[0].id, snapshotId: SNAPSHOT };
+      const during = new AbortController();
+      onCall = ({ signal }) => new Promise((resolve, reject) => {
+        if (!signal) { reject(new Error('the AI call was given no signal')); return; }
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        during.abort(new Error('Node deleted'));
+      });
+      await assert.rejects(() => call('rewrite-general-qa-answer', args, during.signal), /Node deleted/u);
+      // Cancelled as the reply arrived: nothing is written.
+      const late = new AbortController();
+      onCall = async () => { late.abort(new Error('Node deleted')); return { answer: 'A wholly new answer about tools.' }; };
+      await assert.rejects(() => call('rewrite-general-qa-answer', args, late.signal), /Node deleted/u);
+      assert.equal((await call('load-general-qa', {})).cards[0].answer, 'A headline.');
+    }, { aiTransport, loadCareer: async () => snapshot });
+  } },
   { name: 'interview typed job: the default page reader is a plain fetch, then the Parallel reader, with no rendered-browser step', async run() {
     const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-typed-reader-')));
     try {
@@ -337,7 +377,7 @@ export default [
         publishTypedBundle: async () => ({ bundle: { artifactId: BUNDLE }, jobUrl: URL_A }) });
       const reply = await handlers.get('resolve-interview-typed-job')({}, { nodeId: 'node-1', text: 'Engineer at Acme' });
       assert.equal(reply.kind, 'generated');
-      assert.deepEqual(Object.keys(composed[0]).sort(), ['fetchPage', 'readerPage'], 'no renderPage is wired');
+      assert.deepEqual(Object.keys(composed[0]).sort(), ['fetchPage', 'readerPage'], 'the plain fetch and the reader, and nothing else');
       assert.equal(typeof composed[0].fetchPage, 'function'); assert.equal(typeof composed[0].readerPage, 'function');
     } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
   } },

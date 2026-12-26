@@ -1,6 +1,6 @@
 import { assert } from './testHelpers.js';
 import { interviewAnswerV5ReplayFixture } from '../fixtures/interview-answer-v5-replay.mjs';
-import { buildInterviewPreparedAnswers } from '../../electron/ipc/interviewPreparation.js';
+import { buildInterviewPreparedAnswers } from '../../electron/ipc/interviewPreparedAnswers.js';
 import { inspectInterviewAnswerCards, isInterviewAnswerBank } from '../../electron/ipc/interviewAnswerBank.js';
 
 function boundary(prompt, label) {

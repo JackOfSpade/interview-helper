@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { assert } from './testHelpers.js';
 import { recallSetPrefix } from '../../electron/recall/sets.js';
+import { createCallDebugLog } from '../../electron/practiceCall/callDebugLog.js';
 import { deleteInterviewData } from '../../electron/interviewApp/deleteInterviewData.js';
 
 const id = letter => letter.repeat(64);
@@ -61,6 +62,27 @@ export default [
       assert(edits.entries.map(entry => entry.cardId).join() === 'card-b', JSON.stringify(edits));
       const recall = JSON.parse(await fs.promises.readFile(at('interview-helper-qa/recall.json'), 'utf8'));
       assert(Object.keys(recall.cards).join() === `${keptCard},g-1`, 'its rehearsal progress goes, that of others stays');
+    } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
+  } },
+  { name: 'interview delete: a call that only left its debug log goes with its interview', async run() {
+    const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-delete-')));
+    try {
+      const logged = async (callId, nodeId) => {
+        const dir = path.join(root, 'practice-calls', callId);
+        await fs.promises.mkdir(dir, { recursive: true });
+        const log = createCallDebugLog({ fs: fs.promises, dir });
+        log.log('start', { callId, args: { nodeId }, steering: '' });
+        await log.close();
+        return dir;
+      };
+      const own = await logged('call-a', 'a');
+      const other = await logged('call-b', 'b');
+      // A line cut off by a crash must not hide the start line after it.
+      const file = path.join(own, 'debug.jsonl');
+      await fs.promises.writeFile(file, `{"event":"start",\n${await fs.promises.readFile(file, 'utf8')}`);
+      await deleteInterviewData({ userDataPath: root, session: { id: 'a' }, state: { sessions: [{ id: 'b' }] } });
+      assert(!exists(own), 'the deleted interview keeps no log');
+      assert(exists(other), 'another interview keeps its log');
     } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
   } },
   { name: 'interview delete: career data General Q&A uses stays, and a listed interview is refused', async run() {

@@ -10,7 +10,7 @@ import {
   MAX_EVENT_LINES, callTimeline, debugLineForReport, maskSecrets, normalizeBugReportPayload, registerBugReportHandlers, validateBugReportDescription,
 } from '../../electron/interviewApp/bugReport.js';
 import { controlName, eventLogSnapshot, installEventCapture, logEvent, resetEventLogForTest } from '../../src/utils/eventLog.js';
-import { buildMacApplication, readConfiguredMacSigningConfig, selectBuildTarget } from '../build-macos.mjs';
+import { BUILDER_CONFIG, buildMacApplication, readConfiguredMacSigningConfig } from '../build-macos.mjs';
 
 const LOGGED_AT = Date.now(); // read once: two reads can land on the same millisecond and lose their order
 
@@ -34,10 +34,10 @@ const sources = (overrides = {}) => ({
   app: () => ({ getVersion: () => '1.2.3', isPackaged: true }),
   windows: () => ({ 'Practice call': true }),
   sessions: () => sessionsState(),
-  claudeStatus: () => ({ paused: true, pauseCode: 'CLAUDE_USAGE_LIMIT' }),
+  claudeStatus: () => ({ searchNotice: 'Parallel Search is limited.' }),
   claudeActivity: () => ({
     running: 1, waiting: 2, held: ['node:x'], claudeAccounts: [{ id: 'a' }],
-    tasks: { r1: { task: 'interview-answer', state: 'running', phase: 'writing', model: 'claude-opus', effort: 'high', round: 2, rejections: 1, toolTurns: 3, firstStartedAt: 1_000_000 - 90_000, phaseStartedAt: 1_000_000 - 5_000, failure: { code: 'CLAUDE_TIMEOUT', attempts: 1 }, steps: [{ at: 999_000, label: 'Reading https://example.test/page?session=abc' }] } },
+    tasks: { r1: { task: 'interview-answer', state: 'running', phase: 'writing', model: 'claude-opus', effort: 'high', round: 2, toolTurns: 3, firstStartedAt: 1_000_000 - 90_000, phaseStartedAt: 1_000_000 - 5_000, steps: [{ at: 999_000, label: 'Reading https://example.test/page?session=abc' }] } },
   }),
   claudePauses: () => '\n## Claude Usage Pauses (CLAUDEPAUSE)\n- Current: not limited\n',
   activeTasks: () => [{ taskCount: 2, oldestAgeMs: 61_000, channels: ['build-interview-brief'], nodeId: 'one' }],
@@ -117,8 +117,8 @@ const tests = [
       assert.match(markdown, /3 saved · Applied Jobs folder chosen: \/Users\/someone\/Applied Jobs/u);
       assert.ok(markdown.includes(`| 1 | no | ${SECRET_TITLE} | resume.pdf, notes.md | yes | application folder |  | failed | yes |`));
       assert.ok(markdown.includes('| 2 | yes | (untitled) | none | no | typed (generated) | https://jobs.hidden.test/1?credential=<redacted> | none | no |'), 'a link keeps all but its secret');
-      assert.match(markdown, /Paused: CLAUDE_USAGE_LIMIT/u);
-      assert.match(markdown, /interview-answer · running \/ writing · model claude-opus \(high\) · round 2 · rejected 1 · tool turns 3 · started 90s ago · in this phase 5s · last failure CLAUDE_TIMEOUT \(attempt 1\)/u);
+      assert.match(markdown, /Search notice: Parallel Search is limited\./u);
+      assert.match(markdown, /interview-answer · running \/ writing · model claude-opus \(high\) · round 2 · tool turns 3 · started 90s ago · in this phase 5s/u);
       assert.match(markdown, /Reading https:\/\/example\.test\/page\?session=abc$/mu, 'a step keeps its whole link');
       assert.match(markdown, /2 task\(s\) · oldest 61s · build-interview-brief/u);
       assert.match(markdown, /interview\/qa-write · claude claude-x · attempt 2 · 5s · rejected \(invalid\)/u);
@@ -407,8 +407,7 @@ const tests = [
     name: 'build: signing settings are read from the electron-builder configuration the build runs with',
     async run() {
       await withTempDir(async (directory) => {
-        const { builderConfig } = selectBuildTarget('interview');
-        const write = mac => fs.promises.writeFile(path.join(directory, builderConfig), JSON.stringify({ mac }));
+        const write = mac => fs.promises.writeFile(path.join(directory, BUILDER_CONFIG), JSON.stringify({ mac }));
         // package.json has no `build` block in this repository; it must not be consulted.
         await fs.promises.writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'x' }));
         await write({ forceCodeSigning: true, identity: '  Local Identity ' });

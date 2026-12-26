@@ -5,10 +5,6 @@
 # is built from differ from the hash recorded after the last SUCCESSFUL build.
 # Unchanged launches are instant; a real rebuild can take a few minutes.
 #
-# Interview Helper is a separate app from Infinite Canvas: its own build command
-# (npm run build), release folder, build stamp and lock. Building or
-# relaunching it never touches Infinite Canvas, and the reverse.
-#
 # This is the canonical, version-controlled launcher. "~/Desktop/Interview
 # Helper.command" is a thin wrapper that exec's this file — edit THIS one.
 # Double-clicking this file directly works too.
@@ -58,7 +54,7 @@ notify() {
 # Prints a sha256 over the files Interview Helper is built from, paths and bytes.
 # With an inputs list ($1, written by the last build) that is the modules the
 # build read plus the build configuration and native helper sources, so an edit
-# that only concerns Infinite Canvas does not rebuild this app. Without a list
+# to anything else does not rebuild the app. Without a list
 # (first build) it is the whole tracked/untracked-but-not-ignored source tree.
 source_manifest() {
   setopt local_options pipe_fail
@@ -67,7 +63,7 @@ source_manifest() {
     if [[ -n "$inputs" && -f "$inputs" ]]; then
       node -e 'for (const file of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))) process.stdout.write(file + "\0")' "$inputs" || return 1
       printf '%s\0' package.json package-lock.json interview.html vite.interview.config.js vite.main-externals.js vite.build-inputs.js \
-        electron-builder.interview.json config/application-model.json scripts/build-macos.mjs \
+        electron-builder.interview.json scripts/build-macos.mjs \
         scripts/build-practice-audio-helper.mjs \
         scripts/launch-interview-helper.command scripts/source-manifest.mjs || return 1
       git -C "$PROJECT_DIR" ls-files -z --cached --others --exclude-standard -- native public build || return 1

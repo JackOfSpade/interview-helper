@@ -2,9 +2,9 @@
 // main process pushes snapshots; with no subscriber the store neither asks nor listens.
 const LABEL_LIMIT = 160;
 const STEP_LIMIT = 12;
-const STATES = new Set(['queued', 'running', 'checking', 'retrying']);
+const STATES = new Set(['queued', 'running', 'checking']);
 const PHASES = new Set(['starting', 'waiting', 'thinking', 'writing', 'tool', 'api-retry']);
-const IDLE = Object.freeze({ running: 0, waiting: 0, paused: false, pauseCode: null, held: Object.freeze([]), usageLimit: null, tasks: Object.freeze({}), claudeAccounts: Object.freeze([]) });
+const IDLE = Object.freeze({ running: 0, waiting: 0, held: Object.freeze([]), usageLimit: null, tasks: Object.freeze({}), claudeAccounts: Object.freeze([]) });
 const ACCOUNT_LIMIT = 10;
 const LIMIT_TYPES = new Set(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included', 'overage']);
 
@@ -17,7 +17,6 @@ const isObject = value => Boolean(value) && typeof value === 'object' && !Array.
 /** Pure: only bounded, known fields of one tracked Claude call. */
 function normalizeClaudeActivityEntry(raw) {
   if (!isObject(raw) || !STATES.has(raw.state)) return null;
-  const failure = isObject(raw.failure) ? { label: text(raw.failure.label), retryAt: time(raw.failure.retryAt) } : null;
   const apiRetry = isObject(raw.apiRetry) ? {
     attempt: optionalCount(raw.apiRetry.attempt), maxRetries: optionalCount(raw.apiRetry.maxRetries),
     delayMs: optionalCount(raw.apiRetry.delayMs), status: optionalCount(raw.apiRetry.status),
@@ -32,14 +31,11 @@ function normalizeClaudeActivityEntry(raw) {
     phaseStartedAt: time(raw.phaseStartedAt),
     lastActivityAt: time(raw.lastActivityAt),
     round: count(raw.round),
-    rejections: count(raw.rejections),
     toolTurns: count(raw.toolTurns),
-    maxTurns: optionalCount(raw.maxTurns),
     tool: text(raw.tool, 60),
     target: text(raw.target),
     stage: text(raw.stage),
     apiRetry,
-    failure,
     steps: (Array.isArray(raw.steps) ? raw.steps : []).slice(-STEP_LIMIT)
       .filter(step => isObject(step) && text(step.label) && time(step.at) !== null)
       .map(step => ({ at: step.at, label: text(step.label) })),
@@ -72,8 +68,7 @@ export function normalizeClaudeTaskActivity(raw) {
     if (normalized) tasks[requestId] = normalized;
   }
   return Object.freeze({
-    running: count(raw.running), waiting: count(raw.waiting), paused: raw.paused === true,
-    pauseCode: text(raw.pauseCode, 60), tasks: Object.freeze(tasks),
+    running: count(raw.running), waiting: count(raw.waiting), tasks: Object.freeze(tasks),
     usageLimit: isObject(raw.usageLimit) && time(raw.usageLimit.resumeAt) !== null
       ? Object.freeze({
         resumeAt: raw.usageLimit.resumeAt,

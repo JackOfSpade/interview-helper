@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { bestCpuMs } from './testHelpers.js';
 import {
   TYPED_JOB_LISTING_MAX_CHARS, TYPED_JOB_PAGE_MAX_CHARS, TYPED_JOB_TEXT_MAX_CHARS, composeReadPage, listingPrompt, parseTypedJobUrl, postingPrompt, resolveTypedJob,
 } from '../../electron/ipc/interviewTypedJob.js';
@@ -443,33 +444,33 @@ export default [
     name: 'typed job: a large broken page is read at once, and its closed blocks are still removed',
     async run() {
       const url = 'https://jobs.example.test/o/3';
-      const read = body => composeReadPage({ fetchPage: async () => ({ body, url, contentType: 'text/html' }), renderPage: async () => ({ ok: false }) })(url, {});
+      const read = body => composeReadPage({ fetchPage: async () => ({ body, url, contentType: 'text/html' }) })(url, {});
       const role = 'Platform engineer role. '.repeat(20);
       const out = await read(`<p>${role}</p><style>p{}</style ><!-- note --><script type="application/ld+json">{"a":1}</script><script>evil()</script>`);
       assert.ok(out.text.startsWith('Platform engineer role.') && out.text.endsWith('{"a":1}') && !/evil|note|p\{\}/.test(out.text), out.text);
       // Each of these took minutes when every unclosed opening scanned to the end of the page again.
-      const started = Date.now();
-      for (const unit of ['<', '<a ', '<!--', '<script ', '<style>', '<script type="application/ld+json">']) await read(`<p>${role}</p>${unit.repeat(Math.ceil(1_000_000 / unit.length))}`);
-      assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+      const ms = await bestCpuMs(async () => {
+        for (const unit of ['<', '<a ', '<!--', '<script ', '<style>', '<script type="application/ld+json">']) await read(`<p>${role}</p>${unit.repeat(Math.ceil(1_000_000 / unit.length))}`);
+      }, { limitMs: 10_000 });
+      assert.ok(ms < 10_000, `${ms} ms`);
     },
   },
   {
-    name: 'typed job: composeReadPage tries the plain fetch, then the rendered page, then the reader',
+    name: 'typed job: composeReadPage tries the plain fetch, then the reader',
     async run() {
       const url = 'https://jobs.example.test/o/1';
       const long = 'Role text. '.repeat(60);
       const order = [];
       const fetchPage = async () => { order.push('fetch'); return { body: '<html><body><script>var a=1</script><div id="root"></div></body></html>', url, contentType: 'text/html' }; };
-      const renderPage = async () => { order.push('render'); return { ok: true, status: 200, finalUrl: `${url}?rendered=1`, text: long }; };
-      const readerPage = async () => { order.push('reader'); return `reader ${long}`; };
-      const read = composeReadPage({ fetchPage, renderPage, readerPage });
-      assert.deepEqual(await read(url, {}), { ok: true, text: long.trim(), finalUrl: `${url}?rendered=1`, status: 200 });
-      assert.deepEqual(order, ['fetch', 'render']);
+      const readerPage = async () => { order.push('reader'); return { ok: true, status: 200, finalUrl: `${url}?read=1`, text: long }; };
+      const read = composeReadPage({ fetchPage, readerPage });
+      assert.deepEqual(await read(url, {}), { ok: true, text: long.trim(), finalUrl: `${url}?read=1`, status: 200 });
+      assert.deepEqual(order, ['fetch', 'reader']);
 
       // The plain fetch wins when it has enough text; html is turned into text and JSON-LD is kept.
       order.length = 0;
       const html = `<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Widget Engineer"}</script><style>.a{}</style></head><body><h1>Widget Engineer</h1><p>${long}</p></body></html>`;
-      const plain = composeReadPage({ fetchPage: async () => { order.push('fetch'); return { body: html, url, contentType: 'text/html' }; }, renderPage });
+      const plain = composeReadPage({ fetchPage: async () => { order.push('fetch'); return { body: html, url, contentType: 'text/html' }; }, readerPage });
       const out = await plain(url, {});
       assert.equal(out.ok, true);
       assert.match(out.text, /Widget Engineer/);
@@ -477,27 +478,26 @@ export default [
       assert.equal(out.text.includes('<p>'), false);
       assert.deepEqual(order, ['fetch']);
 
-      // Failures fall through to the reader, which returns a string.
+      // Failures fall through to the reader, which may return a string.
       const viaReader = composeReadPage({
         fetchPage: async () => { throw new Error('fetch-failed'); },
-        renderPage: async () => ({ ok: false, reason: 'busy' }),
         readerPage: async () => long,
       });
       assert.deepEqual(await viaReader(url, {}), { ok: true, text: long.trim(), finalUrl: url, status: 200 });
 
       // Nothing readable: not ok, and a 404 stops the chain.
-      const none = composeReadPage({ fetchPage: async () => ({ body: 'tiny', url }), renderPage: async () => ({ ok: false, reason: 'load-failed' }), readerPage: async () => '' });
+      const none = composeReadPage({ fetchPage: async () => ({ body: 'tiny', url }), readerPage: async () => '' });
       assert.equal((await none(url, {})).ok, false);
       let later = false;
-      const gone = composeReadPage({ fetchPage: async () => ({ body: '', url, status: 404 }), renderPage: async () => { later = true; return { ok: true, text: long }; } });
+      const gone = composeReadPage({ fetchPage: async () => ({ body: '', url, status: 404 }), readerPage: async () => { later = true; return long; } });
       assert.deepEqual(await gone(url, {}), { ok: false, text: '', finalUrl: url, status: 404 });
       assert.equal(later, false);
-      const goneRendered = composeReadPage({ renderPage: async () => ({ ok: true, status: 410, finalUrl: url, text: '' }), readerPage: async () => long });
-      assert.equal((await goneRendered(url, {})).status, 410);
+      const goneByReader = composeReadPage({ readerPage: async () => ({ ok: true, status: 410, finalUrl: url, text: '' }) });
+      assert.equal((await goneByReader(url, {})).status, 410);
 
       // Abort is rethrown, never swallowed as a failed source.
       const abortError = Object.assign(new Error('Aborted'), { name: 'AbortError' });
-      await assert.rejects(composeReadPage({ fetchPage: async () => { throw abortError; }, renderPage })(url, {}), error => error === abortError);
+      await assert.rejects(composeReadPage({ fetchPage: async () => { throw abortError; }, readerPage })(url, {}), error => error === abortError);
       const controller = new AbortController();
       controller.abort();
       await assert.rejects(composeReadPage({ fetchPage })(url, { signal: controller.signal }), error => error.name === 'AbortError');
@@ -510,7 +510,7 @@ export default [
       const coded = code => () => { const e = new Error(code); e.code = code; throw e; };
       let readerCalls = 0;
       const readerPage = async () => { readerCalls += 1; return long; };
-      const unsafe = composeReadPage({ fetchPage: coded('unsafe-address'), renderPage: async () => ({ ok: true, text: long }), readerPage });
+      const unsafe = composeReadPage({ fetchPage: coded('unsafe-address'), readerPage });
       assert.equal((await unsafe('https://jobs.example.test/o/1', {})).ok, false);
       const closed = await composeReadPage({ fetchPage: coded('closed'), readerPage })('https://jobs.example.test/o/1', {});
       assert.deepEqual([closed.ok, closed.status], [false, 404]);

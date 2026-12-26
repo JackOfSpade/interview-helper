@@ -160,6 +160,13 @@ test('only plain, self-contained SVG is accepted', () => {
   ]) assert.equal(safeSvg(bad), null, bad);
 });
 
+test('an SVG with comments is kept, without them', () => {
+  assert.equal(safeSvg(SVG.replace('<line', '<!-- the road\n  --><line')), SVG);
+  assert.equal(safeSvg(`<?xml version="1.0"?>\n<!-- title -->\n${SVG}\n<!-- end -->`), SVG);
+  assert.equal(safeSvg(SVG.replace('<line', '<!-- never closed <line')), null);
+  assert.equal(safeSvg(SVG.replace('<line', '<!-- c --><script/><line')), null, 'the checks still run on what is left');
+});
+
 test('the prompts keep a visual honest: no picture beats a poor one, and a diagram uses only the screen\'s own values', () => {
   const pick = pickPrompt({ screen: { title: 'T', content: 'C' }, shows: 'S', candidates: [{ title: 'A', about: 'about A' }] });
   assert(pick.includes('1. A (about A)') && pick.includes('Choose 0 when none fits'));

@@ -58,7 +58,6 @@ export function createPracticeCallController(deps = {}) {
   const store = deps.store ?? createCallStore({ rootDir });
   const service = deps.service ?? createPracticeCallService({
     store, userDataPath,
-    ...(deps.registry ? { registry: deps.registry } : {}),
     ...(typeof deps.callText === 'function' ? { callText: deps.callText } : {}),
     ...(typeof deps.transcribe === 'function' ? { transcribe: deps.transcribe } : {}),
     ...(deps.serviceOptions || {}),
@@ -216,13 +215,6 @@ export function createPracticeCallController(deps = {}) {
       if (wants !== true && windowAlive()) win.close();
       return state;
     },
-    async [WINDOW_PREFIX + 'hang-up'](options) {
-      const feedback = options?.feedback !== false;
-      const state = await service.hangUp({ feedback });
-      // Leaving without feedback has nothing more to show, so the window goes with the call.
-      if (!feedback && windowAlive()) win.close();
-      return state;
-    },
     async [WINDOW_PREFIX + 'set-muted'](muted) { return service.setMuted(muted); },
     async [WINDOW_PREFIX + 'send-chat'](text, options) { return service.sendChat(text, { generated: options?.generated === true, ...(Array.isArray(options?.images) ? { images: options.images } : {}) }); },
     async [WINDOW_PREFIX + 'set-typing'](typing) { return service.setTyping(typing); },
@@ -235,8 +227,8 @@ export function createPracticeCallController(deps = {}) {
       return typeof service.exampleAnswer === 'function' ? service.exampleAnswer(questionTurnIndex, { fresh: options?.fresh === true }) : { error: 'Example answers are not available.' };
     },
     async [WINDOW_PREFIX + 'get-prepared-cards']() { return service.getPreparedCards(); },
-    async [WINDOW_PREFIX + 'get-replay']() { return service.getReplay(current?.callId ?? service.getState().callId); },
-    async [WINDOW_PREFIX + 'retry-analysis']() { return typeof service.retryAnalysis === 'function' ? service.retryAnalysis(current?.callId ?? service.getState().callId) : { error: 'The feedback review is not available.' }; },
+    async [WINDOW_PREFIX + 'get-replay']() { return service.getReplay(shownCallId()); },
+    async [WINDOW_PREFIX + 'retry-analysis']() { return typeof service.retryAnalysis === 'function' ? service.retryAnalysis(shownCallId()) : { error: 'The feedback review is not available.' }; },
     // A recall interview's feedback: "I did say this", and another go at what was missed.
     async [WINDOW_PREFIX + 'overrule-recall'](change) {
       if (typeof service.overruleRecall !== 'function') return { error: 'This feedback cannot be changed.' };
@@ -250,7 +242,7 @@ export function createPracticeCallController(deps = {}) {
       const state = await beginCall(args);
       return state?.phase === 'error' ? { error: state.error?.message || 'The interview could not start.' } : {};
     },
-    async [WINDOW_PREFIX + 'delete-recording']() { return service.deleteRecording(current?.callId ?? service.getState().callId); },
+    async [WINDOW_PREFIX + 'delete-recording']() { return service.deleteRecording(shownCallId()); },
     // Off unless the app passes it in: a unit suite must never open System Settings.
     async [WINDOW_PREFIX + 'open-microphone-settings']() { return typeof deps.openMicrophoneSettings === 'function' ? Boolean(await deps.openMicrophoneSettings()) : false; },
     // The candidate's own voice (female or male), the same setting as in the app's Settings. Off unless the app passes it in.
@@ -276,9 +268,10 @@ export function createPracticeCallController(deps = {}) {
       return null;
     },
   };
-  if (registerIpc) {
-    ipcMain.handle('practice-call:start', guardMain(beginCall));
-    ipcMain.handle('practice-call:open-replay', guardMain(async args => {
+  // The main window's channels; the call window's own are in `handlers`. dispose() removes exactly these two lists.
+  const mainHandlers = {
+    'practice-call:start': beginCall,
+    'practice-call:open-replay': async args => {
       if (!args || !isPracticeCallId(args.callId) || typeof args.nodeId !== 'string') throw new TypeError('Practice call replay requires a valid call.');
       const record = await store.readRecord(args.callId);
       if (!record || record.nodeId !== args.nodeId) throw new Error('That practice call is not available.');
@@ -294,23 +287,26 @@ export function createPracticeCallController(deps = {}) {
       service.showReplay?.(args.callId);
       openWindow({ replay: true, callId: args.callId });
       return { callId: args.callId };
-    }));
-    ipcMain.handle('practice-call:list', guardMain(async args => {
+    },
+    'practice-call:list': async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Practice calls require a node id.');
       return service.list(args.nodeId);
-    }));
-    ipcMain.handle('practice-call:list-saved', guardMain(async args => {
+    },
+    'practice-call:list-saved': async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Saved interviews require a node id.');
       return typeof service.listSaved === 'function' ? service.listSaved(args.nodeId) : [];
-    }));
-    ipcMain.handle('practice-call:interview-running', guardMain(async args => {
+    },
+    'practice-call:interview-running': async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId) throw new TypeError('Practice calls require a node id.');
       return service.interviewRunning(args.nodeId);
-    }));
-    ipcMain.handle('practice-call:remove-saved', guardMain(async args => {
+    },
+    'practice-call:remove-saved': async args => {
       if (!args || typeof args.nodeId !== 'string' || !args.nodeId || typeof args.id !== 'string') throw new TypeError('Removing a saved interview requires a node id and its id.');
       return typeof service.removeSaved === 'function' ? service.removeSaved(args.nodeId, args.id) : false;
-    }));
+    },
+  };
+  if (registerIpc) {
+    for (const [channel, handler] of Object.entries(mainHandlers)) ipcMain.handle(channel, guardMain(handler));
     for (const [channel, handler] of Object.entries(handlers)) ipcMain.handle(channel, guardWindow(handler));
   }
   /**
@@ -339,7 +335,7 @@ export function createPracticeCallController(deps = {}) {
     getWindow: () => (windowAlive() ? win : null),
     dispose() {
       if (registerIpc) {
-        for (const channel of ['practice-call:start', 'practice-call:open-replay', 'practice-call:list', 'practice-call:list-saved', 'practice-call:remove-saved', ...Object.keys(handlers)]) {
+        for (const channel of [...Object.keys(mainHandlers), ...Object.keys(handlers)]) {
           try { ipcMain.removeHandler(channel); } catch { /* not registered */ }
         }
       }

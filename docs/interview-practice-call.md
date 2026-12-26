@@ -251,7 +251,7 @@ After a real 30-minute call the owner found the acknowledgements unrelated to wh
 - **Sequential order.** For a turn that has an acknowledgement the opener runs first. The main message is built when the acknowledgement is settled (spoken, dropped, `<pass/>`, failed or timed out) and, on a spoken turn, the ear's voice note has settled; both are awaited at once. A deadline of `openerDeadlineMs` (1500 ms from the start of the turn) aborts a slow opener and speaks none. An opener `<listen/>` discards the turn and the main session never starts. The acknowledgement still goes to the voice, and is flushed, the moment it is known. Turns without an acknowledgement (greeting, silence check-in, pad progress, hand-over, paused-ack) start the main session as before; typed turns do wait for theirs.
 - **The reply sees it (marker reworded 2026-11-19, section 4c).** The main message carries `[Already said to the candidate just before your reply, in the floor holder's voice and in the same breath: '<exact words>']`, and nothing when nothing is spoken. The prompt rule says the reply continues from those words as one breath; whoever speaks first does not acknowledge, agree, sympathise or react again nor repeat the sentiment, and begins with the substance. The interruption rule keeps precedence.
 - **Diagnostics.** One engine event per turn: `{ type: 'opener', text, spoken, words, ms, outcome }`, outcome `spoken | dropped | pass | listen | timeout | error` (`ms` from the start of the turn); a turn abandoned before its acknowledgement settled reports nothing. The `timing` event is unchanged.
-- **Probe** (`scripts/practice-probes/opener-ack.mjs`, real Claude CLI, no ElevenLabs): 25 turns of the real call, one session, in order. Haiku low: first delta p50 0.35 s, whole reply p50 0.60 s / p95 0.70 s, 4 to 9 words, but 5 to 6 of 25 reactions still described the answer ("that's a clear reason", "a clean cutover plan"). Sonnet low: first delta 0.48 s, whole reply 0.71 s / 0.79 s, 4 to 9 words, 0 to 2 of 25 with content, varied openings. Recommendation: move the opener session to Sonnet low (`SESSION_MODELS.opener` in `practiceCall/callService.js`, not changed by this work); the instructions and the sweep below were measured on both.
+- **Probe** (`scripts/practice-probes/opener-ack.mjs`, real Claude CLI, no ElevenLabs): 25 turns of the real call, one session, in order. Haiku low: first delta p50 0.35 s, whole reply p50 0.60 s / p95 0.70 s, 4 to 9 words, but 5 to 6 of 25 reactions still described the answer ("that's a clear reason", "a clean cutover plan"). Sonnet low: first delta 0.48 s, whole reply 0.71 s / 0.79 s, 4 to 9 words, 0 to 2 of 25 with content, varied openings. Recommendation: move the opener session to Sonnet low (`SESSION_MODELS.opener` in `practiceCall/callSessions.js`, not changed by this work); the instructions and the sweep below were measured on both.
 - **Simulation** (`npm run` harness `scripts/interview-practice-simulate.mjs --sweep --seeds 5`, default 500/1200/1200 ms, synthetic latencies, the acknowledgement spoken at 330 ms a word): last word to first sound p50/p95 1964/2200 ms before (parallel, "Got it," 2 words, opener first word 700/1170 ms) and 1789/1854 ms after (sequential, 8 words, whole text known in 650/800 ms). Like for like (sequential order but the old opener timing and 2-word text) it is 1964/2271 ms: the order itself costs about 70 ms at p95. The main reply's first audio was ready 1.9 s (p50) and 1.5 s (p95) before the 8-word acknowledgement ended (never late), so about 4 to 5 words would already cover it in the model; with the old 2-word text it starts 150 ms (p50) and 630 ms (p95) after the acknowledgement ends, late in 67% of replies. Real Opus first-sentence times are the largest uncertainty.
 - **Model entry.** The figures above are the record for the opener; `docs/ai-model-selection.md` lists every call's current setting.
 - **Measured, adaptive length (built and then removed, 2026-11-19).** For a few hours the engine told the acknowledgement how many words to say (`[Say about N words this time.]`, N from the rolling p75 of the reply's time to its first sentence over 330 ms a word, 4 to 12). Heard in rendered clips, the 10-to-12-word reactions were padded and wordy, and the real voices speak a reaction at about 390 ms a word (13 clips, 320 to 470), not 330, so they also ran 1.5 to 2.5 s past the point where the reply was ready. The owner removed it; see 4c.
@@ -452,8 +452,8 @@ same processing at 16 kHz.
   chat is cut where the inject position reached (`candidate-voice` `cut`, as before). Pausing cancels the line with the
   fade and drops what was queued (their chat entries cut or marked "Not said"); hang-up cancels it.
 - **Debug log.** `inject` entries (state, id, positions; never text or audio).
-- **Fallback.** A helper that cannot inject keeps the app-played path described below (the ear's `prepareVoiced` /
-  `voicedNote` and the synthetic-voice baseline are used only there).
+- **Only path.** The line is never played by the app and never passed on as text. A helper that will not take it (the
+  bundled one reports `inject: true` when ready) makes it a lost line, as below.
 - **Measured (2026-11-21, `scripts/practice-probes/inject-probe.mjs`, the real helper on the silent microphone, speech
   from `say`).** Ready with `inject: true`; `finished.positionMs` 12890 against 12889 ms of audio; VAD on/off at the
   speech and its 2.4 s pause; three final transcripts matching the words (numbers as digits); speech in the WAV about
@@ -461,10 +461,9 @@ same processing at 16 kHz.
   the VAD off; interviewer playback worked during an injection. Not yet run with a real microphone, the monitor's
   echo-reference behaviour, or in a live call.
 
-**The candidate's voice (2026-11-20, now the fallback).** A sent message still shows in the
+**The candidate's voice (2026-11-20).** A sent message still shows in the
 chat history, but the interviewer no longer reads it: it is spoken on the call
-in the candidate's own voice and the interviewer hears it as an ordinary
-`Candidate: '…'` line once it has been said.
+in the candidate's own voice, through the microphone path above.
 
 - **Voices.** At setup two library voices are drawn for the candidate, one
   female and one male (`drawCandidateVoices` in `callService.js`; `drawVoice`
@@ -478,50 +477,17 @@ in the candidate's own voice and the interviewer hears it as an ordinary
   ElevenLabs dialogue voice with the interviewers' model. The tagged words must
   equal the sent words, else the line is spoken plain; tags that take more than
   4 s are not waited for (`electron/practiceCall/candidateVoice.js`).
-- **Playback.** Through the helper like an interviewer line, so it is on the
-  interviewer track and in the replay, never in `candidate.wav` (which feedback
-  transcribes). The transcript entry is `channel: 'chat'` with `voiced: true`,
-  so delivery measures still leave it out. Captions show the words as they are
-  heard.
-- **Interviewer cut-ins.** Once 12 s of a line has played, and every 10 s
-  after while at least 2.5 s is left, the main session gets the heard words
-  with `[The candidate is still speaking. …]` (no acknowledgement first). It
-  answers `<listen/>` (the usual case) or writes a cut-in. A cut-in sounds
-  like one interviewer cutting into another (2026-11-21): the candidate's voice
-  stops as the interviewer's starts, and what it was about to say plays on
-  under the interviewer's leading silence and first CUT_IN_OVERLAP_MS (700 ms),
-  fading out over the last 120 ms. The fade, the mix and the speech level are
-  the panel voice's own code, now in `electron/practiceCall/audio/cutInMix.js`
-  and used by both. The helper still plays one utterance at a time; the overlap
-  is mixed into the interviewer's audio before it reaches the helper. When the
-  two voices run at different rates or nothing of the line is left, the
-  candidate's voice instead stops at the end of its word
-  (`afterWordBoundary`, as when the candidate cuts into an interviewer). The
-  entry keeps only the heard words, the overlap included
-  (`interrupted`, `cutOffBy: 'interviewer'`), the rest is dropped, and the
-  call then waits for the candidate. A look still being written when the line
-  ends is dropped and the whole line goes to the interviewer.
+- **A cut-off line is cut off in the chat too (2026-11-21).** Each sent message carries a chat id to the engine. When the line is stopped, the `candidate-voice` `cut` event lists, per message of the line, the words heard (by word count), and the chat entry becomes the heard words ending in " —" (`cutOff`, the sent text kept as `sent`); a message the voice never reached stays, dimmed, marked "Not said" (`unsaid`). Line breaks in a sent message are not passed to the interviewer (heard speech has no paragraphs). Unit-tested only.
 - **The interviewer never reads the chat.** The chat history is for the
-- **A cut-off line is cut off in the chat too (2026-11-21).** Each sent message carries a chat id to the engine. When the interviewer cuts in, the `candidate-voice` `cut` event lists, per message of the line, the words heard (by word count), and the chat entry becomes the heard words ending in " —" (`cutOff`, the sent text kept as `sent`); a message the voice never reached stays, dimmed, marked "Not said" (`unsaid`). Line breaks in a sent message are not passed to the interviewer (heard speech has no paragraphs). Unit-tested only.
   candidate only. A message the voice cannot say (no audio within 15 s, or a
   failed stream) is tried once more; if that fails too it is lost, like speech
   on a bad line: the window says "Your audio didn't go through. Send your
   message again." and the interviewer gets nothing of it. Only a call for which
   no candidate voice could be drawn at all still passes messages on as typed
-  lines. A message sent while the voice is speaking is spoken next. A line that
-  ends during a pause is answered on resume.
-- **Practice count (changed 2026-11-21, owner's call).** A message from Suggest a reply (edited or not) is
-  marked `generated` on the fallback path only (an injected line is plain microphone speech), and it now counts as the answer to a question exactly like the candidate's own words:
-  for the asked-question rotation and "Practised ×N" alike. Until 2026-11-21 it did not count.
-- **Tone notes for the candidate's voice (2026-11-21).** A line spoken in the candidate's voice carries a `[voice: …]`
-  note like a spoken answer. When its voice is whole (or at its end, if it was cut while still streaming) the engine
-  hands the ear the line's audio, `ear.prepareVoiced({ id, pcm, sampleRate, wordCount })`; the ear converts it to
-  16 kHz (`audio/resample.js`) and runs the tone model in 6 s chunks in the background. When the line ends,
-  `ear.voicedNote({ id, startMs, endMs, heardMs })` measures the heard part against a baseline of the synthetic voice's
-  own (the same 20 s of speech rule; it never feeds or uses the microphone baseline, saved as `record.voicedBaseline`)
-  and records its prosody and tone in `candidateProsody` and `toneSamples` (`voiced: true`). The turn waits at most
-  `voicedNoteWaitMs` (300) for the note; a late or missing note means none. `ear.settle()` waits for these too.
-  Unit-tested only.
+  lines.
+- **Practice count (changed 2026-11-21, owner's call).** A message from Suggest a reply (edited or not) counts as the
+  answer to a question exactly like the candidate's own words, for the asked-question rotation and "Practised ×N"
+  alike. Until 2026-11-21 it did not count.
 - **Off in the unit suites.** The service draws candidate voices only when the
   app passes `candidateVoices: true` and the tag call (`candidateTagText`) in
   from `main.js`.
@@ -611,7 +577,7 @@ decides whether to cut in, and the main session only writes the line.
   READY line). Its instructions (`buildWatcherInstructions`) hold the reasons, the rule, each person's role, temperament,
   manner and interrupting style, and the planned questions with number, asker and minutes. It answers exactly `<listen/>`
   or `<cut-in who="B" reason="probe"/>` (`parseWatchDecision`; anything unreadable, or a who not on the call, is listen).
-  Without a watcher, the earlier timed looks below stay as they were.
+  Without a watcher (unit suites and scripts), the earlier timed looks below run instead.
 - **When it checks.** After `cutInFirstMs` (12 s) of an answer: at every breath (a VAD end shorter than `speculateMs`;
   a check starts at the VAD end and its result is dropped if the pause turns into a turn end), and at least every
   `watchEveryMs` (2500) while the candidate talks without a break. One check at a time; a breath during a check is owed
@@ -619,8 +585,8 @@ decides whether to cut in, and the main session only writes the line.
   next one waits a full `watchEveryMs`; a crashed watcher is restarted once, and the next check waits for it. Each
   check (`formatWatchMessage`) carries the question asked (the last interviewer line), its plan number and asker, the
   answer so far at that instant, the last sentence heard, elapsed call time and how long the answer has run. No checks
-  while paused, during a reply, while an app-played voice line plays, or after the call ends. Live microphone speech
-  and injected AI-voice lines are the same path; the app-played fallback keeps its position-based looks (section 6).
+  while paused, during a reply, or after the call ends. Live microphone speech and injected AI-voice lines are the same
+  path.
 - **The reasons and the rule.** long (against the plan's minutes for the question; rough norms about 2 minutes for a
   behavioural story and 30 to 60 s for a factual answer; past about twice the plan almost anyone steps in), off-topic,
   probe (a detail just said), enough (they have what they need), misunderstood, and composure (only for roles where
@@ -662,7 +628,7 @@ decides whether to cut in, and the main session only writes the line.
   a cap. About a quarter of speaker changes in expert-novice conversation are interruptions, mostly cooperative (NoXi,
   LREC 2022).
 
-**The timed looks (built 2026-11-21, now the fallback without a watcher).** A microphone answer gets a look
+**The timed looks (built 2026-11-21; only without a watcher, which is how the unit suites and scripts run).** A microphone answer gets a look
 `cutInFirstMs` (12 s) after its first speech, then every `cutInEveryMs` (10 s), on the main session itself, with the
 same conditions as above; `<listen/>` leaves no trace, and a look still being written is dropped when the candidate
 stops. A look answered with words commits at once over the live speech; the candidate's words so far become an entry
@@ -673,7 +639,7 @@ with `interrupted: true` and `cutOffBy: 'interviewer'`.
   window schedules no turn end. Speech that runs on past the window, or a fresh onset after it, is an ordinary overlap
   judged by the usual rules, measured from the window end (the candidate is pushing back). The window closes as soon as
   the cut-in itself ends, so words said after a short cut-in ("Go on.") are a new answer, never added to the old entry
-  (found in review on 2026-11-21). Voiced cut-ins and every other reply keep their interruption rules unchanged.
+  (found in review on 2026-11-21). Every other reply keeps its interruption rules unchanged.
 - **Known gap.** Words are assigned to the cut-off entry by the recogniser segment's start time, so a segment that
   starts inside the window and keeps growing after it loses its later words. Fine if the helper emits short
   per-phrase segments; not yet checked on real speech.
@@ -730,8 +696,7 @@ Pick the voice first, then a fitting name.
   GET-only (`/v1/shared-voices`) and never writes to the account. Temperament
   variety comes from the voice pick, since Claude's choice is steady per
   voice. Checked live by `scripts/practice-probes/persona-e2e.mjs`
-  (`--claude K` starts K real interviewer sessions and records their
-  choices; `--library-draws N` chains N real draws and checks gender,
+  (`--library-draws N` chains N real draws and checks gender,
   consecutive repeats and GET-only traffic). There is no fallback: if the
   library cannot be read, or no eligible library row is found, the call ends
   with `voice-library-unavailable` before it rings and the loading screen
@@ -828,7 +793,7 @@ Technical questions are hard by voice alone, so the interviewer can share its sc
 ## 9c. Pauses, cut-ins and talking over (built 2026-11-17)
 
 - **Pause patience is the interviewer's judgment.** A reply may end with `<wait s="90"/>`: how long a silence would be normal after it (long for a hard problem, a shared screen or the pad; short after a greeting). The engine clamps it to 6 to 300 s; with no tag it is 20 s. Check-ins come at W, then W + clamp(W, 12, 30), then + clamp(1.5 W, 20, 45), so the default is 20, 40 and 70 s of silence; a check-in reply may set the next gap with its own tag. Each check-in note carries its number ("check 2 of 3"): a nudge, then asking whether the candidate can hear, then saying the line seems to have dropped and ending. After the third check the engine ends the call itself if nothing comes back, whatever the model replied, so a call can never run on in silence. Typing in chat or in the pad still holds the timers. This replaces the fixed 20 s, +30 s, +45 s schedule described in earlier sections. `call.json` gains `endedBy: "silence"` for such a call.
-- **Two kinds of overlap, set by the owner after listening (2026-11-17).** (1) A remark over a speaker who keeps talking is one to three spoken words (`<over id="B">Hey Jack.</over>`, one per reply, a colleague who has joined); a longer one is dropped by the parser. `eleven/panelVoice.js` synthesises it on that interviewer's own stream and adds its samples to the outgoing audio from the moment the speaker reaches that point (found from the word timings; position counted in non-whitespace characters). Speech is synthesised faster than it plays, so the main audio waits for the whole remark while there is audio buffered ahead (never more than 3 s, at least 250 ms). (2) A longer line is a cut-in: the interrupted interviewer gives way, written as a sentence broken off mid-thought with a dash and a speaker switch (the parser marks the switch `cutIn`), and when the first interviewer picks the thread up there is no overlap, because resuming is not an interruption. Both are kept to once or twice a call and never during the candidate's answer. The window rings both interviewers during a remark, its caption is its own line, and its transcript entry is marked `overlay`.
+- **Two kinds of overlap, set by the owner after listening (2026-11-17).** (1) A remark over a speaker who keeps talking is one to three spoken words (`<over id="B">Hey Jack.</over>`, one per reply, a colleague who has joined); a longer one is dropped by the parser. `eleven/panelVoice.js` synthesises it on that interviewer's own stream and `eleven/remarkMixer.js` adds its samples to the outgoing audio from the moment the speaker reaches that point (found from the word timings; position counted in non-whitespace characters). Speech is synthesised faster than it plays, so the main audio waits for the whole remark while there is audio buffered ahead (never more than 3 s, at least 250 ms). (2) A longer line is a cut-in: the interrupted interviewer gives way, written as a sentence broken off mid-thought with a dash and a speaker switch (the parser marks the switch `cutIn`), and when the first interviewer picks the thread up there is no overlap, because resuming is not an interruption. Both are kept to once or twice a call and never during the candidate's answer. The window rings both interviewers during a remark, its caption is its own line, and its transcript entry is marked `overlay`.
 - **No hello before the introduction (2026-11-22).** In the Google DeepMind call of 2026-11-22 Jarrah's reply placed Kofi's `<over>` "Hey Jack." right after Jarrah's own first sentence, before anyone had said who Kofi was, and then covered it with "That's Kofi you just heard". The engine had played it exactly where it was written. The prompt now says a colleague speaks only once the candidate can tell who they are, and never to cover for an early hello. The engine also holds such a remark (`holdUntilIntroduced`): a remark over the speaker by a colleague whom no interviewer has named earlier in the call, and who has not spoken a line of their own, waits until this reply says their first name (as a capitalised word, so "I will" never names a Will), and is then heard at the end of the sentence that does (written before the name inside that same sentence, it is moved to that sentence's end). A remark by a colleague the reply never names is not heard at all, nor is one written over words nobody voices (a segment given to a colleague who has not joined). A speaker marked `introduced: true` in the engine's `panel.speakers` is treated as already known; the service never sets it, the engine tests do. Unit-tested only.
 - **Reactions that reuse a word (2026-11-22).** The same call had "Okay, all followed.", "Right, I followed all of that." and "Mm-hm, okay, I followed that." from the quick-reaction session, though each message listed the recent reactions and said not to reuse their words, and "Sure, happy to" twice. `repeatsRecentReaction` now also drops a reaction that reuses a word of five letters or more, in any ending (follow/followed), from one of the last three; short sounds such as "okay", "yeah", "sure" and "mm-hm" stay free. The reaction rules now give a quick yes only to a request for a moment, and a sign of having heard (never "happy to") to a question, after Jarrah's "Sure, happy to." was followed by a refusal. The interviewer prompt also asks for a real, general answer to questions of opinion or day-to-day work, rather than sending every one to the recruiter, and never to explain why something is held back ("I'll be careful not to steer you"). Unit-tested only.
 - **How long a cut-in overlaps.** The first version started the interrupter 350 ms before the end of the interrupted audio. The owner heard no overlap: it sounded as if the speaker knew the interruption was coming and paused for it. The cause was that a synthesised segment ends in near-silence and a stopping tone, so those 350 ms held almost no speech. Measured overlap in real talk averages about 0.65 s with 80% under 1 s (LREC 2024 broadcast corpus), and most interrupted turns show little overlap at all (ICSI meetings, Interspeech 2016), so the target is a short but clearly audible overlap: the interrupter now starts 700 ms before the interrupted SPEECH ends (trailing silence found by level and dropped), the interrupted voice fades over its last 120 ms, and the interrupter's leading silence is skipped.
@@ -994,7 +959,7 @@ classifier timeout 2.5 s. Confirm in the Phase 6 live checklist.
 **The replay, redesigned (owner, 2026-11-21).** Less text, feedback in step with the audio. No transcript and no
 chapter list: the window is a slim header (title, overall score, Overview, delete), a focus area, and a player docked at
 the bottom. Before playback (or on Overview) the focus area shows the overall score, the summary cut to two sentences
-(More), the top three "Work on first" and an "All feedback" toggle (the compact `FeedbackView`, no transcript). Once a
+(More), the top three "Work on first" and an "All feedback" toggle (`FeedbackView`, no transcript). Once a
 part plays or is picked it shows that part: Question / Your answer, who asked, the title, and its feedback (score,
 What worked, Work on, Adapting, the extension behind a disclosure; a moment's kind, score and note; follow-up moments in
 the same part under it), with the shared screen or pad beside it when one was up. Feedback is attached to parts in code
@@ -1038,8 +1003,8 @@ hedges, counting only non-lexical uses. No string lists in code.
 **Review.** One Claude review call writes the existing feedback schema,
 extended with a delivery section that cites the metrics. The aim is fewer
 fillers, not zero. The result goes into the existing practice feedback
-history and is shown in `InterviewPracticePanel`. Feedback is read, never
-spoken.
+history. `InterviewPracticePanel` lists past calls; a call's feedback is shown
+in its replay. Feedback is read, never spoken.
 
 **Privacy.** Recordings go to ElevenLabs for Scribe. After successful
 analysis they are deleted: locally unless "keep recording" is on, and from
@@ -1113,7 +1078,7 @@ Run after building the app. Wear headphones for the first call. Timings come fro
 **Feedback page scrolling (2026-11-19).** The page could not be scrolled: the window's body has `overflow: hidden` and the replay root was `min-h-screen`, so it grew past the window and was cut off. The root is now exactly `h-screen` (flex column, `overflow-hidden`). The header and the player strip (recording, status notes, seek bar, time, delete confirmation) stay fixed. The feedback column and the chapters/transcript column are two `overflow-y-auto min-h-0` regions with no visible scrollbar (`.pc-scroll-hidden`) and `tabIndex=0`, so wheel, trackpad and keyboard scroll each on its own. Below 720 px the two columns stack, each half the height. The transcript list no longer has its own `max-h-56` scroll. Measured in Chrome with a stub bridge at 760 x 520 (with and without feedback, with no recording, at 1.5x text size): both columns overflow, both scroll, and the header and player stay put. Not yet seen in the built Electron app; the structure is unit tested.
 
 **Replay page: paused time, highlight, follow, typed-only, unasked (2026-11-19).** Built in `Replay.jsx`, `replayModel.js` and `InterviewPracticePanel.jsx`; unit tested, and also run in Chrome (not the built Electron app) with a throwaway Vite page rendering the real Replay with the real call-mwnvhypn-666sq7 `call.json`/`analysis.json` and a silent stand-in recording, at 760 x 520.
-- **Paused time.** The payload's `pauseSpans`, `pausedMs` and `activeMs` (absent on old calls: nothing changes) drive the player. A `timeupdate` inside a span, or a seek into one, lands on the span's end. Spans are shaded on the seek bar (`.pc-paused-span`). When they exist the time row reads `3:30 / 6:00 · recording 89:08`, and every time shown (row, chapters, moments, transcript) leaves the paused time out; the positions themselves stay on the recording clock. The past-calls label shows the active length (`callLengthMs`: `activeMs`, else `durationMs - pausedMs`); `listPracticeCalls` summaries must carry `pausedMs` or `activeMs` for that to show.
+- **Paused time.** The payload's `pauseSpans`, `pausedMs` and `activeMs` (absent on old calls: nothing changes) drive the player. A `timeupdate` inside a span, or a seek into one, lands on the span's end. When they exist the time row reads `3:30 / 6:00 · recording 89:08`, and every time shown (row, chapters, moments, transcript) leaves the paused time out; the positions themselves stay on the recording clock. The past-calls label shows the active length (`callLengthMs`: `activeMs`, else `durationMs - pausedMs`); `listPracticeCalls` summaries must carry `pausedMs` or `activeMs` for that to show.
 - **Transcript highlight.** `turnAt` skips zero-length overlay turns except for 1.5 s after they start, and treats a typed candidate turn (chat channel, or `endMs <= startMs`) as current from the end of the turn before it until the next turn starts.
 - **Follow playback.** While playing, a new current turn that is out of view moves `scrollTop` of the `data-replay-scroll="chapters"` container (never `scrollIntoView`). Not on first mount, and not for 4 s after a wheel, touch or key scroll in that container.
 - **Typed-only.** When `analysis.metrics.typedOnly` is true (read from `replay.analysis.metrics` or `replay.metrics`) the delivery section is one line (the review's `delivery.summary`, else "Delivery was not measured: every answer was typed."), and the communication rows for pace, pauses, confidence and filler are hidden. Rows with an empty value are always hidden.

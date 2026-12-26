@@ -133,5 +133,3 @@ export async function fillInterviewQaTopics({ userDataPath, nodeId, generate }) 
     return { generated: writeList, converted, topics };
   });
 }
-
-// ---------------------------------------------------------------- practice --

@@ -50,6 +50,9 @@ const tests = [
 
             const paragraph = [...window.document.querySelectorAll('form p')].find(p => p.textContent.includes('The report holds'));
             assert.ok(paragraph, 'the explanatory paragraph exists');
+            // The notice must name the content the report really carries, so nobody shares it believing otherwise.
+            for (const held of [/job links/u, /career file names/u, /transcripts/u, /career data, questions and answers/u, /secrets|passwords/iu, /Recordings are not included/u]) assert.match(paragraph.textContent, held);
+            assert.doesNotMatch(paragraph.textContent, /no names|does not hold your career/u);
             await drag(paragraph);
             assert.equal(transform(), 'translate(30px, 20px)', 'dragging the paragraph shifts the dialog by the pointer movement');
           } finally { await act(async () => root.unmount()); }

@@ -7,13 +7,17 @@ const SCREEN_SWAP_DELAY = { minMs: 0, maxMs: 3000, defaultMs: 400 };
 // document stays quiet. The voice synthesises the text after the tag as its own segment, so nothing is ever cut.
 export const SHARE_GAP_MIN_MS = 1000;
 
-/** The prepared screen a reference names ("p1" is part 1, "p1.2" part 2), or null. */
-export function resolvePrepared(prepared, ref) {
+/** A screen reference ("p1" is part 1, "p1.2" part 2) as the prepared key and part number. */
+function parseRef(ref) {
   const text = String(ref ?? '').trim();
   const dot = text.lastIndexOf('.');
   const numbered = dot > 0 && /^\d+$/.test(text.slice(dot + 1));
-  const key = numbered ? text.slice(0, dot) : text;
-  const index = numbered ? Number(text.slice(dot + 1)) : 1;
+  return { key: numbered ? text.slice(0, dot) : text, index: numbered ? Number(text.slice(dot + 1)) : 1 };
+}
+
+/** The prepared screen a reference names, or null. */
+export function resolvePrepared(prepared, ref) {
+  const { key, index } = parseRef(ref);
   if (!prepared || !Object.hasOwn(prepared, key)) return null;
   const part = prepared[key]?.parts?.[index - 1];
   if (!part || typeof part.content !== 'string') return null;
@@ -23,9 +27,7 @@ export function resolvePrepared(prepared, ref) {
 
 /** The plan question (1 or more) the prepared problem a reference names belongs to, or null. */
 export function preparedQuestion(prepared, ref) {
-  const text = String(ref ?? '').trim();
-  const dot = text.lastIndexOf('.');
-  const key = dot > 0 && /^\d+$/.test(text.slice(dot + 1)) ? text.slice(0, dot) : text;
+  const { key } = parseRef(ref);
   const number = prepared && Object.hasOwn(prepared, key) ? prepared[key]?.question : null;
   return Number.isInteger(number) && number >= 1 ? number : null;
 }

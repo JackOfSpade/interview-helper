@@ -14,10 +14,9 @@
 // finished kept (PARALLEL_SEARCH_EXHAUSTED), only when free is limited and paid cannot be used. Every
 // plain call fails soft (an empty result). This app never lets Claude use its built-in
 // WebSearch/WebFetch, so nothing else answers during a pause.
-// Measured 2026-11-14 (docs/ai-test-runs.md): Parallel alone matched built-in and Parallel merged, so research runs Parallel alone.
+// Measured 2026-11-14: Parallel alone matched built-in and Parallel merged, so research runs Parallel alone.
 // The plain page reader (parallelExtract) only accepts a fresh read: Parallel otherwise falls back to a stored copy of a
-// page whose live fetch failed, which can show a removed posting as live (measured 2026-11-15, docs/ai-test-runs.md entry
-// 2026-11-15-render-vs-parallel). Never use that reader to decide whether a posting is open.
+// page whose live fetch failed, which can show a removed posting as live (measured 2026-11-15). Never use that reader to decide whether a posting is open.
 import crypto from 'node:crypto';
 import { execFile as nodeExecFile } from 'node:child_process';
 
@@ -92,7 +91,7 @@ export function parallelFreeLimited(now = Date.now()) { return now < freeLimited
 /** True while the paid path is being left alone after its own limit or empty credit. */
 export function parallelPaidLimited(now = Date.now()) { return now < paidLimitedUntil; }
 /** True while a rejected API key is being left unused. */
-export function parallelKeyRejected(now = Date.now()) { return now < keyRejectedUntil; }
+function parallelKeyRejected(now = Date.now()) { return now < keyRejectedUntil; }
 /** True only while neither path can answer: free is limited, and paid is limited, rejected or has no key. */
 export function parallelBlocked(now = Date.now()) {
   return parallelFreeLimited(now) && (parallelPaidLimited(now) || parallelKeyRejected(now) || keyMissing);
@@ -109,7 +108,7 @@ export function resetParallelLimit() { freeLimitedUntil = 0; paidLimitedUntil = 
  * True when a reply says Parallel itself is limiting: HTTP 429 or 402, or limit wording in the
  * error text. A page that fails inside a normal reply (the `errors` list) never reaches this.
  */
-export function isParallelLimitSignal({ status = 0, text = '' } = {}) {
+function isParallelLimitSignal({ status = 0, text = '' } = {}) {
   return status === 429 || status === 402 || LIMIT_WORDS.test(String(text ?? '').slice(0, 2000));
 }
 /**
@@ -322,8 +321,7 @@ const pageMs = value => { if (typeof value !== 'string' || !value.trim()) return
  * 403) often serves this reader the page anyway. A page that fails inside a successful reply
  * comes back under `errors`, not as a tool error, and is '' here too.
  * The reader only accepts a fresh read: Parallel otherwise falls back to a stored copy that can
- * show a removed posting as live (measured 2026-11-15, docs/ai-test-runs.md entry
- * 2026-11-15-render-vs-parallel). The free call cannot ask for a live fetch, so its `acquired_at` is
+ * show a removed posting as live (measured 2026-11-15). The free call cannot ask for a live fetch, so its `acquired_at` is
  * checked against PARALLEL_EXTRACT_MAX_AGE_MS. When it read nothing, or only an old copy, the page is
  * read again on the paid REST path, which does ask for one (fetch_policy, no cache fallback) and is
  * held to the same age. Never use this reader to decide whether a posting is open.

@@ -40,11 +40,8 @@ export function controlName(element) {
   return text.length > 200 ? `${text.slice(0, 199)}…` : text;
 }
 
-/**
- * Starts recording in this window. Returns a function that stops it. `nameControl(control)` names a
- * pressed control instead of the default.
- */
-export function installEventCapture(target = window, { nameControl = null } = {}) {
+/** Starts recording in this window. Returns a function that stops it. */
+export function installEventCapture(target = window) {
   if (!target || target.__interviewEventCapture) return () => {};
   const onError = event => logEvent('ERROR', event?.error || event?.message || 'error');
   const onRejection = event => logEvent('ERROR unhandled rejection:', event?.reason ?? 'unknown');
@@ -52,7 +49,7 @@ export function installEventCapture(target = window, { nameControl = null } = {}
     const control = event?.target?.closest?.('button, a, [role="button"], [role="tab"], summary');
     if (!control) return;
     let name;
-    try { name = typeof nameControl === 'function' ? nameControl(control) : controlName(control); } catch { name = '(a control)'; }
+    try { name = controlName(control); } catch { name = '(a control)'; }
     logEvent('click', `"${name}"`);
   };
   target.addEventListener('error', onError);

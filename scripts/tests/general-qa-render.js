@@ -508,7 +508,7 @@ export default [
           await act(bundle, async () => { target.dispatchEvent(over); });
           assert(body(window).includes('Drop to use these career files'), 'dragging files over the page shows the overlay');
           const drop = new window.Event('drop', { bubbles: true, cancelable: true });
-          Object.defineProperty(drop, 'dataTransfer', { value: { files: [{ name: 'scan.pdf' }, { name: 'bad.xyz' }] } });
+          Object.defineProperty(drop, 'dataTransfer', { value: { files: [{ name: 'scan.pdf' }, { name: 'bad.xyz' }], types: ['Files'] } });
           await act(bundle, async () => { target.dispatchEvent(drop); });
           await settle(bundle, 6);
           assert(!body(window).includes('Drop to use these career files'), 'the overlay goes after the drop');
@@ -558,14 +558,44 @@ export default [
           assert(general() && general().getAttribute('aria-current') === 'page', 'with no interviews General Q&A is selected');
           assert(!body(window).includes('Create an interview to get started'), 'the empty-state hint is not shown while General is selected');
           assert(!window.document.querySelector('[data-testid="general-qa-view"]').hidden, 'the General page is visible');
-          assert(window.document.querySelector('aside').textContent.includes('Interviews') && general().compareDocumentPosition(window.document.querySelector('[role="listbox"][aria-label="Interviews"]')) & 4, 'General Q&A sits above the interview list');
+          assert(window.document.querySelector('aside').textContent.includes('Interviews') && general().compareDocumentPosition(window.document.querySelector('ul[aria-label="Interviews"]')) & 4, 'General Q&A sits above the interview list');
           await act(bundle, async () => { button(window.document, 'New interview').click(); });
           await settle(bundle);
           assert(general().getAttribute('aria-current') === null && window.document.querySelector('[data-testid="general-qa-view"]').hidden, 'a new interview takes the selection, and General stays mounted but hidden');
-          assert(window.document.querySelector('[role="option"][aria-selected="true"]'), 'the interview row is selected');
+          const current = () => window.document.querySelector('ul[aria-label="Interviews"] button[aria-current="page"]');
+          assert(current()?.textContent === 'New interview', 'the interview row is selected');
+          assert(!window.document.querySelector('aside [role="listbox"], aside [role="option"]'), 'rows with their own buttons are a plain list, not a listbox');
           await act(bundle, async () => { general().click(); });
-          assert(general().getAttribute('aria-current') === 'page' && !window.document.querySelector('[role="option"][aria-selected="true"]') && saved.at(-1).selectedId === 'general-qa', 'clicking General Q&A selects it and saves the choice');
+          assert(general().getAttribute('aria-current') === 'page' && !current() && saved.at(-1).selectedId === 'general-qa', 'clicking General Q&A selects it and saves the choice');
           assert(saved.at(-1).generalCareer === null, 'generalCareer is part of the saved state');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
+    name: 'general qa render: changes made while a save is out share one following write, which carries the newest state',
+    async run() {
+      await withBundle(APP_PROBE, async (bundle, window) => {
+        const saved = []; const gates = [];
+        window.interviewAppAPI = { loadState: async () => ({ version: 1, sessions: [], selectedId: null, appliedJobsFolder: null, generalCareer: null }), saveState: next => { saved.push(next); const gate = deferred(); gates.push(gate); return gate.promise; } };
+        window.electronAPI = { loadGeneralQa: async () => loaded([]) };
+        const root = bundle.module.createRoot(window.document.getElementById('root'));
+        try {
+          await act(bundle, async () => { root.render(bundle.module.React.createElement(bundle.module.App)); });
+          await settle(bundle, 6);
+          await act(bundle, async () => { button(window.document, 'New interview').click(); });
+          await settle(bundle);
+          const name = () => window.document.querySelector('input[aria-label="Interview name"]');
+          for (const value of ['A', 'Ac', 'Acm', 'Acme']) await act(bundle, async () => { setValue(window, name(), value); });
+          assert(saved.length === 1, 'nothing else is sent while the first write is out');
+          await act(bundle, async () => { gates[0].resolve(true); });
+          await settle(bundle);
+          assert(saved.length === 2 && saved[1].sessions[0].title === 'Acme', `one more write with the newest text, got ${saved.length}`);
+          await act(bundle, async () => { gates[1].resolve(true); });
+          await act(bundle, async () => { setValue(window, name(), 'Acme 2'); });
+          await settle(bundle);
+          assert(saved.length === 3 && saved[2].sessions[0].title === 'Acme 2', 'a later change is written again');
+          await act(bundle, async () => { gates[2].resolve(true); });
         } finally { await unmount(bundle, root); }
       });
     },
@@ -806,6 +836,21 @@ export default [
     },
   },
   {
+    name: 'general qa render: dragging selected text inside an answer box is left to the box',
+    async run() {
+      await withBundle(VIEW_PROBE, async (bundle, window) => {
+        window.electronAPI = { loadGeneralQa: async () => loaded() };
+        const root = await mountView(bundle, window);
+        try {
+          const drop = new window.Event('drop', { bubbles: true, cancelable: true });
+          Object.defineProperty(drop, 'dataTransfer', { value: { types: ['text/plain'], files: [] } });
+          await act(bundle, async () => { detail(window).querySelector('textarea').dispatchEvent(drop); });
+          assert(!drop.defaultPrevented, 'a text drop must keep its native behaviour');
+        } finally { await unmount(bundle, root); }
+      });
+    },
+  },
+  {
     name: 'general qa render: text typed just before career files are read is saved once editing is back',
     async run() {
       await withBundle(VIEW_PROBE, async (bundle, window) => {
@@ -822,6 +867,10 @@ export default [
           Object.defineProperty(drop, 'dataTransfer', { value: { files: [{ name: 'scan.pdf', path: '/tmp/scan.pdf' }], types: ['Files'] } });
           await act(bundle, async () => { window.document.querySelector('[data-testid="general-qa-view"]').dispatchEvent(drop); });
           assert(detail(window).querySelector('textarea').disabled, 'the card is read only while the files are read');
+          const over = new window.Event('dragover', { bubbles: true, cancelable: true });
+          Object.defineProperty(over, 'dataTransfer', { value: { types: ['Files'] } });
+          await act(bundle, async () => { window.document.querySelector('[data-testid="general-qa-view"]').dispatchEvent(over); });
+          assert(over.defaultPrevented && !body(window).includes('Drop to use these career files'), 'a drop that would be ignored is not invited, and the file is still not opened');
           await act(bundle, () => new Promise(resolve => setTimeout(resolve, 700)));
           assert(!saves.length, 'nothing is saved while read only');
           await act(bundle, async () => { convert.resolve({ success: false }); });

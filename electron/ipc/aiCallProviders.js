@@ -30,9 +30,6 @@ const qaEntry = (stage, route = 'deepseek-flash', reasoning = 'high', why = WHY,
 
 // Model, reasoning and rationale of each routed stage; docs/ai-model-selection.md has the measurements.
 export const AI_CALL_PROVIDERS = Object.freeze({
-  'qa:qa-practice-order': qaEntry('qa-practice-order', 'deepseek-flash', 'low',
-    'The one real 26-question prompt x 2 runs, blind-judged against its ordering rules: 9 and 9 (production Opus low 8; Flash high 9 and 8; Pro low and high 8 and 9); reasoning off repeated a question once; $0.001 vs $0.014 per call.',
-    { decided: '2026-11-15' }),
   // Measured 2026-11-20 on Interview Helper's own recorded prompts (docs/ai-model-selection.md), Claude and DeepSeek
   // arms side by side, blind-judged. Each `claude` field keeps the setting the stage ran on before.
   'qa:qa-brief': qaEntry('qa-brief', 'deepseek-pro', 'low',

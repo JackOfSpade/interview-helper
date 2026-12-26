@@ -1,8 +1,7 @@
 // Build of the standalone Interview Helper app.
 //
-// It writes only to dist-interview/ and dist-electron-interview/, never to the
-// Infinite Canvas output folders, so either app can be rebuilt while the other
-// is open. Its renderer entry (interview.html) does not import the canvas.
+// It writes to dist-interview/ and dist-electron-interview/; its renderer entry
+// is interview.html.
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron'
@@ -22,7 +21,7 @@ const cjsEntry = (entry, extra = {}) => ({
 })
 
 // Records which project files this build actually read. The launcher rebuilds
-// Interview Helper only when one of them changes, not on every canvas edit.
+// Interview Helper only when one of them changes.
 const inputs = buildInputsManifest(`${ELECTRON_OUT_DIR}/build-inputs.json`, 'interview-build-inputs')
 const withInputs = entry => ({ ...entry, vite: { ...entry.vite, plugins: [inputs] } })
 
@@ -40,7 +39,7 @@ export default defineConfig({
     electron([
       withInputs({
         entry: 'electron/interviewApp/main.js',
-        // `npm run dev:interview` starts this app's main file, not package.json's.
+        // `npm run dev` starts this app's main file, not package.json's.
         onstart(options) { options.startup([`${ELECTRON_OUT_DIR}/main.cjs`, '--no-sandbox']) },
         vite: {
           // The main bundle is CommonJS with a .cjs name (package.json is "type": "module"),

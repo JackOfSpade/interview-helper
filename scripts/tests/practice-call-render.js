@@ -68,6 +68,17 @@ async function buildServerBundle() {
   return outfile;
 }
 
+// The wand types at a person's speed. Its tests run on a clock that is `speed` times fast (timers and Date.now
+// together, so every wait keeps its proportion). One wand test stays on the real clock.
+async function onFastClock(run, speed = 8) {
+  const { setTimeout: realTimeout } = globalThis;
+  const realNow = Date.now;
+  const began = realNow();
+  globalThis.setTimeout = (callback, ms = 0, ...args) => realTimeout(callback, ms / speed, ...args);
+  Date.now = () => began + (realNow() - began) * speed;
+  try { return await run(); } finally { globalThis.setTimeout = realTimeout; Date.now = realNow; }
+}
+
 const PERSONA = { name: 'Dana Whitfield', role: 'Hiring manager', team: 'Growth' };
 
 const IN_CALL_STATE = {
@@ -731,7 +742,7 @@ export default [
         for (const markup of [soft, loud]) assert(markup.includes('data-self-speaking="true"') && markup.includes('outline-[#8ab4f8]') && markup.includes(' speaking</span>'), 'a steady ring while speaking');
         const spread = markup => Number(/box-shadow:0 0 0 (\d+)px/.exec(markup)?.[1]);
         assert(spread(loud) > spread(soft), `the glow grows with the level (${spread(soft)} -> ${spread(loud)})`);
-        assert(!loud.includes('pc-ring') && !loud.includes('pc-bars') && !loud.includes('pc-breathe'), 'no timed animation on the candidate tile');
+        assert(!loud.includes('pc-bars') && !loud.includes('pc-breathe'), 'no timed animation on the candidate tile');
         const chip = render({ candidateSpeaking: true, level: 0.1, screen: { title: 'Q', content: 'Body', speakerId: 'A' } });
         assert(/data-chip="you" data-self-speaking="true"/.test(chip), 'the presenting bar chip rings too');
       } finally { await bundle.dispose(); }
@@ -844,7 +855,7 @@ export default [
         for (const [label, state] of [['left', { phase: 'ended', elapsedMs: 5_000 }], ['choosing', { phase: 'ended', feedbackChoice: 'pending', elapsedMs: 5_000 }], ['analysing', { phase: 'analyzing', analysisStage: 'review', elapsedMs: 5_000 }]]) {
           const markup = renderToStaticMarkup(React.createElement(EndedScreen, { state: { ...state, persona: PERSONA } }));
           assert(!markup.includes(PERSONA.name) && !markup.includes('Interviewer:'), `the ${label} screen does not name the interviewer`);
-          assert(!markup.includes('data-avatar') && !markup.includes('pc-ring'), `the ${label} screen has no interviewer avatar`);
+          assert(!markup.includes('data-avatar'), `the ${label} screen has no interviewer avatar`);
         }
         // No screen of the call window calls it practice, before or after the call.
         const { ConsentScreen, DownloadingScreen, PrecheckScreen, MissedCall, OutgoingCall, ErrorScreen } = bundle.module;
@@ -1641,102 +1652,104 @@ export default [
   {
     name: 'practice call render: with the pad open the wand says each step, types its code after the line is heard, gives way mid-piece when an interviewer speaks, and starts afresh when pressed again',
     async run() {
-      const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
-      await withDom(async window => {
-        const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
-        try {
-          const sent = [];
-          const padUpdates = [];
-          let pushState = null;
-          let chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
-          let floor = null;
-          let voicing = false;
-          const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor, candidateVoicing: voicing, paused: false, pad: { open: true, lang: 'python', text: '' } });
-          window.practiceCallAPI = {
-            getState: async () => current(),
-            onState: listener => { pushState = listener; return () => {}; },
-            onEvent: () => () => {},
-            // As the service does, the new state is also published, a moment after the send returns.
-            sendChat: async (text, options) => { sent.push({ text, options }); chat = [...chat, { id: `m${sent.length}`, from: 'candidate', text, atMs: 2000, voice: 'waiting' }]; setTimeout(() => pushState?.(current()), 0); return current(); },
-            updatePad: async text => { padUpdates.push(text); return current(); },
-            setTyping: async () => {},
-            draftAnswer: async () => ({ steps: [
-              { say: 'I will start with the signature.', code: 'def f():\n' },
-              { say: 'Then return one.', code: 'def f():\n    return 1\n' },
-              { say: 'I think that is it.', code: null },
-            ] }),
-          };
-          const root = bundle.module.createRoot(window.document.getElementById('root'));
-          const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
-          const byLabel = label => window.document.querySelector(`[aria-label="${label}"]`);
-          const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
-          const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
-          const heard = async id => { chat = chat.map(item => (item.id === id ? { ...item, voice: 'heard' } : item)); await act(() => pushState?.(current())); };
-          const until = async (check, label) => { for (let i = 0; i < 1000; i += 1) { if (check()) return; await settle(10); } strict.fail(`timed out: ${label} sent=${sent.length} pad=${JSON.stringify(pad())} chat=${JSON.stringify(chat.map(c => c.voice))}`); };
-          const wand = () => byLabel('Suggest a reply');
+      await onFastClock(async () => {
+        const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
+        await withDom(async window => {
+          const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
           try {
-            await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
-            await act(() => byLabel('Suggest a reply').click());
-            await until(() => sent.length === 1, 'first line sent');
-            strict.equal(sent[0].text, 'I will start with the signature.');
-            strict.equal(sent[0].options.generated, true);
-            await settle(300);
-            strict.equal(pad(), '', 'nothing is typed before the line has been heard');
-            await heard('m1');
-            await until(() => pad().length > 0, 'typing starts');
-            assert(wand() && wand().disabled === false && !wand().querySelector('[data-testid="suggest-loading"]'), 'while it types the wand is still the wand, ready to press');
-            await until(() => pad() === 'def f():\n', 'first piece typed');
-            await until(() => sent.length === 2, 'second line after the typing');
-            await heard('m2');
-            await until(() => pad() === 'def f():\n    return 1\n', 'second piece typed key by key onto the first');
-            await until(() => padUpdates.at(-1) === 'def f():\n    return 1\n', 'the typing reaches the call as pad edits');
-            await until(() => sent.length === 3, 'the closing line');
-            await heard('m3');
-            await settle(50);
-            // An interviewer who starts speaking while it types: after the reaction time it finishes the word it is on
-            // and stops there, mid-piece. What it typed stays.
-            const base = 'def f():\n    return 1\n';
-            const long = `${base}\n# ${'word '.repeat(60)}\n`;
-            window.practiceCallAPI.draftAnswer = async () => ({ steps: [{ say: 'A long comment.', code: long }, { say: 'Done.', code: null }] });
-            await act(() => wand().click());
-            await until(() => sent.length === 4, 'line sent');
-            await heard('m4');
-            await until(() => pad().length > base.length + 20, 'typing the comment');
-            floor = { n: 1, yieldMs: 150, speakerId: 'A' };
-            await act(() => pushState?.(current()));
-            await settle(2000); // the word it is on takes about a second at a person's speed
-            const gaveWayAt = pad();
-            await settle(300);
-            strict.equal(pad(), gaveWayAt, 'nothing more is typed once it has given way');
-            assert(gaveWayAt.length < long.length, 'stopped part-way through the piece');
-            assert(/(?:word|[\s.,;:()[\]{}#])$/u.test(gaveWayAt), `stopped at the end of a word, never inside one: ${JSON.stringify(gaveWayAt.slice(-12))}`);
-            strict.equal(sent.length, 4, 'and says nothing more');
-            // Pressed while its line is being said: nothing happens, and the line and its run go on.
-            let ignored = 0;
-            window.practiceCallAPI.draftAnswer = async () => { ignored += 1; return { text: 'Never.' }; };
-            voicing = true;
-            await act(() => pushState?.(current()));
-            await act(() => wand().click());
-            await settle(50);
-            strict.equal(ignored, 0, 'no draft while the AI voice is speaking');
-            strict.equal(sent.length, 4);
-            voicing = false;
-            await act(() => pushState?.(current()));
-            // Pressed again while it works: that run ends and a fresh draft starts from the pad as it stands.
-            let drafts = 0;
-            window.practiceCallAPI.draftAnswer = async () => { drafts += 1; return { steps: [{ say: `Another go ${drafts}.`, code: `${gaveWayAt}${'z'.repeat(150)}\n` }] }; };
-            await act(() => wand().click());
-            await until(() => sent.length === 5, 'a fresh line');
-            await heard('m5');
-            await until(() => pad().length > gaveWayAt.length + 5, 'typing again');
-            await act(() => wand().click());
-            await until(() => drafts === 2, 'pressed mid-work: a fresh draft');
-            const cutAt = pad();
-            await settle(300);
-            assert(pad() === cutAt || sent.length === 6, 'the earlier run stopped typing');
-            assert(cutAt.startsWith(gaveWayAt), 'the code typed so far stays in the pad');
-          } finally { await act(() => root.unmount()); }
-        } finally { await bundle.dispose(); }
+            const sent = [];
+            const padUpdates = [];
+            let pushState = null;
+            let chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
+            let floor = null;
+            let voicing = false;
+            const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor, candidateVoicing: voicing, paused: false, pad: { open: true, lang: 'python', text: '' } });
+            window.practiceCallAPI = {
+              getState: async () => current(),
+              onState: listener => { pushState = listener; return () => {}; },
+              onEvent: () => () => {},
+              // As the service does, the new state is also published, a moment after the send returns.
+              sendChat: async (text, options) => { sent.push({ text, options }); chat = [...chat, { id: `m${sent.length}`, from: 'candidate', text, atMs: 2000, voice: 'waiting' }]; setTimeout(() => pushState?.(current()), 0); return current(); },
+              updatePad: async text => { padUpdates.push(text); return current(); },
+              setTyping: async () => {},
+              draftAnswer: async () => ({ steps: [
+                { say: 'I will start with the signature.', code: 'def f():\n' },
+                { say: 'Then return one.', code: 'def f():\n    return 1\n' },
+                { say: 'I think that is it.', code: null },
+              ] }),
+            };
+            const root = bundle.module.createRoot(window.document.getElementById('root'));
+            const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
+            const byLabel = label => window.document.querySelector(`[aria-label="${label}"]`);
+            const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
+            const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
+            const heard = async id => { chat = chat.map(item => (item.id === id ? { ...item, voice: 'heard' } : item)); await act(() => pushState?.(current())); };
+            const until = async (check, label) => { for (let i = 0; i < 1000; i += 1) { if (check()) return; await settle(10); } strict.fail(`timed out: ${label} sent=${sent.length} pad=${JSON.stringify(pad())} chat=${JSON.stringify(chat.map(c => c.voice))}`); };
+            const wand = () => byLabel('Suggest a reply');
+            try {
+              await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
+              await act(() => byLabel('Suggest a reply').click());
+              await until(() => sent.length === 1, 'first line sent');
+              strict.equal(sent[0].text, 'I will start with the signature.');
+              strict.equal(sent[0].options.generated, true);
+              await settle(300);
+              strict.equal(pad(), '', 'nothing is typed before the line has been heard');
+              await heard('m1');
+              await until(() => pad().length > 0, 'typing starts');
+              assert(wand() && wand().disabled === false && !wand().querySelector('[data-testid="suggest-loading"]'), 'while it types the wand is still the wand, ready to press');
+              await until(() => pad() === 'def f():\n', 'first piece typed');
+              await until(() => sent.length === 2, 'second line after the typing');
+              await heard('m2');
+              await until(() => pad() === 'def f():\n    return 1\n', 'second piece typed key by key onto the first');
+              await until(() => padUpdates.at(-1) === 'def f():\n    return 1\n', 'the typing reaches the call as pad edits');
+              await until(() => sent.length === 3, 'the closing line');
+              await heard('m3');
+              await settle(50);
+              // An interviewer who starts speaking while it types: after the reaction time it finishes the word it is on
+              // and stops there, mid-piece. What it typed stays.
+              const base = 'def f():\n    return 1\n';
+              const long = `${base}\n# ${'word '.repeat(60)}\n`;
+              window.practiceCallAPI.draftAnswer = async () => ({ steps: [{ say: 'A long comment.', code: long }, { say: 'Done.', code: null }] });
+              await act(() => wand().click());
+              await until(() => sent.length === 4, 'line sent');
+              await heard('m4');
+              await until(() => pad().length > base.length + 20, 'typing the comment');
+              floor = { n: 1, yieldMs: 150, speakerId: 'A' };
+              await act(() => pushState?.(current()));
+              await settle(2000); // the word it is on takes about a second at a person's speed
+              const gaveWayAt = pad();
+              await settle(300);
+              strict.equal(pad(), gaveWayAt, 'nothing more is typed once it has given way');
+              assert(gaveWayAt.length < long.length, 'stopped part-way through the piece');
+              assert(/(?:word|[\s.,;:()[\]{}#])$/u.test(gaveWayAt), `stopped at the end of a word, never inside one: ${JSON.stringify(gaveWayAt.slice(-12))}`);
+              strict.equal(sent.length, 4, 'and says nothing more');
+              // Pressed while its line is being said: nothing happens, and the line and its run go on.
+              let ignored = 0;
+              window.practiceCallAPI.draftAnswer = async () => { ignored += 1; return { text: 'Never.' }; };
+              voicing = true;
+              await act(() => pushState?.(current()));
+              await act(() => wand().click());
+              await settle(50);
+              strict.equal(ignored, 0, 'no draft while the AI voice is speaking');
+              strict.equal(sent.length, 4);
+              voicing = false;
+              await act(() => pushState?.(current()));
+              // Pressed again while it works: that run ends and a fresh draft starts from the pad as it stands.
+              let drafts = 0;
+              window.practiceCallAPI.draftAnswer = async () => { drafts += 1; return { steps: [{ say: `Another go ${drafts}.`, code: `${gaveWayAt}${'z'.repeat(150)}\n` }] }; };
+              await act(() => wand().click());
+              await until(() => sent.length === 5, 'a fresh line');
+              await heard('m5');
+              await until(() => pad().length > gaveWayAt.length + 5, 'typing again');
+              await act(() => wand().click());
+              await until(() => drafts === 2, 'pressed mid-work: a fresh draft');
+              const cutAt = pad();
+              await settle(300);
+              assert(pad() === cutAt || sent.length === 6, 'the earlier run stopped typing');
+              assert(cutAt.startsWith(gaveWayAt), 'the code typed so far stays in the pad');
+            } finally { await act(() => root.unmount()); }
+          } finally { await bundle.dispose(); }
+        });
       });
     },
   },
@@ -1852,118 +1865,122 @@ export default [
   {
     name: 'practice call render: a step explained after its code is typed in silence first, its line is sent only once the piece is in the pad, and a step explained during is paced to its line',
     async run() {
-      const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
-      await withDom(async window => {
-        const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
-        try {
-          const sent = [];
-          const logged = [];
-          let pushState = null;
-          let chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
-          const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor: null, paused: false, pad: { open: true, lang: 'python', text: '' } });
-          const first = 'x = 1\n';
-          const second = `${first}y = 2\n`;
-          const padAtSend = [];
-          let padSent = ''; // the pad as the interviewers have it
-          const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
-          window.practiceCallAPI = {
-            getState: async () => current(),
-            onState: listener => { pushState = listener; return () => {}; },
-            onEvent: () => () => {},
-            sendChat: async (text, options) => { padAtSend.push(padSent); sent.push({ text, options }); chat = [...chat, { id: `m${sent.length}`, from: 'candidate', text, atMs: 2000, voice: 'waiting' }]; setTimeout(() => pushState?.(current()), 0); return current(); },
-            updatePad: async text => { padSent = text; return current(); },
-            setTyping: async () => {},
-            logEvent: async line => { logged.push(line); },
-            draftAnswer: async () => ({ steps: [{ say: 'That is the first value set.', code: first, order: 'after' }, { say: 'And the second goes in beside it now.', code: second, order: 'during' }] }),
-          };
-          const root = bundle.module.createRoot(window.document.getElementById('root'));
-          const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
-          const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
-          const voice = async (id, value) => { chat = chat.map(item => (item.id === id ? { ...item, voice: value } : item)); await act(() => pushState?.(current())); };
-          const until = async (check, label) => { for (let i = 0; i < 600; i += 1) { if (check()) return; await settle(10); } strict.fail(`timed out: ${label} pad=${JSON.stringify(pad())}`); };
-          const work = () => logged.filter(line => /\] work /u.test(line)).map(line => line.replace(/^\[[^\]]*\] work /u, ''));
+      await onFastClock(async () => {
+        const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
+        await withDom(async window => {
+          const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
           try {
-            await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
-            await act(() => window.document.querySelector('[aria-label="Suggest a reply"]').click());
-            await until(() => sent.length === 1, 'the line that looks back');
-            strict.equal(padAtSend[0], first, 'explained after: the whole piece was in the pad before its line was sent');
-            await voice('m1', 'heard');
-            await until(() => sent.length === 2, 'the next step waits for that line to be heard');
-            strict.equal(padAtSend[1], first, 'explained during: nothing of the piece is typed before its line is sent');
-            await settle(60);
-            strict.equal(pad(), first, 'and the hands wait for the voice to start');
-            await voice('m2', 'playing');
-            await until(() => pad() === second, 'typed while the line plays');
-            await voice('m2', 'heard');
-            await until(() => work().some(line => line.startsWith('run end')), 'run ends');
-            const lines = work();
-            const at = pattern => lines.findIndex(line => pattern.test(line));
-            assert(at(/^step 1\/2 begin explain=after /u) >= 0 && at(/^step 2\/2 begin explain=during .*paced x\d\.\d\d to the line$/u) >= 0, lines.join('\n'));
-            assert(at(/^step 1\/2 type end after \d+ms completed$/u) < at(/^step 1\/2 line heard /u), `typed, then said: ${lines.join(' | ')}`);
-            assert(at(/^step 1\/2 line heard /u) < at(/^step 2\/2 begin /u), 'a step starts only when the one before is typed and heard');
-            strict.equal(lines.at(-1), 'run end: all steps done');
-          } finally { await act(() => root.unmount()); }
-        } finally { await bundle.dispose(); }
+            const sent = [];
+            const logged = [];
+            let pushState = null;
+            let chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
+            const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor: null, paused: false, pad: { open: true, lang: 'python', text: '' } });
+            const first = 'x = 1\n';
+            const second = `${first}y = 2\n`;
+            const padAtSend = [];
+            let padSent = ''; // the pad as the interviewers have it
+            const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
+            window.practiceCallAPI = {
+              getState: async () => current(),
+              onState: listener => { pushState = listener; return () => {}; },
+              onEvent: () => () => {},
+              sendChat: async (text, options) => { padAtSend.push(padSent); sent.push({ text, options }); chat = [...chat, { id: `m${sent.length}`, from: 'candidate', text, atMs: 2000, voice: 'waiting' }]; setTimeout(() => pushState?.(current()), 0); return current(); },
+              updatePad: async text => { padSent = text; return current(); },
+              setTyping: async () => {},
+              logEvent: async line => { logged.push(line); },
+              draftAnswer: async () => ({ steps: [{ say: 'That is the first value set.', code: first, order: 'after' }, { say: 'And the second goes in beside it now.', code: second, order: 'during' }] }),
+            };
+            const root = bundle.module.createRoot(window.document.getElementById('root'));
+            const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
+            const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
+            const voice = async (id, value) => { chat = chat.map(item => (item.id === id ? { ...item, voice: value } : item)); await act(() => pushState?.(current())); };
+            const until = async (check, label) => { for (let i = 0; i < 600; i += 1) { if (check()) return; await settle(10); } strict.fail(`timed out: ${label} pad=${JSON.stringify(pad())}`); };
+            const work = () => logged.filter(line => /\] work /u.test(line)).map(line => line.replace(/^\[[^\]]*\] work /u, ''));
+            try {
+              await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
+              await act(() => window.document.querySelector('[aria-label="Suggest a reply"]').click());
+              await until(() => sent.length === 1, 'the line that looks back');
+              strict.equal(padAtSend[0], first, 'explained after: the whole piece was in the pad before its line was sent');
+              await voice('m1', 'heard');
+              await until(() => sent.length === 2, 'the next step waits for that line to be heard');
+              strict.equal(padAtSend[1], first, 'explained during: nothing of the piece is typed before its line is sent');
+              await settle(60);
+              strict.equal(pad(), first, 'and the hands wait for the voice to start');
+              await voice('m2', 'playing');
+              await until(() => pad() === second, 'typed while the line plays');
+              await voice('m2', 'heard');
+              await until(() => work().some(line => line.startsWith('run end')), 'run ends');
+              const lines = work();
+              const at = pattern => lines.findIndex(line => pattern.test(line));
+              assert(at(/^step 1\/2 begin explain=after /u) >= 0 && at(/^step 2\/2 begin explain=during .*paced x\d\.\d\d to the line$/u) >= 0, lines.join('\n'));
+              assert(at(/^step 1\/2 type end after \d+ms completed$/u) < at(/^step 1\/2 line heard /u), `typed, then said: ${lines.join(' | ')}`);
+              assert(at(/^step 1\/2 line heard /u) < at(/^step 2\/2 begin /u), 'a step starts only when the one before is typed and heard');
+              strict.equal(lines.at(-1), 'run end: all steps done');
+            } finally { await act(() => root.unmount()); }
+          } finally { await bundle.dispose(); }
+        });
       });
     },
   },
   {
     name: 'practice call render: the wand logs each step (sizes, timings, why a run stops) and sends the pad while it types and the moment typing ends',
     async run() {
-      const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
-      await withDom(async window => {
-        const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
-        try {
-          const sent = [];
-          const padUpdates = [];
-          const logged = [];
-          let pushState = null;
-          let chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
-          const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor: null, paused: false, pad: { open: true, lang: 'python', text: '' } });
-          const code = `x = ${'1 + '.repeat(5)}1\n`;
-          let plan = [{ say: 'First piece.', code, together: false }, { say: 'Second piece.', code: `${code}y = 2\n`, together: false }];
-          window.practiceCallAPI = {
-            getState: async () => current(),
-            onState: listener => { pushState = listener; return () => {}; },
-            onEvent: () => () => {},
-            sendChat: async (text, options) => { sent.push({ text, options }); chat = [...chat, { id: `m${sent.length}`, from: 'candidate', text, atMs: 2000, voice: 'waiting' }]; setTimeout(() => pushState?.(current()), 0); return current(); },
-            updatePad: async text => { padUpdates.push(text); return current(); },
-            setTyping: async () => {},
-            logEvent: async line => { logged.push(line); },
-            draftAnswer: async () => ({ steps: plan }),
-          };
-          const root = bundle.module.createRoot(window.document.getElementById('root'));
-          const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
-          const byLabel = label => window.document.querySelector(`[aria-label="${label}"]`);
-          const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
-          const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
-          const voice = async (id, value) => { chat = chat.map(item => (item.id === id ? { ...item, voice: value } : item)); await act(() => pushState?.(current())); };
-          const until = async (check, label) => { for (let i = 0; i < 1500; i += 1) { if (check()) return; await settle(10); } strict.fail(`timed out: ${label} pad=${JSON.stringify(pad())}`); };
-          const work = () => logged.filter(line => /\] work /u.test(line)).map(line => line.replace(/^\[[^\]]*\] work /u, ''));
+      await onFastClock(async () => {
+        const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
+        await withDom(async window => {
+          const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
           try {
-            await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
-            await act(() => byLabel('Suggest a reply').click());
-            await until(() => sent.length === 1, 'first line');
-            await voice('m1', 'heard');
-            await until(() => pad().length > 5, 'typing');
-            // While it types, the pad goes out about once a second, not only after the debounce that never fires mid-typing.
-            await until(() => padUpdates.length > 0 && padUpdates.at(-1).length < code.length, 'an update before the piece is finished');
-            await until(() => pad() === code, 'first piece typed');
-            // The last keys of the piece are in the update at once, with no wait for the debounce.
-            strict.equal(padUpdates.at(-1), code, 'the pad is sent when typing ends');
-            await until(() => sent.length === 2, 'second line');
-            await voice('m2', 'failed');
-            await until(() => work().some(line => line.startsWith('run end')), 'run ends');
-            const lines = work();
-            assert(lines.includes('run begin 2 steps'), lines.join('\n'));
-            assert(lines.some(line => /^step 1\/2 begin explain=before say 12 chars code \+\d+\/-0 chars, estimated typing \d+ms$/u.test(line)), lines.join('\n'));
-            assert(lines.some(line => /^step 1\/2 type start$/u.test(line)) && lines.some(line => /^step 1\/2 type end after \d+ms completed$/u.test(line)), lines.join('\n'));
-            assert(lines.some(line => /^step 1\/2 line heard after \d+ms completed$/u.test(line)), lines.join('\n'));
-            assert(lines.some(line => /^step 2\/2 line heard after \d+ms not completed \(voice failed\)$/u.test(line)), lines.join('\n'));
-            assert(lines.at(-1).startsWith('run end: step 2/2 line not completed'), `the reason a run stops is logged: ${lines.at(-1)}`);
-            assert(logged.every(line => line.length < 600), 'each line fits the bridge cap');
-          } finally { await act(() => root.unmount()); }
-        } finally { await bundle.dispose(); }
+            const sent = [];
+            const padUpdates = [];
+            const logged = [];
+            let pushState = null;
+            let chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
+            const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor: null, paused: false, pad: { open: true, lang: 'python', text: '' } });
+            const code = `x = ${'1 + '.repeat(5)}1\n`;
+            let plan = [{ say: 'First piece.', code, together: false }, { say: 'Second piece.', code: `${code}y = 2\n`, together: false }];
+            window.practiceCallAPI = {
+              getState: async () => current(),
+              onState: listener => { pushState = listener; return () => {}; },
+              onEvent: () => () => {},
+              sendChat: async (text, options) => { sent.push({ text, options }); chat = [...chat, { id: `m${sent.length}`, from: 'candidate', text, atMs: 2000, voice: 'waiting' }]; setTimeout(() => pushState?.(current()), 0); return current(); },
+              updatePad: async text => { padUpdates.push(text); return current(); },
+              setTyping: async () => {},
+              logEvent: async line => { logged.push(line); },
+              draftAnswer: async () => ({ steps: plan }),
+            };
+            const root = bundle.module.createRoot(window.document.getElementById('root'));
+            const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
+            const byLabel = label => window.document.querySelector(`[aria-label="${label}"]`);
+            const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
+            const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
+            const voice = async (id, value) => { chat = chat.map(item => (item.id === id ? { ...item, voice: value } : item)); await act(() => pushState?.(current())); };
+            const until = async (check, label) => { for (let i = 0; i < 1500; i += 1) { if (check()) return; await settle(10); } strict.fail(`timed out: ${label} pad=${JSON.stringify(pad())}`); };
+            const work = () => logged.filter(line => /\] work /u.test(line)).map(line => line.replace(/^\[[^\]]*\] work /u, ''));
+            try {
+              await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
+              await act(() => byLabel('Suggest a reply').click());
+              await until(() => sent.length === 1, 'first line');
+              await voice('m1', 'heard');
+              await until(() => pad().length > 5, 'typing');
+              // While it types, the pad goes out about once a second, not only after the debounce that never fires mid-typing.
+              await until(() => padUpdates.length > 0 && padUpdates.at(-1).length < code.length, 'an update before the piece is finished');
+              await until(() => pad() === code, 'first piece typed');
+              // The last keys of the piece are in the update at once, with no wait for the debounce.
+              strict.equal(padUpdates.at(-1), code, 'the pad is sent when typing ends');
+              await until(() => sent.length === 2, 'second line');
+              await voice('m2', 'failed');
+              await until(() => work().some(line => line.startsWith('run end')), 'run ends');
+              const lines = work();
+              assert(lines.includes('run begin 2 steps'), lines.join('\n'));
+              assert(lines.some(line => /^step 1\/2 begin explain=before say 12 chars code \+\d+\/-0 chars, estimated typing \d+ms$/u.test(line)), lines.join('\n'));
+              assert(lines.some(line => /^step 1\/2 type start$/u.test(line)) && lines.some(line => /^step 1\/2 type end after \d+ms completed$/u.test(line)), lines.join('\n'));
+              assert(lines.some(line => /^step 1\/2 line heard after \d+ms completed$/u.test(line)), lines.join('\n'));
+              assert(lines.some(line => /^step 2\/2 line heard after \d+ms not completed \(voice failed\)$/u.test(line)), lines.join('\n'));
+              assert(lines.at(-1).startsWith('run end: step 2/2 line not completed'), `the reason a run stops is logged: ${lines.at(-1)}`);
+              assert(logged.every(line => line.length < 600), 'each line fits the bridge cap');
+            } finally { await act(() => root.unmount()); }
+          } finally { await bundle.dispose(); }
+        });
       });
     },
   },
@@ -2017,6 +2034,46 @@ export default [
             strict.equal(sent.length, 1, 'nothing more is said');
           } finally { await act(() => root.unmount()); }
         } finally { await bundle.dispose(); }
+      });
+    },
+  },
+  {
+    name: 'practice call render: a double press of the wand while it types starts one new draft, not two',
+    async run() {
+      await onFastClock(async () => {
+        const { bundleComponent, withDom } = await import('./fixtures/practice-connector/mountComponent.js');
+        await withDom(async window => {
+          const bundle = await bundleComponent(path.resolve('src/practice-call/PracticeCallApp.jsx'), {});
+          try {
+            let drafts = 0;
+            const chat = [{ from: 'interviewer', text: 'Write it in the pad.', atMs: 1000 }];
+            const current = () => ({ phase: 'in-call', persona: PERSONA, chat, floor: null, paused: false, pad: { open: true, lang: 'python', text: '' } });
+            window.practiceCallAPI = {
+              getState: async () => current(),
+              onState: () => () => {},
+              onEvent: () => () => {},
+              sendChat: async () => current(),
+              updatePad: async () => current(),
+              setTyping: async () => {},
+              // The first press gets code to type; a later draft is left pending.
+              draftAnswer: () => { drafts += 1; return drafts === 1 ? Promise.resolve({ steps: [{ say: '', code: `# ${'word '.repeat(40)}\n` }] }) : new Promise(() => {}); },
+            };
+            const root = bundle.module.createRoot(window.document.getElementById('root'));
+            const act = fn => bundle.module.act(async () => { await fn(); await Promise.resolve(); await Promise.resolve(); });
+            const settle = (ms = 5) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
+            const wand = () => window.document.querySelector('[aria-label="Suggest a reply"]');
+            const pad = () => window.document.querySelector('textarea[aria-label="Code"]').value;
+            try {
+              await act(() => root.render(bundle.module.React.createElement(bundle.module.PracticeCallApp)));
+              await act(() => wand().click());
+              for (let i = 0; i < 300 && !pad(); i += 1) await settle(10);
+              assert(pad().length > 0, 'the wand is typing');
+              await act(() => { wand().click(); wand().click(); });
+              await settle(800);
+              strict.equal(drafts, 2, 'the second press of a double press is ignored');
+            } finally { await act(() => root.unmount()); }
+          } finally { await bundle.dispose(); }
+        });
       });
     },
   },
@@ -2141,7 +2198,10 @@ export default [
             await act(() => byLabel('Delete recording').click());
             assert(window.document.querySelector('[role="alertdialog"]'), 'the first delete click must open the confirm step');
             assert(deletedCalls.length === 0, 'nothing is deleted before the user confirms');
+            let pauses = 0;
+            window.document.querySelector('audio').pause = () => { pauses += 1; };
             await act(() => byLabel('Confirm delete recording').click());
+            assert(pauses === 1, 'a recording being played is stopped: removing its source alone leaves it playing');
             assert(deletedCalls.length === 1, 'confirming must call deleteRecording');
             assert(!window.document.querySelector('audio')?.hasAttribute('src'), 'the audio source is removed after the delete');
             assert(byLabel('Recording unavailable')?.textContent.includes('Recording deleted'), 'the replay must say the recording was deleted');

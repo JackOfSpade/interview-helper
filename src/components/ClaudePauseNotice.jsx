@@ -1,22 +1,22 @@
 import React, { useSyncExternalStore } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useClaudeTaskStatus } from '../hooks/useClaudeTaskStatus';
-import { claudePauseNotice, claudeUsageLimitNotice, searchLimitNotice } from '../utils/claudeTaskPause';
+import { claudeUsageLimitNotice, searchLimitNotice } from '../utils/claudeTaskPause';
 import { getClaudeTaskActivity, subscribeClaudeTaskActivity } from '../utils/claudeTaskActivityStore';
 import { useClaudeAccountAddFlow } from '../utils/claudeAccountsActions';
 
-// A short line above the page while Claude is held up by a usage limit, a sign-in
-// problem, or Parallel Search with neither its free nor its paid path usable. Work
+// A short line above the page while Claude is held up by a usage limit, or Parallel
+// Search needs attention. Work
 // held by a Claude limit resumes by itself; when every signed-in account is limited
 // the user can add another one right here. Resume also clears both Parallel limits,
 // so research started again goes ahead at once, free first.
 export function ClaudePauseNotice({ className = '' }) {
   const status = useClaudeTaskStatus({ poll: true });
   const { usageLimit, claudeAccounts } = useSyncExternalStore(subscribeClaudeTaskActivity, getClaudeTaskActivity, getClaudeTaskActivity);
-  const notice = claudeUsageLimitNotice(usageLimit, claudeAccounts) || claudePauseNotice(status) || searchLimitNotice(status);
+  const notice = claudeUsageLimitNotice(usageLimit, claudeAccounts) || searchLimitNotice(status);
   const { pending, message, addAccount, cancelLogin } = useClaudeAccountAddFlow();
-  // Resume clears a Claude limit, both Parallel Search limits and a DeepSeek credit pause.
-  const canResume = Boolean(usageLimit) || status?.searchPaused === true || status?.pauseCode === 'PARALLEL_SEARCH_EXHAUSTED' || status?.pauseCode === 'OFFLOAD_CREDIT_EXHAUSTED';
+  // Resume clears a Claude limit and both Parallel Search limits.
+  const canResume = Boolean(usageLimit) || status?.searchPaused === true;
   if (!notice) return null;
   return (
     <div

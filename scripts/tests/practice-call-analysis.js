@@ -236,7 +236,8 @@ export default [
   { name: 'practice call analysis: the review schema and anchors are checked, and the prompt carries no numbers of its own', async run() {
     assert.deepEqual(REVIEW_SCHEMA.required, ['feedback', 'chapters', 'moments']);
     assert.equal(REVIEW_SCHEMA.additionalProperties, false);
-    assert.deepEqual(REVIEW_SCHEMA.properties.feedback.required, ['overall', 'planned', 'priorities'], 'session is not demanded of the reviewer');
+    assert.deepEqual(REVIEW_SCHEMA.properties.feedback.required, ['overall', 'planned', 'priorities'], 'what the reviewer must send');
+    assert.ok(!('session' in REVIEW_SCHEMA.properties.feedback.properties), 'no session code is offered to the reviewer');
     assert.equal(REVIEW_SCHEMA.properties.chapters.items.properties.questionTurnIndex.type, 'integer');
     assert.deepEqual(REVIEW_SCHEMA.properties.moments.items.properties.kind.enum, ['moment', 'filler']);
     assert.ok(REVIEW_SCHEMA.properties.feedback.properties.delivery, 'the review writes the delivery section');

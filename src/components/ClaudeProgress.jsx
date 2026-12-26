@@ -66,7 +66,7 @@ function presentView(view, now) {
   return {
     kind: view.kind, tone: view.tone, contextLabel: view.contextLabel, headline: view.headline, detail: view.detail,
     summary: view.summary, steps: view.steps, now, stale: lines.stale,
-    timeLines: [lines.next, lines.total, lines.elapsed, lines.heard].filter(Boolean),
+    timeLines: [lines.total, lines.elapsed, lines.heard].filter(Boolean),
   };
 }
 

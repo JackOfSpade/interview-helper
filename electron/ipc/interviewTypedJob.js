@@ -401,7 +401,7 @@ export async function resolveTypedJob({ text, callText, readPage, signal, onStat
   };
 }
 
-// ---- reading a page: plain fetch, then rendered page, then the reader ----
+// ---- reading a page: plain fetch, then the reader ----
 
 // The three removals below walk the page once. As single regular expressions each unclosed
 // "<" scanned to the end of the page again, so a broken or hostile page froze the app.
@@ -488,8 +488,8 @@ function pageParts(value) {
   return { text: '', finalUrl, status, html: false };
 }
 
-export function composeReadPage({ fetchPage, renderPage, readerPage, minChars = TYPED_JOB_MIN_PAGE_CHARS } = {}) {
-  const sources = [fetchPage, renderPage, readerPage].filter(fn => typeof fn === 'function');
+export function composeReadPage({ fetchPage, readerPage, minChars = TYPED_JOB_MIN_PAGE_CHARS } = {}) {
+  const sources = [fetchPage, readerPage].filter(fn => typeof fn === 'function');
   return async function readPage(url, { signal } = {}) {
     let best = { ok: false, text: '', finalUrl: '', status: 0 };
     const publicHost = isPublicHostName(url);

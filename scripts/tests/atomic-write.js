@@ -39,10 +39,8 @@ export default [{
       const target = path.join(dir, 'a.json');
       const temp = path.join(dir, 'a.json.tmp');
       fs.writeFileSync(target, 'keep');
-      for (const syncFile of [false, true]) {
-        fs.writeFileSync(temp, 'planted');
-        await assert.rejects(atomicWriteFile(target, 'new', { tempPath: temp, syncFile }), { code: 'EEXIST' });
-      }
+      fs.writeFileSync(temp, 'planted');
+      await assert.rejects(atomicWriteFile(target, 'new', { tempPath: temp }), { code: 'EEXIST' });
       assert.equal(fs.readFileSync(target, 'utf8'), 'keep');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   },
@@ -74,61 +72,5 @@ export default [{
       fs: fake, mkdir: true, encoding: null, flag: null, tempPath: '/virtual/state.json.tmp', cleanup: false,
     }), /rename failed/);
     assert.deepEqual(calls, ['mkdir', ['writeFile', '/virtual/state.json.tmp', 'data', { mode: 0o600 }], 'rename']);
-  },
-}, {
-  name: 'atomic write honours an abort signal before the rename and removes the temp file',
-  async run() {
-    const dir = scratch();
-    try {
-      const target = path.join(dir, 'a.json');
-      fs.writeFileSync(target, 'old');
-      const controller = new AbortController();
-      controller.abort();
-      await assert.rejects(atomicWriteFile(target, 'new', { signal: controller.signal, syncFile: true }), { name: 'AbortError' });
-      await assert.rejects(atomicWriteFile(target, 'new', {
-        signal: controller.signal, abortError: () => Object.assign(new Error('custom'), { name: 'Custom' }),
-      }), { name: 'Custom' });
-      assert.equal(fs.readFileSync(target, 'utf8'), 'old');
-      assert.deepEqual(leftovers(dir), []);
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  },
-}, {
-  name: 'atomic write syncs the file and the parent directory, strict or best effort',
-  async run() {
-    const dir = scratch();
-    const realOpen = fs.promises.open;
-    const opened = [];
-    const synced = [];
-    fs.promises.open = async (file, ...rest) => {
-      const handle = await realOpen.call(fs.promises, file, ...rest);
-      opened.push(String(file));
-      const realSync = handle.sync.bind(handle);
-      handle.sync = async () => { synced.push(String(file)); return realSync(); };
-      return handle;
-    };
-    try {
-      const target = path.join(dir, 'a.json');
-      await atomicWriteFile(target, 'one', { syncFile: true, syncDirectory: 'strict' });
-      assert.equal(synced.length, 2, 'file then directory');
-      assert.equal(synced[1], dir);
-      assert.equal(fs.readFileSync(target, 'utf8'), 'one');
-
-      synced.length = 0;
-      await atomicWriteFile(target, 'two');
-      assert.deepEqual(synced, [], 'no sync unless asked');
-
-      // A failing directory sync throws when strict and is ignored when best effort.
-      fs.promises.open = async (file, ...rest) => {
-        const handle = await realOpen.call(fs.promises, file, ...rest);
-        if (String(file) === dir) handle.sync = async () => { throw new Error('EINVAL'); };
-        return handle;
-      };
-      await assert.rejects(atomicWriteFile(target, 'three', { syncDirectory: 'strict' }), /EINVAL/);
-      await atomicWriteFile(target, 'four', { syncDirectory: 'best-effort' });
-      assert.equal(fs.readFileSync(target, 'utf8'), 'four');
-    } finally {
-      fs.promises.open = realOpen;
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
   },
 }];

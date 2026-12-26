@@ -28,6 +28,7 @@
  * answer, each with its gap answer. They become cards of the posting.
  */
 import { glanceWordCount } from '../../src/utils/wordCount.js';
+import { normalizeQuestion } from './interviewQaCardText.js';
 import { APPROACH_MAX_CHARS, APPROACH_MAX_REMINDERS, APPROACH_MAX_WORDS, approachReminderFailure } from './interviewAnswerApproach.js';
 
 const INTERVIEW_GAP_STAGE = 'qa-gap-answers';
@@ -152,7 +153,6 @@ export function gapRoleQuestionFailure(value) {
   return null;
 }
 
-const questionKey = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /**
  * Ask which of `units` ([{ id, question }]) the career text cannot answer, and
@@ -218,15 +218,15 @@ export async function generateInterviewGapAnswers({ units, evidence, role = null
       if (answer) gaps.set(unit.id, answer);
     }
     if (index !== 0 || !roleRequest) continue;
-    const taken = new Set([...existing, ...wanted.map(unit => unit.question)].map(questionKey));
+    const taken = new Set([...existing, ...wanted.map(unit => unit.question)].map(normalizeQuestion));
     for (const item of Array.isArray(reply?.roleQuestions) ? reply.roleQuestions : []) {
       if (added.length === GAP_MAX_ROLE_QUESTIONS) break;
       if (gapRoleQuestionFailure(item?.question)) { refused += 1; continue; }
       const question = item.question.trim();
-      if (taken.has(questionKey(question))) continue;
+      if (taken.has(normalizeQuestion(question))) continue;
       const answer = answerOf(item);
       if (!answer) continue;
-      taken.add(questionKey(question));
+      taken.add(normalizeQuestion(question));
       added.push({ question, ...answer });
     }
   }

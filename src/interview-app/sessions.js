@@ -1,7 +1,7 @@
 // Pure state helpers for the standalone Interview Helper's list of interviews.
 // One interview carries the same fields an Interview Helper node carried.
 
-import { INTERVIEW_RUN_ID_RE } from '../utils/interviewRunIdGrammar.js';
+import { SHA_256_HEX_RE } from '../utils/sha256Hex.js';
 import { sourcesLabel } from './rehearsalModel.js';
 
 /** `selectedId` value that shows the General Q&A page instead of an interview. */
@@ -75,10 +75,6 @@ export function removeInterview(state, id) {
   if (sessions.length === state.sessions.length) return state;
   return { ...state, sessions, selectedId: state.selectedId === id ? (sessions[0]?.id || null) : state.selectedId };
 }
-
-export const RUN_ID_RE = INTERVIEW_RUN_ID_RE;
-
-const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
 
 /** The approved career data of one interview, or null when it has none the General set may use. */
 function usableCareer(session) {

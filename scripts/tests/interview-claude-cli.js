@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { CLAUDE_MAX_OUTPUT_TOKENS } from '../../electron/ipc/claudeApplicationRunner.js';
 import { captureCliOutput, createWarmProcess, managedSpawn, requireCliFlags } from '../../electron/interviewClaudeCli.js';
+import { createInterviewerSession } from '../../electron/interviewPracticeTransport.js';
 import { clearClaudeUsageLimit, claudeUsageLimit, setClaudeAccountLayerForTest } from '../../electron/ipc/claudePause.js';
 
 // Synthetic child processes only; no CLI or model request is made by this suite.
@@ -21,7 +25,60 @@ function fakeSpawn({ onWrite, onEnd } = {}) {
 }
 const result = (message, text) => `${JSON.stringify({ type: 'result', subtype: 'success', session_id: 'synthetic', user_message_uuid: message.uuid, result: text })}\n`;
 
+// A CLI for interviewer sessions: it answers --help when `answer` says so, and READY to the instructions.
+function sessionSpawn(answer = child => queueMicrotask(() => { child.stdout.emit('data', HELP); child.emit('close', 0); })) {
+  const fake = fakeSpawn({
+    onEnd: (child, args) => { if (args[0] === '--help') answer(child); },
+    onWrite: (child, message) => queueMicrotask(() => child.stdout.emit('data', result(message, 'READY'))),
+  });
+  return { ...fake, helps: () => fake.children.filter(item => item.args[0] === '--help').length };
+}
+const HELP = '--print --output-format --tools --system-prompt --no-session-persistence --strict-mcp-config --mcp-config --model --safe-mode --input-format --verbose';
+const startSession = async (claudeBin, spawn, signal) => {
+  const session = await createInterviewerSession({ model: 'sonnet', claudeBin }, { spawn });
+  try { await session.start({ instructions: 'Hi.', signal }); } finally { await session.close(); }
+};
+
 export default [
+  { name: 'interview Claude CLI: interviewer sessions ask a program for its help text once, again after an update or a failure', async run() {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'interview-cli-help-'));
+    const binary = path.join(dir, 'claude');
+    await writeFile(binary, 'stand-in');
+    try {
+      let fail = true;
+      const fake = sessionSpawn(child => queueMicrotask(() => { child.stdout.emit('data', HELP); child.emit('close', fail ? 1 : 0); }));
+      await assert.rejects(startSession(binary, fake.spawn), { code: 'TRANSPORT_UNAVAILABLE' });
+      fail = false;
+      await Promise.all([startSession(binary, fake.spawn), startSession(binary, fake.spawn), startSession(binary, fake.spawn)]);
+      await startSession(binary, fake.spawn);
+      assert.equal(fake.helps(), 2, 'the failed ask was forgotten, then one answered every session');
+      await utimes(binary, new Date(), new Date(Date.now() + 60_000));
+      await startSession(binary, fake.spawn);
+      assert.equal(fake.helps(), 3, 'an updated program is asked again');
+      const other = sessionSpawn();
+      await startSession(binary, other.spawn);
+      assert.equal(other.helps(), 1);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  } },
+  { name: 'interview Claude CLI: a session that gives up leaves the shared help text to the others', async run() {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'interview-cli-help-'));
+    const binary = path.join(dir, 'claude');
+    await writeFile(binary, 'stand-in');
+    try {
+      let asked; let answer;
+      const reached = new Promise(resolve => { asked = resolve; });
+      const fake = sessionSpawn(child => { answer = () => { child.stdout.emit('data', HELP); child.emit('close', 0); }; asked(); });
+      const abort = new AbortController();
+      const first = startSession(binary, fake.spawn, abort.signal);
+      await reached;
+      const second = startSession(binary, fake.spawn);
+      abort.abort();
+      await assert.rejects(first, { name: 'AbortError' });
+      answer();
+      await second;
+      assert.equal(fake.helps(), 1);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  } },
   { name: 'interview Claude CLI: children get the output-token limit and no ANTHROPIC_ or provider-switch variables', async run() {
     const injected = { ANTHROPIC_API_KEY: 'synthetic-key', ANTHROPIC_BASE_URL: 'https://synthetic.invalid', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1' };
     const saved = {};
@@ -66,7 +123,6 @@ export default [
       const second = await warm.request('two');
       assert.deepEqual([first.text, second.text], ['answer 1', 'answer 2']);
       assert.equal(writes[0].session_id, undefined); assert.equal(writes[1].session_id, 'synthetic');
-      await warm.whenIdle();
     } finally { await warm.close(); }
   } },
   { name: 'interview Claude CLI: cancelling a queued turn never sends it, and a sent turn drains before the next one', async run() {

@@ -33,7 +33,7 @@ export function normalizeExternalHttpUrl(value) {
   const raw = cleanUrlInput(value);
   if (!raw) return '';
 
-  // LinkNode historically accepted a bare domain. Do this only when no URI
+  // A bare domain is accepted too. Do this only when no URI
   // scheme is present; never turn an untrusted scheme into a safe-looking URL.
   const candidate = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`;
   const url = toUrl(candidate);

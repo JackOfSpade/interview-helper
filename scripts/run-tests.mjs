@@ -4,12 +4,15 @@
 // entry. Usage from the repository root (or `npm run test:unit`):
 // node --import ./scripts/test-stubs/register.mjs scripts/run-tests.mjs
 // TEST_SUITES=a,b (suite names without .js) runs only those suites.
-// Suites run in parallel, one child process each; TEST_WORKERS sets how many at
-// once, and TEST_WORKERS=1 runs them all one after another in this process.
+// Each suite runs in its own child process; TEST_WORKERS sets how many run at
+// once. TEST_WORKERS=1 runs them one after another, printing as they go.
+// Suites get a temp folder of the run's own, removed when it ends; TEST_KEEP_TMP=1 keeps it.
 import './test-stubs/register.mjs';
 import { fork } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blockUnexpectedNetworkRequest } from './test-stubs/networkGuard.mjs';
 
@@ -82,16 +85,18 @@ async function runSuite(file, { timeoutMs, names, onTest = () => {} }) {
 }
 
 /**
- * Runs one suite in its own process and prints its output in one block when it
- * ends. A process that dies, or exits badly after its last test, is a failure.
+ * Runs one suite in its own process, so this one stays free to act on signals
+ * while a suite spins. A live suite prints as it goes, others in one block when
+ * they end. A process that dies, or exits badly after its last test, is a failure.
  */
-function runSuiteInChild(file, names, children) {
+function runSuiteInChild(file, names, children, { live }) {
   return new Promise(resolve => {
-    const child = fork(fileURLToPath(import.meta.url), ['--suite', file], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    const stream = live ? 'inherit' : 'pipe';
+    const child = fork(fileURLToPath(import.meta.url), ['--suite', file], { stdio: ['ignore', stream, stream, 'ipc'] });
     children.add(child);
     const output = [];
-    child.stdout.on('data', chunk => output.push([process.stdout, chunk]));
-    child.stderr.on('data', chunk => output.push([process.stderr, chunk]));
+    child.stdout?.on('data', chunk => output.push([process.stdout, chunk]));
+    child.stderr?.on('data', chunk => output.push([process.stderr, chunk]));
     let passed = 0;
     let failed = 0;
     let done = false;
@@ -134,7 +139,10 @@ async function suiteFiles() {
     .filter(entry => entry.isFile() && /^[a-z].*\.js$/u.test(entry.name) && entry.name !== 'testHelpers.js')
     .map(entry => entry.name).sort()
     .filter(name => !only || only.has(name.replace(/\.js$/u, '')));
-  if (!files.length) throw new Error(only ? `No suite matches TEST_SUITES=${process.env.TEST_SUITES}.` : 'No test suites were discovered.');
+  // A misspelled name must not pass by running the other suites only.
+  const unknown = [...only ?? []].filter(name => !files.includes(`${name}.js`));
+  if (unknown.length) throw new Error(`No suite matches TEST_SUITES name(s): ${unknown.join(', ')}.`);
+  if (!files.length) throw new Error('No test suites were discovered.');
   return files;
 }
 
@@ -144,9 +152,27 @@ async function largestFirst(files) {
   return sized.sort((a, b) => b.size - a.size).map(entry => entry.file);
 }
 
+/**
+ * Points TMPDIR at a new folder for this run, which forked suites inherit, and
+ * removes it on exit, so suites that leave temp folders behind do not pile up.
+ * The short name keeps room for unix socket paths.
+ */
+function setRunTempRoot() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'ih-'));
+  process.env.TMPDIR = root;
+  if (process.env.TEST_KEEP_TMP === '1') {
+    console.log(`[TESTS] Keeping temp files in ${root}`);
+    return;
+  }
+  process.once('exit', () => {
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
+    catch (error) { console.error(`[TESTS] Could not remove ${root}: ${error.message}`); }
+  });
+}
+
 async function runAll() {
   const files = await suiteFiles();
-  const timeoutMs = positiveInteger('TEST_TIMEOUT_MS', 30_000);
+  positiveInteger('TEST_TIMEOUT_MS', 30_000); // a bad value fails here once, not in every child
   const workers = Math.min(files.length,
     positiveInteger('TEST_WORKERS', Math.max(1, Math.min(MAX_WORKERS, Math.floor(os.availableParallelism() / 2)))));
   const names = new Set();
@@ -154,18 +180,18 @@ async function runAll() {
   let failed = 0;
   const add = result => { passed += result.passed; failed += result.failed; };
   console.log(`[TESTS] ${files.length} suites${workers > 1 ? `, ${workers} at a time` : ''}`);
-  if (workers === 1) {
-    for (const file of files) add(await runSuite(file, { timeoutMs, names }));
-  } else {
-    const children = new Set();
-    const killChildren = () => { for (const child of children) child.kill('SIGKILL'); };
-    process.once('exit', killChildren);
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { killChildren(); process.exit(1); });
-    const queue = await largestFirst(files);
-    await Promise.all(Array.from({ length: workers }, async () => {
-      while (queue.length) add(await runSuiteInChild(queue.shift(), names, children));
-    }));
-  }
+  setRunTempRoot();
+  const children = new Set();
+  const killChildren = () => { for (const child of children) child.kill('SIGKILL'); };
+  // Ahead of the temp folder's removal, so no suite is still writing into it.
+  process.prependOnceListener('exit', killChildren);
+  // Exiting on a signal runs the exit handlers; dying from it would not.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(1));
+  const live = workers === 1;
+  const queue = live ? [...files] : await largestFirst(files);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (queue.length) add(await runSuiteInChild(queue.shift(), names, children, { live }));
+  }));
   console.log(`[TESTS] ${passed} passed, ${failed} failed across ${files.length} suites`);
   summaryPrinted = true;
   process.exitCode = failed ? 1 : 0;

@@ -106,7 +106,6 @@ async function run(name, { cancelAfterMs, play }) {
 
 const A_WAV = say(SENTENCE, 'line-a', 24000);
 const P_WAV = say(PLAY_TEXT, 'line-play', 24000);
-const R = {};
 const summarize = (r) => {
   const inj = r.ev.filter((e) => e.type === 'inject');
   const started = inj.find((e) => e.state === 'started'), fin = inj.find((e) => e.state === 'finished'), canc = inj.find((e) => e.state === 'cancelled');

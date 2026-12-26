@@ -13,7 +13,7 @@ import {
 } from '../../electron/interviewApp/careerFileConversion.js';
 import { CAREER_CONVERSION_DIR } from '../../electron/ipc/careerFileToText.js';
 import { addInterview, addRehearsal, emptyInterviewData, interviewTitle, isRehearsal, patchInterview, removeInterview } from '../../src/interview-app/sessions.js';
-import { BUILD_TARGETS, buildTargetFromArgv, packagingLockPath, selectBuildTarget, signBundledHelpers } from '../build-macos.mjs';
+import { BUILDER_CONFIG, BUNDLED_HELPERS, RELEASE_DIRECTORY, packagingLockPath, signBundledHelpers } from '../build-macos.mjs';
 
 const repoFile = relative => new URL(`../../${relative}`, import.meta.url);
 const read = relative => fs.readFileSync(repoFile(relative), 'utf8');
@@ -277,14 +277,9 @@ const tests = [
       assert.match(viteConfig, /ELECTRON_OUT_DIR = 'dist-electron-interview'/u);
       assert.match(read('.gitignore'), /^dist-electron-interview$/mu);
 
-      assert.equal(buildTargetFromArgv([]), 'interview');
-      assert.equal(buildTargetFromArgv(['--app', 'interview']), 'interview');
-      assert.throws(() => selectBuildTarget('nope'), /Unknown build target/u);
-      selectBuildTarget('interview');
       assert.equal(packagingLockPath('/repo'), '/repo/release-interview/.packaging-build.lock', 'packaging serializes in the release directory');
-      assert.equal(BUILD_TARGETS.interview.releaseDirectory, config.directories.output);
-      assert.equal(BUILD_TARGETS.interview.builderConfig, 'electron-builder.interview.json');
-      assert.deepEqual(Object.keys(BUILD_TARGETS), ['interview']);
+      assert.equal(RELEASE_DIRECTORY, config.directories.output);
+      assert.equal(BUILDER_CONFIG, 'electron-builder.interview.json');
     },
   },
   {
@@ -292,7 +287,7 @@ const tests = [
     run() {
       const commands = [];
       const runCommand = (command, args) => { commands.push([command, ...args]); return { status: 0 }; };
-      signBundledHelpers({ apps: ['/out/Interview Helper.app'], identity: 'Local Identity', helpers: BUILD_TARGETS.interview.helpers, projectDir: '/repo', runCommand, exists: () => true });
+      signBundledHelpers({ apps: ['/out/Interview Helper.app'], identity: 'Local Identity', helpers: BUNDLED_HELPERS, projectDir: '/repo', runCommand, exists: () => true });
       assert.equal(commands.length, 1);
       const practice = commands.find(command => command.at(-1).endsWith('Practice Audio Helper.app'));
       assert.equal(practice.at(-1), '/out/Interview Helper.app/Contents/Resources/practice-audio/Practice Audio Helper.app');
@@ -300,8 +295,8 @@ const tests = [
       assert(practice.includes('runtime') && practice[practice.indexOf('--sign') + 1] === 'Local Identity');
       // The practice helper records the microphone; without this entitlement the hardened runtime refuses it.
       assert.match(read('native/practice-audio/entitlements.plist'), /com\.apple\.security\.device\.audio-input/u);
-      assert.throws(() => signBundledHelpers({ apps: ['/out/App.app'], identity: 'x', helpers: BUILD_TARGETS.interview.helpers, runCommand, exists: () => false }), /missing its helper/u);
-      assert.throws(() => signBundledHelpers({ apps: ['/out/App.app'], identity: 'x', helpers: BUILD_TARGETS.interview.helpers, runCommand: () => ({ status: 1 }), exists: () => true }), /Signing the bundled helper failed/u);
+      assert.throws(() => signBundledHelpers({ apps: ['/out/App.app'], identity: 'x', helpers: BUNDLED_HELPERS, runCommand, exists: () => false }), /missing its helper/u);
+      assert.throws(() => signBundledHelpers({ apps: ['/out/App.app'], identity: 'x', helpers: BUNDLED_HELPERS, runCommand: () => ({ status: 1 }), exists: () => true }), /Signing the bundled helper failed/u);
       const pipeline = read('scripts/build-macos.mjs');
       assert(pipeline.indexOf('signBundledHelpers({ apps, identity') < pipeline.indexOf('signMacApplications({ apps, identity });'), 'helpers are signed before the app that seals them');
     },
@@ -392,12 +387,12 @@ const tests = [
         const failed = await broken.convertFiles({ nodeId: 'n', filePaths: ['/x/a.pdf', '/x/b.pdf'] });
         assert.deepEqual([failed.usableCount, failed.files.map(file => file.reason)], [0, ['boom', 'boom']]);
         // A symlinked or missing data root is refused.
-        await assert.rejects(createCareerFileConversionService({ dataRoot: 'relative' }).conversionsRoot(), /unavailable/u);
+        await assert.rejects(createCareerFileConversionService({ dataRoot: 'relative' }).conversionsRoot(), /not available/u);
         // A symlink planted in place of the folder is refused.
         const other = path.join(data, 'other'); await fs.promises.mkdir(other);
         const data2 = path.join(data, 'data2'); await fs.promises.mkdir(data2);
         await fs.promises.symlink(other, path.join(data2, CAREER_CONVERSION_DIR));
-        await assert.rejects(createCareerFileConversionService({ dataRoot: data2 }).conversionsRoot(), /unsafe/u);
+        await assert.rejects(createCareerFileConversionService({ dataRoot: data2 }).conversionsRoot(), /not safe/u);
       });
     },
   },
@@ -427,7 +422,7 @@ const tests = [
     },
   },
   {
-    name: 'interview app: the real converter and the wiring agree end to end (rtf, image, pdf fallback, one bad file, reveal)',
+    name: 'interview app: the real converter and the wiring agree end to end (rtf, image, one bad file, reveal)',
     async run() {
       const dir = await fs.promises.realpath(await fs.promises.mkdtemp(path.join('/tmp', 'career-e2e-')));
       try {

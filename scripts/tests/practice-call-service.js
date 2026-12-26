@@ -8,7 +8,7 @@ import { createCallStore } from '../../electron/practiceCall/callStore.js';
 import { createSavedInterviewStore } from '../../electron/practiceCall/savedInterviews.js';
 import { createVoicePoolStore, drawVoice } from '../../electron/practiceCall/eleven/voiceLibrary.js';
 import { createPracticeCallService, MAIN_REPLY_MODELS, DEFAULT_MAIN_REPLY_MODEL } from '../../electron/practiceCall/callService.js';
-import { draftTimingOf, technicalTopicQuestion } from '../../electron/practiceCall/planFacts.js';
+import { draftTimingOf, technicalTopicQuestion, topicOfQuestion } from '../../electron/practiceCall/planFacts.js';
 import { clampedEndOfCutSegment, generatedRunFor, stampInjectedLines } from '../../electron/practiceCall/transcriptRecord.js';
 import { DEFAULT_CALL_THRESHOLDS } from '../../electron/interviewPracticeCallEngine.js';
 import { createPanelVoiceFactory } from '../../electron/practiceCall/eleven/panelVoice.js';
@@ -93,7 +93,6 @@ function makeDeps(overrides = {}) {
     loadCandidateName: async () => '',
     loadApplication: async () => ({ resume: 'Synthetic resume text.', coverLetter: 'Synthetic cover letter text.' }),
     orderCards: cards => cards,
-    registryStatus: async () => ({ order: [] }),
     // In memory: no test touches the real question history file.
     questionHistory: memoryHistory(),
     modelStore: () => ({
@@ -104,7 +103,6 @@ function makeDeps(overrides = {}) {
     readKey: async () => 'key-should-never-be-logged',
     fetch: async () => ({ ok: true, json: async () => ({ tier: 'paid' }) }),
     catalog: {
-      listConversationalVoices: async () => [{ voiceId: 'v1', name: 'Ada Lovelace' }],
       pickPersonaVoice: () => ({ voiceId: 'v1', name: 'Ada Lovelace' }),
     },
     // No network and no growth: the draw is a no-op that hands back the account's voice.
@@ -137,7 +135,7 @@ function makeDeps(overrides = {}) {
     callSound: () => ({ process: buffer => buffer, reset() {} }),
     callRoom: seed => ({ seed, rt60Ms: 300 }),
     callCodec: () => ({ process: buffer => buffer, flush: () => Buffer.alloc(0), reset() {} }),
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async () => { events.push('finalize'); } }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance() {}, finalize: async () => { events.push('finalize'); } }),
     earFactory: () => ({ noteSpeech() {}, voiceNote: () => null, endOfTurn: async () => 0.5, floorBid: async () => ({ decision: 'pause' }), toneSamples: () => [] }),
     sessionsFactory: () => ({ start: async () => {} }),
     planCall: fakePlanner(),
@@ -404,7 +402,7 @@ test('a missed call nobody returns in ten minutes lets everything go and can no 
   live.service.decline();
   live.fire(10 * 60 * 1000);
   assert.equal((await live.service.start(ARGS)).error?.code, 'already-running', 'no new call starts while the old one is still being let go');
-  await settle();
+  await waitUntil(() => !live.service.busy(), 'the missed call was let go');
   const state = live.service.getState();
   assert.equal(state.phase, 'missed', 'the window keeps showing the missed call');
   assert.equal(state.missed, 'expired');
@@ -520,8 +518,7 @@ test('engine ended and helper error end the call', async () => {
   const errorService = createPracticeCallService(failed.deps);
   await errorService.start(ARGS);
   await errorService.answer();
-  await new Promise(resolve => setTimeout(resolve, 40));
-  assert.equal(['ended', 'analyzing', 'replay'].includes(errorService.getState().phase), true);
+  await waitUntil(() => errorService.getState().phase === 'replay', 'the helper error wrapped the call up');
   const record = await failed.deps.store.readRecord('call-1');
   assert.equal(record.reason, 'helper-error');
 });
@@ -1077,9 +1074,8 @@ test('the tier comes from the dialogue voice module and sets the voice rate', as
         }),
       };
     },
-    trackFactory: options => { seen.track = options; tempo.push('track'); return { started() {}, ended() {}, addUtterance() {}, finalize: async () => {} }; },
+    trackFactory: options => { seen.track = options; tempo.push('track'); return { started() {}, ended() {}, appendUtterance() {}, finalize: async () => {} }; },
     catalog: {
-      listConversationalVoices: async () => [{ voiceId: 'v1', name: 'Ada Lovelace' }],
       pickPersonaVoice: options => ({ voiceId: 'v1', name: 'Ada Lovelace', temperament: options.temperament }),
     },
   } });
@@ -1121,7 +1117,6 @@ test('the lead\'s temperament comes from the plan unless the request or the brie
         buildOpenerInstructions: ({ persona }) => `opener:${persona.temperament}`,
       },
       catalog: {
-        listConversationalVoices: async () => [{ voiceId: 'v1', name: 'Ada Lovelace' }],
         pickPersonaVoice: options => {
           if (seen.temperament === undefined) seen.temperament = options.temperament; // the lead's pick is the first one
           return { voiceId: 'v1', name: 'Ada Lovelace', gender: 'male', age: 'middle_aged', accent: 'american', character, temperament: null };
@@ -1181,38 +1176,21 @@ test('analysis gets the Claude text call and a Scribe transcribe closure', async
   assert.equal(replay.feedback.callId, 'call-1');
 });
 
-test('feedback is saved through the practice registry after the call', async () => {
-  for (const alreadyArmed of [false, true]) {
-    const log = [];
-    let arms = 0;
-    const registry = {
-      arm: async request => {
-        arms += 1;
-        log.push(`arm:${request.nodeId}:${request.company}:${request.role}:${request.questionCount}`);
-        if (alreadyArmed && arms === 1) throw Object.assign(new Error('already armed'), { code: 'already_armed' });
-        return 'session-1';
-      },
-      cancel: nodeId => { log.push(`cancel:${nodeId}`); },
-      finish: (code, feedback) => { log.push(`finish:${code}:${feedback.callId}`); return { status: 'accepted' }; },
-    };
-    const feedbackErrors = [];
-    const { service } = await startOf({ deps: {
-      registry,
-      analyze: async () => ({ status: 'ready', chapters: [], feedback: { summary: 'solid', callId: null } }),
-    } });
-    service.onEvent(event => { if (event.kind === 'feedback-error') feedbackErrors.push(event); });
-    await service.start(ARGS);
-    await service.answer();
-    const state = await service.hangUp();
-    assert.equal(state.phase, 'replay');
-    assert.equal(log.includes('arm:node-1:Acme:Engineer:1'), true);
-    // The call is the only thing that arms a session, so one found armed is a leftover from a call
-    // whose feedback was never stored: it is closed and this call's feedback is saved.
-    assert.equal(log.includes('cancel:node-1'), alreadyArmed);
-    assert.equal(log.filter(item => item.startsWith('arm:')).length, alreadyArmed ? 2 : 1);
-    assert.equal(log.includes('finish:session-1:call-1'), true);
-    assert.equal(feedbackErrors.length, 0);
-  }
+test('feedback is saved to the practice history after the call', async () => {
+  const saved = [];
+  const feedbackErrors = [];
+  const { service } = await startOf({ deps: {
+    recordPracticeFeedback: async entry => { saved.push(entry); },
+    analyze: async () => ({ status: 'ready', chapters: [], feedback: { summary: 'solid', callId: null } }),
+  } });
+  service.onEvent(event => { if (event.kind === 'feedback-error') feedbackErrors.push(event); });
+  await service.start(ARGS);
+  await service.answer();
+  const state = await service.hangUp();
+  assert.equal(state.phase, 'replay');
+  assert.equal(saved.length, 1);
+  assert.deepEqual([saved[0].nodeId, saved[0].company, saved[0].role, saved[0].feedback.callId], ['node-1', 'Acme', 'Engineer', 'call-1']);
+  assert.equal(feedbackErrors.length, 0);
 });
 
 test('the ear gets the smart-turn and tone model paths plus the candidate recording', async () => {
@@ -1373,7 +1351,7 @@ test('R2 helper playback events keyed by utteranceId drive the track with helper
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-r2-'));
   const calls = [];
   const track = {
-    addUtterance: () => calls.push(['add']), started: (id, atMs) => calls.push(['started', id, atMs]),
+    appendUtterance: () => calls.push(['add']), started: (id, atMs) => calls.push(['started', id, atMs]),
     paused: (id, positionMs, atMs) => calls.push(['paused', id, positionMs, atMs]), resumed: (id, atMs) => calls.push(['resumed', id, atMs]),
     ended: (id, positionMs, atMs) => calls.push(['ended', id, positionMs, atMs]), finalize: async () => {},
   };
@@ -1406,7 +1384,7 @@ test('R3 failing the engine stops helper, ear and sessions, then a fresh start w
   const ear = { noteSpeech() {}, voiceNote: () => null, endOfTurn: async () => 0.5, floorBid: async () => ({ decision: 'pause' }), toneSamples: () => [], settle: async () => {}, close: () => stopped.push('ear') };
   const { deps } = makeDeps({ tmp, modelReady: true, deps: {
     newId: () => `call-${++ids}`,
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async () => {} }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance() {}, finalize: async () => {} }),
     earFactory: () => ear,
     sessionsFactory: () => ({ start: async () => {}, close: () => stopped.push('session') }),
     helperFactory: () => ({ start: async () => ({ ok: true }), play() {}, pushAudio() {}, endUtterance() {}, cancel() {}, mute() {}, stop: async () => { stopped.push('helper'); } }),
@@ -1723,11 +1701,6 @@ test('R12 finish waits for ear.settle before snapshotting tone samples and close
 
 // --- the interviewer voice draw: the shared library only, warm-up and the pool file ---
 
-// Kept only to prove that no account voice is ever drawn or picked.
-const ACCOUNT_VOICES = Object.freeze([
-  { voiceId: 'v1', voiceName: 'Ada - calm', gender: 'female', age: 'young', accent: 'british', useCases: ['conversational'], category: 'premade', description: '' },
-  { voiceId: 'v2', voiceName: 'Bo - warm', gender: 'male', age: 'middle aged', accent: 'american', useCases: ['conversational'], category: 'premade', description: '' },
-]);
 const DRAWN_LIBRARY_VOICE = Object.freeze({
   voiceId: 'lib-1', voiceName: 'Nora - crisp', gender: 'female', age: 'middle aged', accent: 'american',
   useCases: ['conversational'], category: 'professional', description: 'A crisp, confident voice.',
@@ -1747,14 +1720,11 @@ const SHARED_LIBRARY_ROW = Object.freeze({
 });
 const realPoolStore = { createVoicePoolStore: options => createVoicePoolStore(options) };
 
-/** The catalog fake records what every pick saw and every account-voice listing. */
-function recordingCatalog(voices) {
+/** The catalog fake records what every pick saw. */
+function recordingCatalog() {
   const picks = [];
-  const listings = [];
   return {
     picks,
-    listings,
-    listConversationalVoices: async () => { listings.push(voices); return voices; },
     pickPersonaVoice: options => {
       picks.push(options);
       return { voiceId: options.voices[0].voiceId, name: 'Ada Lovelace' };
@@ -1798,7 +1768,7 @@ test('the draw gets the newest pool stamp and the service random, never the acco
   await writeFile(poolFilePath(tmp), JSON.stringify({ version: 1, lastUsed: { 'lib-1': 500, 'lib-2': 900 } }));
   const draws = [];
   const random = () => 0.25;
-  const catalog = recordingCatalog(ACCOUNT_VOICES);
+  const catalog = recordingCatalog();
   const { deps } = makeDeps({ tmp, modelReady: true, deps: {
     catalog, random,
     voiceLibrary: { ...realPoolStore, drawVoice: async options => { draws.push(options); return { voice: DRAWN_LIBRARY_VOICE, source: 'library', libraryTotal: 3427, attempts: 2 }; } },
@@ -1811,7 +1781,6 @@ test('the draw gets the newest pool stamp and the service random, never the acco
   assert.equal(draws[0].random, random);
   assert.equal(draws[0].key, 'key-should-never-be-logged');
   assert.equal(draws[0].fetch, deps.fetch);
-  assert.deepEqual(catalog.listings, [], 'the account voice list is never read');
   assert.equal(catalog.picks.every(pick => pick.voices.length === 1 && pick.voices[0].voiceId === 'lib-1'), true, 'only drawn library voices are picked from');
   await service.answer();
   await service.hangUp();
@@ -1826,11 +1795,11 @@ test('a library draw opens one discarded warm-up line before the call rings', as
   const phasesAtSend = [];
   const trackUtterances = [];
   const harness = voiceHarness({ audio: true, onSend: () => phasesAtSend.push(ref.service.getState().phase) });
-  const catalog = recordingCatalog(ACCOUNT_VOICES);
+  const catalog = recordingCatalog();
   const { deps } = makeDeps({ tmp, modelReady: true, deps: {
     catalog, random: () => 0,
     voiceFactory: harness.make,
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance(utterance) { trackUtterances.push(utterance); }, finalize: async () => {} }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance(id) { trackUtterances.push(id); }, finalize: async () => {} }),
     voiceLibrary: { ...realPoolStore, drawVoice: async () => ({ voice: DRAWN_LIBRARY_VOICE, source: 'library', libraryTotal: 3427, attempts: 4 }) },
   } });
   ref.service = createPracticeCallService(deps);
@@ -1864,7 +1833,7 @@ test('the real pool file keeps only version and lastUsed across two starts', asy
     },
   };
   const readPool = async () => JSON.parse(await readFile(filePath, 'utf8'));
-  const depsFor = extra => makeDeps({ tmp, modelReady: true, deps: { voiceLibrary, catalog: recordingCatalog(ACCOUNT_VOICES), random: () => 0, ...extra } });
+  const depsFor = extra => makeDeps({ tmp, modelReady: true, deps: { voiceLibrary, catalog: recordingCatalog(), random: () => 0, ...extra } });
 
   // The real store over a real file: the point is what the precheck save leaves on disk.
   await createPracticeCallService(depsFor({}).deps).start(ARGS);
@@ -1889,7 +1858,7 @@ test('a warm-up that errors or stays silent ends the call before anything is cre
   for (const [label, streamOptions] of [['errors', { fail: true }], ['no audio', { audio: false }]]) {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-warmup-fail-'));
     const harness = voiceHarness(streamOptions);
-    const catalog = recordingCatalog(ACCOUNT_VOICES);
+    const catalog = recordingCatalog();
     const created = { helpers: 0, tracks: 0, sessions: 0 };
     const { deps } = makeDeps({ tmp, modelReady: true, deps: {
       catalog, random: () => 0,
@@ -1908,7 +1877,6 @@ test('a warm-up that errors or stays silent ends the call before anything is cre
     assert.equal(harness.factories[0].options.voiceId, 'lib-1', label);
     assert.deepEqual(harness.factories[0].opened.map(stream => stream.utteranceId), ['warm-up'], label);
     assert.deepEqual(created, { helpers: 0, tracks: 0, sessions: 0 }, `${label}: nothing is created`);
-    assert.deepEqual(catalog.listings, [], `${label}: the account voice list is never read`);
     const stamped = await readFile(poolFilePath(tmp), 'utf8').then(() => true, () => false);
     assert.equal(stamped, false, `${label}: no lastUsed stamp is saved`);
   }
@@ -1916,7 +1884,7 @@ test('a warm-up that errors or stays silent ends the call before anything is cre
 
 test('a draw failure ends the call before anything is created', async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-draw-error-'));
-  const catalog = recordingCatalog(ACCOUNT_VOICES);
+  const catalog = recordingCatalog();
   const created = { helpers: 0, tracks: 0, sessions: 0 };
   const { deps } = makeDeps({ tmp, modelReady: true, deps: {
     catalog, random: () => 0,
@@ -1931,7 +1899,6 @@ test('a draw failure ends the call before anything is created', async () => {
   assert.equal(state.error.code, 'voice-library-unavailable');
   assert.equal(state.error.message, 'Your interviewer could not be set up. Check your internet connection and try again.');
   assert.deepEqual(created, { helpers: 0, tracks: 0, sessions: 0 }, 'nothing is created');
-  assert.deepEqual(catalog.listings, [], 'the account voice list is never read');
   assert.deepEqual(catalog.picks, [], 'no voice is picked');
   const stamped = await readFile(poolFilePath(tmp), 'utf8').then(() => true, () => false);
   assert.equal(stamped, false, 'no lastUsed stamp is saved');
@@ -1944,7 +1911,7 @@ test('a missing, throwing or unusable draw is voice-library-unavailable', async 
     ['unusable', { ...realPoolStore, drawVoice: async () => ({ voice: { voiceName: 'No id' }, source: 'library', libraryTotal: 3427, attempts: 1 }) }],
   ]) {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'practice-call-draw-fail-'));
-    const catalog = recordingCatalog(ACCOUNT_VOICES);
+    const catalog = recordingCatalog();
     const { deps } = makeDeps({ tmp, modelReady: true, deps: { catalog, random: () => 0, voiceLibrary } });
     const service = createPracticeCallService(deps);
     const state = await service.start(ARGS);
@@ -1952,7 +1919,6 @@ test('a missing, throwing or unusable draw is voice-library-unavailable', async 
     assert.equal(state.error.code, 'voice-library-unavailable', label);
     assert.equal(state.error.message,
       'Your interviewer could not be set up. Check your internet connection and try again.', label);
-    assert.deepEqual(catalog.listings, [], `${label}: the account voice list is never read`);
     const stamped = await readFile(poolFilePath(tmp), 'utf8').then(() => true, () => false);
     assert.equal(stamped, false, `${label}: no lastUsed stamp is saved`);
   }
@@ -2014,7 +1980,7 @@ test('a full start never sends POST or DELETE to the voices API', async () => {
     return { ok: true, status: 200, json: async () => ({ tier: 'paid' }) };
   };
   const { deps } = makeDeps({ tmp, modelReady: true, deps: {
-    fetch: fetchImpl, catalog: recordingCatalog(ACCOUNT_VOICES), random: () => 0,
+    fetch: fetchImpl, catalog: recordingCatalog(), random: () => 0,
     // The real draw against a recording fetch: every request it makes is a read.
     voiceLibrary: { ...realPoolStore, drawVoice: options => drawVoice(options) },
   } });
@@ -2031,7 +1997,7 @@ test('an unreadable pool and a failing save never block the call', async () => {
   const unhandled = [];
   const onUnhandled = reason => unhandled.push(String(reason && reason.message));
   const draws = [];
-  const catalog = recordingCatalog(ACCOUNT_VOICES);
+  const catalog = recordingCatalog();
   const { deps } = makeDeps({ tmp, modelReady: true, deps: {
     catalog, random: () => 0,
     voiceLibrary: {
@@ -2054,7 +2020,6 @@ test('an unreadable pool and a failing save never block the call', async () => {
   assert.equal(state.phase, 'ringing');
   assert.deepEqual(draws[0].excludeVoiceIds, [], 'an unreadable pool excludes nothing');
   assert.equal(catalog.picks[0].voices[0].voiceId, 'lib-1');
-  assert.deepEqual(catalog.listings, []);
   assert.deepEqual(unhandled, []);
 });
 
@@ -2219,7 +2184,7 @@ test('the call clock starts at answer and the record keeps the recording lead', 
   const finalized = [];
   const { service, deps } = await liveCall({ deps: {
     clock,
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async (file, options) => { finalized.push(options.durationMs); } }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance() {}, finalize: async (file, options) => { finalized.push(options.durationMs); } }),
     // The tracks cannot be cut here (there are no files), so the mix keeps its 4 s lead.
     mixdown: async () => ({ durationMs: 9000 }),
   } });
@@ -2386,8 +2351,8 @@ test('a live transcript lost for good ends the call and keeps its recording', as
   await service.answer();
   live.onEvent({ type: 'error', code: 'recognition-failed', cause: 'voice-network' });
   assert.match(service.getState().error.message, /internet connection/u, 'and says why');
-  await settle();
   assert.notEqual(service.getState().phase, 'in-call');
+  await waitUntil(() => service.getState().phase === 'replay', 'the call was wrapped up');
   assert.ok((await nodeFs.readdir(path.dirname(live.path))).includes('call.json'), 'the call was saved');
 });
 
@@ -2435,7 +2400,7 @@ test('the playback mirror opens no segment at call time zero', async () => {
   const started = [];
   let audio;
   const { service } = await liveCall({ deps: {
-    trackFactory: () => ({ started: (id, atMs) => started.push([id, atMs]), ended() {}, addUtterance() {}, finalize: async () => {} }),
+    trackFactory: () => ({ started: (id, atMs) => started.push([id, atMs]), ended() {}, appendUtterance() {}, finalize: async () => {} }),
     engineFactory: options => { audio = options.audio; return { start() {}, hangUp() {}, state: () => ({ transcript: [], elapsedMs: 0 }) }; },
   } });
   await service.start(ARGS);
@@ -2471,10 +2436,9 @@ test('a call with no real candidate turn skips transcription and review', async 
   assert.equal((await service.getReplay('call-1')).analysis.tooShort, true);
 });
 
-test('a rejected practice registry result raises feedback-error', async () => {
+test('a refused history save raises feedback-error', async () => {
   const errors = [];
-  const registry = { arm: async () => 'session-1', cancel() {}, finish: async () => ({ status: 'rejected', note: 'bad' }) };
-  const { service } = await liveCall({ deps: { registry } });
+  const { service } = await liveCall({ deps: { recordPracticeFeedback: async () => { throw new Error('not accepted'); } } });
   service.onEvent(event => { if (event.kind === 'feedback-error') errors.push(event); });
   await service.start(ARGS);
   await service.answer();
@@ -2487,7 +2451,7 @@ test('a helper error before the call is answered ends in an error state, a decli
   const states = [];
   errored.service.onState(state => states.push(state));
   await errored.service.start(ARGS);
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await waitUntil(() => errored.service.getState().phase === 'error', 'the helper error ended the call');
   const state = errored.service.getState();
   assert.equal(state.phase, 'error');
   assert.equal(state.error.message.length > 0, true);
@@ -2685,7 +2649,7 @@ test('a helper error during session start keeps its own message, not the cancell
   const returned = await errored.service.start(ARGS);
   assert.notEqual(returned.error?.code, 'precheck-failed');
   assert.doesNotMatch(String(returned.error?.message ?? ''), /CANCELLED/u);
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await waitUntil(() => errored.service.getState().phase === 'error', 'the helper error ended the call');
   const state = errored.service.getState();
   assert.equal(state.phase, 'error');
   assert.notEqual(state.error.code, 'precheck-failed');
@@ -2732,13 +2696,11 @@ test('the saved call is on the call clock: the lead is cut from both tracks and 
 test('the record holds the voiced turns and their tone on the call clock, beside the microphone ones, and hands the engine an ear with the voiced calls', async () => {
   let now = 10000;
   const clock = { now: () => now, setTimeout: () => 1, clearTimeout: () => {} };
-  let engineEar = null;
   const { service, deps } = await liveCall({ deps: {
     clock,
     trimStart: async () => {},
     earFactory: options => ({
       noteSpeech() {}, voiceNote: () => null, endOfTurn: async () => 0.5, floorBid: async () => ({ decision: 'pause' }),
-      prepareVoiced() {}, voicedNote: async () => null,
       toneSamples: () => [],
       prosodyTurns: () => [
         { startMs: 6000, endMs: 8000, wordsPerMinute: 150 },
@@ -2748,8 +2710,7 @@ test('the record holds the voiced turns and their tone on the call clock, beside
       settle: async () => { options.onToneSample({ atMs: 9000, endMs: 12000, arousal: 0.5, dominance: 0.5, valence: 0.5, voiced: true }); },
       close() {},
     }),
-    engineFactory: request => {
-      engineEar = request.ear;
+    engineFactory: () => {
       return { start() {}, hangUp() {}, state: () => ({ elapsedMs: 8000, transcript: [
         { speaker: 'candidate', text: 'Hi.', startMs: 6000, endMs: 8000 },
         { speaker: 'candidate', channel: 'chat', voiced: true, text: 'Spoken for me.', startMs: 9000, endMs: 12000 },
@@ -2761,8 +2722,6 @@ test('the record holds the voiced turns and their tone on the call clock, beside
   await service.answer();
   now = 19000;
   await service.hangUp();
-  assert.equal(typeof engineEar?.prepareVoiced, 'function', 'the engine\'s ear has prepareVoiced');
-  assert.equal(typeof engineEar?.voicedNote, 'function', 'the engine\'s ear has voicedNote');
   const record = await deps.store.readRecord('call-1');
   assert.deepEqual(record.candidateProsody.map(turn => [turn.startMs, turn.endMs, turn.voiced === true]), [[2000, 4000, false], [5000, 8000, true]], 'voiced turns sit on the same clock as the transcript');
   assert.deepEqual(record.transcript.map(turn => [turn.startMs, turn.endMs]), [[2000, 4000], [5000, 8000]]);
@@ -2773,8 +2732,8 @@ test('the record holds the voiced turns and their tone on the call clock, beside
 
 // Seen in the first call made in the built app: a question was asked but never answered, so its
 // score was empty. The review accepted that, but storing the same feedback validated it again
-// and refused it, and the session the call had armed stayed armed and blocked later calls.
-test('feedback that passed validation once passes again, and a refused save never leaves the session armed', async () => {
+// and refused it.
+test('feedback that passed validation once passes again', async () => {
   const { validatePracticeFeedback } = await import('../../electron/ipc/interviewQaPractice.js');
   const once = validatePracticeFeedback({
     overall: { score: 6, summary: 'Ended early.' },
@@ -2784,21 +2743,6 @@ test('feedback that passed validation once passes again, and a refused save neve
   });
   assert.equal(once.planned[0].score, null);
   assert.deepEqual(validatePracticeFeedback(once), once);
-
-  const log = [];
-  const registry = {
-    arm: async () => { log.push('arm'); return 'session-1'; },
-    cancel: nodeId => { log.push(`cancel:${nodeId}`); },
-    finish: () => { log.push('finish'); return { status: 'rejected', note: 'not accepted' }; },
-  };
-  const errors = [];
-  const { service } = await startOf({ deps: { registry, analyze: async () => ({ status: 'ready', chapters: [], feedback: { summary: 'solid', callId: null } }) } });
-  service.onEvent(event => { if (event.kind === 'feedback-error') errors.push(event); });
-  await service.start(ARGS);
-  await service.answer();
-  await service.hangUp();
-  assert.deepEqual(log, ['arm', 'finish', 'cancel:node-1']);
-  assert.equal(errors.length, 1);
 });
 
 // Seen in the built app: the helper's recording clock starts when capture starts, about 2.5 s
@@ -4254,6 +4198,7 @@ test('question history store: counts, atomic save, tolerant load and a bound of 
     async mkdir() {},
     async writeFile(file, data, options) { modes.push({ file, mode: options?.mode }); files.set(file, data); },
     async rename(from, to) { files.set(to, files.get(from)); files.delete(from); },
+    async unlink(file) { files.delete(file); },
   };
   const file = '/mem/history.json';
   const history = createQuestionHistory({ filePath: file, fs: memFs });
@@ -4285,6 +4230,7 @@ test('question history store: notes round trip with their caps, a 300-character 
     async mkdir() {},
     async writeFile(file, data) { files.set(file, data); },
     async rename(from, to) { files.set(to, files.get(from)); files.delete(from); },
+    async unlink(file) { files.delete(file); },
   };
   const file = '/mem/notes.json';
   const history = createQuestionHistory({ filePath: file, fs: memFs });
@@ -4982,7 +4928,9 @@ test('without a usable amount the room is the seed-only one and no amount is rec
 const codecHarness = extra => {
   const made = [];
   const pushed = [];
+  // Each entry is the line as the track holds it after that chunk.
   const tracked = [];
+  const lines = new Map();
   const cancelled = [];
   const warnings = [];
   const deps = {
@@ -4995,7 +4943,7 @@ const codecHarness = extra => {
       start: async () => ({ ok: true }), play() {}, pushAudio: (id, pcm) => { pushed.push([id, Buffer.from(pcm)]); },
       endUtterance() {}, cancel: id => { cancelled.push(id); }, mute() {}, stop: async () => {},
     }),
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance: (id, pcm) => { tracked.push([id, Buffer.from(pcm)]); }, finalize: async () => {} }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance: (id, pcm) => { lines.set(id, Buffer.concat([lines.get(id) ?? Buffer.alloc(0), pcm])); tracked.push([id, lines.get(id)]); }, finalize: async () => {} }),
     logger: { warn: message => warnings.push(message), info() {}, error() {} },
     ...extra,
   };
@@ -5078,8 +5026,6 @@ test('a solo call hands the engine a panel voice, so the share silence has a gap
 });
 
 // --- the planning step: inputs, the text call, failure, the saved setup and the prepared screens ---
-
-const flushAll = () => new Promise(resolve => setTimeout(resolve, 10));
 
 test('plan: the planner gets the sealed brief, the pool by number, the drawn voices, the focus note, the name and a signal', async () => {
   const setup = panelHarness({ cast: [] });
@@ -5165,7 +5111,7 @@ test('plan: a failed plan ends in an error state, starts no session, warms nothi
   assert.equal(warnings.some(line => line.includes('plan-failed') && line.includes('could not plan after 3 attempts')), true, 'the cause is logged');
   assert.equal(warnings.some(line => line.includes('a question number is not in the pool')), true, 'so are the problems of each attempt');
   assert.equal(await readFile(poolFilePath(tmp), 'utf8').then(() => true, () => false), false, 'no lastUsed stamp is saved');
-  await flushAll();
+  await waitUntil(() => !syncFs.existsSync(path.join(tmp, 'practice-calls', 'call-1')), 'the call folder was removed');
   assert.equal(await deps.store.readRecord('call-1'), null, 'no record is left behind');
   assert.equal((await nodeFs.readdir(path.join(tmp, 'practice-calls'))).includes('call-1'), false, 'the call folder is gone');
   // The service is free for a new start afterwards (it fails again here only because the planner still does).
@@ -5960,8 +5906,7 @@ test('a call that failed in setup keeps its debug log and nothing else', async (
 test('a service with no appendFile writes no debug log and still removes an abandoned folder', async () => {
   const { tmp, service } = await liveCall({ deps: { planCall: async () => { throw new Error('planner exploded'); } } });
   await service.start(ARGS);
-  await flush();
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await waitUntil(() => !syncFs.existsSync(path.join(tmp, 'practice-calls', 'call-1')), 'the call folder was removed');
   await assert.rejects(nodeFs.stat(path.join(tmp, 'practice-calls', 'call-1')));
 });
 
@@ -6107,7 +6052,7 @@ async function runCutCall({ leave }) {
   const setup = panelHarness({ cast: [], deps: {
     trimStart: async request => { seen.order.push('start'); seen.trimStart.push(request.startMs); },
     trimEnd: async request => { seen.order.push('end'); seen.trimEnd.push({ files: request.paths.map(file => path.basename(file)), endMs: request.endMs }); },
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async (file, options) => { seen.finalized.push(options.durationMs); } }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance() {}, finalize: async (file, options) => { seen.finalized.push(options.durationMs); } }),
     mixdown: async () => ({ durationMs: leave ? 61500 : 200000 }),
     helperFactory: ({ onEvent }) => {
       helperEvent = onEvent;
@@ -6187,7 +6132,7 @@ test('departures: a recording whose end cannot be cut warns and keeps the tracks
   const setup = panelHarness({ cast: [], deps: {
     trimStart: async () => {},
     trimEnd: async () => { throw new Error('disk full'); },
-    trackFactory: () => ({ started() {}, ended() {}, addUtterance() {}, finalize: async (file, options) => { finalized.push(options.durationMs); } }),
+    trackFactory: () => ({ started() {}, ended() {}, appendUtterance() {}, finalize: async (file, options) => { finalized.push(options.durationMs); } }),
     mixdown: async () => ({ durationMs: 200000 }),
     logger: { warn: message => warnings.push(message), info() {}, error() {} },
     helperFactory: ({ onEvent }) => {
@@ -6814,4 +6759,46 @@ test('call.json keeps what a replay example answer needs: the start request, the
   assert(spoken.candidateVoiceIds?.female && spoken.candidateVoiceIds?.male, 'both drawn voices are kept');
   assert.equal(spoken.candidateVoiceGender, 'female', 'the gender of the last line said, not the setting at the end');
   assert.equal((await run([])).candidateVoiceGender, 'male', 'no line said: the setting');
+});
+
+test('an interview counts as running while a failed review of one of its calls is run again', async () => {
+  const { service, setNext } = await failedReviewCall();
+  const review = gate();
+  let reviewing = false;
+  setNext(async () => { reviewing = true; await review.wait; return { status: 'ready', chapters: [] }; });
+  const retrying = service.retryAnalysis('call-1');
+  assert.deepEqual(service.interviewRunning(ARGS.nodeId), { busy: true }, 'busy already while the call is being read, before its interview is known');
+  await waitUntil(() => reviewing, 'the review started again');
+  assert.deepEqual(service.interviewRunning(ARGS.nodeId), { busy: true }, 'deleting it now would let the review write the call back');
+  assert.deepEqual(service.interviewRunning('someone-else'), { busy: false });
+  review.open();
+  await retrying;
+  assert.deepEqual(service.interviewRunning(ARGS.nodeId), { busy: false });
+});
+
+test('the debug log says whether the recording was made', async () => {
+  const { service, callDir } = await failedReviewCall();
+  assert.equal(service.getState().phase, 'replay');
+  const log = (await nodeFs.readFile(path.join(callDir, 'debug.jsonl'), 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  for (const event of ['recording', 'wrapped-up']) assert.equal(log.find(line => line.event === event)?.data.recorded, true, event);
+});
+
+test('the candidate voice tags its lines from the flat brief, so the role and company are named', async () => {
+  let context = null;
+  const { service } = await liveCall({ deps: {
+    candidateVoices: true, candidateVoiceGender: () => 'male',
+    candidateVoice: options => { context = options.context; return { open() { throw new Error('not opened here'); } }; },
+  } });
+  await service.start(ARGS);
+  await service.answer();
+  const { brief } = context();
+  assert.equal(brief.role, 'Engineer');
+  assert.equal(brief.company, 'Acme');
+  await service.hangUp({ feedback: false });
+});
+
+test('a technical topic is read back out of its pool question, and nothing else is', () => {
+  assert.equal(topicOfQuestion(technicalTopicQuestion('Event loops in Node.js')), 'Event loops in Node.js');
+  assert.equal(topicOfQuestion(technicalTopicQuestion(' Caching ')), 'Caching');
+  assert.equal(topicOfQuestion('Tell me about a launch.'), null);
 });

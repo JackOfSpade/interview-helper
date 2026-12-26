@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { askedParser, flush, greet, makeRig, speak } from './interview-practice-call-engine.js';
-import { applyTags, splitSentences, candidateTagPrompt, createCandidateVoice, tagCandidateLine, wordsOf, CANDIDATE_VOICE_STAGE, DEFAULT_CANDIDATE_VOICE_GENDER, TAG_TIMEOUT_MS } from '../../electron/practiceCall/candidateVoice.js';
+import { splitSentences, candidateTagPrompt, createCandidateVoice, tagCandidateLine, wordsOf, CANDIDATE_VOICE_STAGE, DEFAULT_CANDIDATE_VOICE_GENDER, TAG_TIMEOUT_MS } from '../../electron/practiceCall/candidateVoice.js';
 import { careerWritingStageProfile } from '../../electron/ipc/careerWritingCore.js';
 import { drawVoice } from '../../electron/practiceCall/eleven/voiceLibrary.js';
 import { contradictsGender } from '../../electron/practiceCall/eleven/voiceCatalog.js';
 import { createPracticeVoiceStore, registerPracticeVoiceHandlers } from '../../electron/interviewApp/practiceVoiceSetting.js';
-import { CUT_IN_FADE_MS, CUT_IN_OVERLAP_MS, fadeOutTail, firstSpeechSample, mixHeadInto } from '../../electron/practiceCall/audio/cutInMix.js';
+import { CUT_IN_FADE_MS, CUT_IN_OVERLAP_MS, fadeOutTail, mixHeadInto } from '../../electron/practiceCall/audio/cutInMix.js';
 import * as panelVoice from '../../electron/practiceCall/eleven/panelVoice.js';
 
 // Synthetic data only: every name and sentence below is invented for the tests.
@@ -41,154 +41,24 @@ function fakeCandidateVoice() {
 // Words 300 ms apart, each 280 ms long: the gap between two words is a word boundary.
 const timed = text => text.split(' ').map((word, index) => ({ word, startMs: index * 300, endMs: index * 300 + 280 }));
 
-async function voicedRig(thresholds = {}) {
-  const candidateVoice = fakeCandidateVoice();
-  const rig = makeRig({ autoOpener: true, candidateVoice, thresholds });
-  await greet(rig);
-  return { rig, voice: candidateVoice };
-}
-
-/** The line has all its audio and words; the helper starts playing it. */
-async function playLine(rig, line) {
-  line.audioCb(Buffer.alloc(48000 * 4));
-  line.wordsCb(timed(line.text));
-  line.finish();
-  await flush();
-  rig.h.playback(line.utteranceId, 'started');
-  await flush();
-}
-
 const lastMain = rig => rig.sessions.main.calls.at(-1).message;
-
-test('a sent message is spoken in the candidate voice, then reaches the interviewer as a spoken line', async () => {
-  const { rig, voice } = await voicedRig();
-  const mainBefore = rig.sessions.main.calls.length;
-  assert.equal(rig.engine.typed('I rebuilt the billing service in Go.'), true);
-  await flush();
-  assert.equal(voice.lines.length, 1);
-  assert.equal(voice.lines[0].text, 'I rebuilt the billing service in Go.');
-  assert.equal(rig.sessions.main.calls.length, mainBefore, 'the interviewer hears nothing until the line has been said');
-  const id = voice.lines[0].utteranceId;
-  assert(rig.ops.some(item => item.op === 'play' && item.id === id), 'the line plays through the call audio');
-  await playLine(rig, voice.lines[0]);
-  assert(rig.ops.some(item => item.op === 'end' && item.id === id));
-  rig.h.playback(id, 'finished', 2100);
-  await flush();
-  assert.equal(rig.sessions.main.calls.length, mainBefore + 1);
-  const message = lastMain(rig);
-  assert(message.includes("Candidate: 'I rebuilt the billing service in Go.'"), message);
-  assert(!message.includes('typed in chat'), 'the interviewer hears it, it does not read it');
-  const captions = rig.of('caption').filter(item => item.speaker === 'candidate');
-  assert.equal(captions.at(-1).final, true);
-  rig.sessions.main.answer('Nice. What was the hardest part?');
-  rig.streams.at(-1).audio(3200);
-  await flush();
-  const entry = rig.engine.state().transcript.find(item => item.speaker === 'candidate' && item.voiced);
-  assert(entry, 'the transcript keeps the line');
-  assert.equal(entry.channel, 'chat', 'a sent message stays out of the delivery measures');
-  assert.equal(entry.text, 'I rebuilt the billing service in Go.');
-});
-
-test('the interviewer gets a look at a long line, listens on, then cuts in over the candidate voice', async () => {
-  const { rig, voice } = await voicedRig({ cutInFirstMs: 1000, cutInEveryMs: 1000, cutInMinLeftMs: 0 });
-  const text = 'So the first thing we did was move every job onto one queue and then we split the workers by region and after that';
-  rig.engine.typed(text, { chatId: 'm1' });
-  await flush();
-  const line = voice.lines[0];
-  await playLine(rig, line);
-  const before = rig.sessions.main.calls.length;
-  rig.h.playback(line.utteranceId, 'position', 1250);
-  await flush();
-  assert.equal(rig.sessions.main.calls.length, before + 1, 'a look at the line so far');
-  const look = lastMain(rig);
-  assert(look.includes('[The candidate is still speaking.'), look);
-  assert(look.includes("Candidate: 'So the first thing'"), look);
-  rig.sessions.main.answer('<listen/>');
-  await flush();
-  assert(!rig.ops.some(item => item.op === 'cancel' && item.id === line.utteranceId), 'listening lets the candidate go on');
-  rig.h.playback(line.utteranceId, 'position', 2450);
-  await flush();
-  assert.equal(rig.sessions.main.calls.length, before + 2, 'a second look');
-  rig.sessions.main.answer('Sorry to jump in, how many regions?');
-  rig.streams.at(-1).audio(3200);
-  await flush();
-  // As when one interviewer cuts into another: the candidate voice stops at once and the interviewer starts
-  // straight away, with what the candidate was about to say mixed under their first words.
-  const interviewerId = rig.streams.at(-1).utteranceId;
-  const cancelAt = rig.ops.findIndex(item => item.op === 'cancel' && item.id === line.utteranceId);
-  const playAt = rig.ops.findIndex(item => item.op === 'play' && item.id === interviewerId);
-  assert(cancelAt >= 0 && playAt > cancelAt, 'the candidate voice is cut and the interviewer plays at once');
-  const entry = rig.engine.state().transcript.find(item => item.speaker === 'candidate' && item.voiced);
-  assert.equal(entry.interrupted, true);
-  assert.equal(entry.cutOffBy, 'interviewer');
-  // Heard: everything finished by 2450 ms plus the interviewer's leading silence (66 ms of silent audio here) and the 700 ms overlap.
-  assert.equal(entry.text, 'So the first thing we did was move every job', 'the words heard, the overlap included');
-  const cut = rig.events.find(event => event.type === 'candidate-voice' && event.state === 'cut');
-  assert.deepEqual(cut.messages, [{ chatId: 'm1', heard: 'So the first thing we did was move every job' }], 'the chat entry is told where the line broke off');
-  rig.h.playback(line.utteranceId, 'cancelled', 2450); // late helper report for a line already over: ignored
-  await flush();
-  assert.equal(rig.engine.state().transcript.filter(item => item.voiced).length, 1);
-  // The rest of the line is dropped: once the interviewer finishes, the call waits for the candidate.
-  rig.h.playback(interviewerId, 'started');
-  rig.h.playback(interviewerId, 'finished', 2000);
-  await flush();
-  assert.equal(rig.engine.state().phase, 'listening');
-  assert.equal(voice.lines.length, 1);
-});
-
-test('a look that is still being written when the line ends is dropped and the whole line goes to the interviewer', async () => {
-  const { rig, voice } = await voicedRig({ cutInFirstMs: 500, cutInMinLeftMs: 0 });
-  rig.engine.typed('We moved the jobs onto one queue and split the workers.');
-  await flush();
-  const line = voice.lines[0];
-  await playLine(rig, line);
-  rig.h.playback(line.utteranceId, 'position', 900);
-  await flush();
-  assert(lastMain(rig).includes('still speaking'));
-  rig.h.playback(line.utteranceId, 'finished', 3000);
-  await flush();
-  const message = lastMain(rig);
-  assert(!message.includes('still speaking'), message);
-  assert(message.includes("Candidate: 'We moved the jobs onto one queue and split the workers.'"), message);
-});
-
-test('a message sent mid-line is spoken next; a voice that fails twice is lost, never passed on as text', async () => {
-  const { rig, voice } = await voicedRig();
-  rig.engine.typed('First answer.');
-  await flush();
-  rig.engine.typed('And a second thought.');
-  await flush();
-  assert.equal(voice.lines.length, 1, 'one line at a time');
-  await playLine(rig, voice.lines[0]);
-  rig.h.playback(voice.lines[0].utteranceId, 'finished', 900);
-  await flush();
-  assert.equal(voice.lines.length, 2);
-  assert.equal(voice.lines[1].text, 'And a second thought.');
-  const before = rig.sessions.main.calls.length;
-  voice.lines[1].fail();
-  await flush();
-  assert.equal(voice.lines.length, 3, 'the line is tried once more');
-  assert.equal(voice.lines[2].text, 'And a second thought.');
-  assert.equal(rig.sessions.main.calls.length, before, 'nothing reaches the interviewer meanwhile');
-  voice.lines[2].fail();
-  await flush();
-  assert(rig.of('error').some(item => item.code === 'candidate-voice-failed'), 'the candidate is told');
-  const message = lastMain(rig);
-  assert(message.includes("Candidate: 'First answer.'"), 'what was heard still reaches the interviewer');
-  assert(!rig.sessions.main.calls.some(call => call.message.includes('second thought')), 'a sent message is never passed on as text');
-});
 
 test('a suggested answer practises a question exactly like the candidate\'s own words', async () => {
   const candidateVoice = fakeCandidateVoice();
-  const rig = makeRig({ autoOpener: true, candidateVoice, createParser: askedParser });
+  const rig = makeRig({ autoOpener: true, candidateVoice, inject: true, createParser: askedParser });
   await greet(rig);
+  let segment = 0;
   const say = async (text, options) => {
     rig.engine.typed(text, options);
     await flush();
-    const line = candidateVoice.lines.at(-1);
-    await playLine(rig, line);
-    rig.h.playback(line.utteranceId, 'finished', 5000);
-    await flush();
+    await injectLine(rig, candidateVoice.lines.at(-1));
+    segment += 1;
+    micHears(rig, text, `s${segment}`);
+    await rig.clock.advance(300);
+    micSettles(rig, text, `s${segment}`);
+    rig.h.inject(candidateVoice.lines.at(-1).utteranceId, 'finished', 5000);
+    rig.h.vad(false);
+    await rig.clock.advance(1200);
   };
   const reply = async text => {
     rig.sessions.main.answer(text);
@@ -205,158 +75,15 @@ test('a suggested answer practises a question exactly like the candidate\'s own 
   const answer = 'It ran nightly jobs for the whole district and I wrote the retry logic and the alerting myself over two quarters';
   await say(answer, { generated: true });
   await reply('Okay, and how did you test it?');
-  assert.equal(rig.engine.state().transcript.filter(item => item.voiced).at(-1).generated, true);
   assert(rig.sessions.main.calls.some(call => call.message.includes('nightly jobs')), 'the interviewer hears a suggestion like any answer');
   assert.deepEqual(rig.engine.state().answeredQuestions, [3], 'a suggested answer counts as the answer, like any other');
 });
 
-/** A fake ear for AI voice lines: every call is recorded, the note is per test. Both functions are optional in the engine. */
-function voicedEar(note = () => 'warm and steady') {
-  const calls = { prepared: [], noted: [] };
-  return {
-    calls,
-    prepareVoiced: args => { calls.prepared.push(args); },
-    voicedNote: async args => { calls.noted.push(args); return note(args); },
-  };
-}
-
-async function earRig(ear, thresholds = {}) {
-  const candidateVoice = fakeCandidateVoice();
-  const rig = makeRig({ autoOpener: true, candidateVoice, ear, thresholds });
-  await greet(rig);
-  return { rig, voice: candidateVoice };
-}
-
-test('an AI voice line carries the ear\'s tone note like spoken words do, and the ear is told about the line', async () => {
-  const ear = voicedEar();
-  const { rig, voice } = await earRig(ear);
-  const before = rig.sessions.main.calls.length;
-  rig.engine.typed('I rebuilt the billing service in Go.');
-  await flush();
-  const line = voice.lines[0];
-  await playLine(rig, line);
-  assert.equal(ear.calls.prepared.length, 1, 'prepared once, when the voice is whole');
-  assert.equal(ear.calls.prepared[0].id, line.utteranceId);
-  assert.equal(ear.calls.prepared[0].sampleRate, 24000);
-  assert.equal(ear.calls.prepared[0].pcm.length, 48000 * 4);
-  assert.equal(ear.calls.prepared[0].wordCount, 7);
-  assert.equal(ear.calls.noted.length, 0, 'the note is asked for when the line ends');
-  rig.h.playback(line.utteranceId, 'finished', 4000);
-  await flush();
-  await rig.clock.advance(0);
-  assert.equal(ear.calls.noted.length, 1);
-  const noted = ear.calls.noted[0];
-  assert.equal(noted.id, line.utteranceId);
-  assert(noted.endMs >= noted.startMs);
-  assert.equal(noted.heardMs, 4000, 'the whole line was heard');
-  const main = rig.sessions.main.calls.at(-1).message;
-  assert.equal(rig.sessions.main.calls.length, before + 1);
-  assert(main.includes('[voice: warm and steady]'), main);
-  assert(main.includes("Candidate: 'I rebuilt the billing service in Go.'"), main);
-});
-
-test('an AI voice line\'s note is waited for at most voicedNoteWaitMs; a late, failed or missing note means none', async () => {
-  const late = voicedEar(() => new Promise(() => {}));
-  const { rig, voice } = await earRig(late);
-  const before = rig.sessions.main.calls.length;
-  rig.engine.typed('First answer.');
-  await flush();
-  await playLine(rig, voice.lines[0]);
-  rig.h.playback(voice.lines[0].utteranceId, 'finished', 900);
-  await flush();
-  assert.equal(rig.sessions.main.calls.length, before, 'the note is awaited');
-  await rig.clock.advance(299);
-  assert.equal(rig.sessions.main.calls.length, before);
-  await rig.clock.advance(1);
-  assert.equal(rig.sessions.main.calls.length, before + 1, 'after 300 ms the turn goes on without it');
-  assert(!lastMain(rig).includes('[voice:'));
-
-  const failing = voicedEar(() => { throw new Error('ear down'); });
-  const second = await earRig(failing);
-  second.rig.engine.typed('Another answer.');
-  await flush();
-  await playLine(second.rig, second.voice.lines[0]);
-  second.rig.h.playback(second.voice.lines[0].utteranceId, 'finished', 900);
-  await flush();
-  assert(second.rig.sessions.main.calls.at(-1).message.includes("Candidate: 'Another answer.'"));
-  assert(!second.rig.sessions.main.calls.at(-1).message.includes('[voice:'));
-
-  const quick = voicedEar(() => null);
-  const third = await earRig(quick);
-  third.rig.engine.typed('A third answer.');
-  await flush();
-  await playLine(third.rig, third.voice.lines[0]);
-  third.rig.h.playback(third.voice.lines[0].utteranceId, 'finished', 900);
-  await flush();
-  assert(!third.rig.sessions.main.calls.at(-1).message.includes('[voice:'), 'no note, no marker');
-});
-
-test('a cut AI voice line reports how much of it was heard, and the note of the last line goes with the turn', async () => {
-  const ear = voicedEar(args => `heard ${args.heardMs} ms`);
-  const { rig, voice } = await earRig(ear);
-  rig.engine.typed('So the first thing we did was move every job onto one queue.');
-  await flush();
-  const line = voice.lines[0];
-  await playLine(rig, line);
-  rig.h.playback(line.utteranceId, 'cancelled', 1000);
-  await flush();
-  assert.equal(ear.calls.noted.length, 1);
-  assert.equal(ear.calls.noted[0].heardMs, 1000);
-  assert(lastMain(rig).includes('[voice: heard 1000 ms]'), lastMain(rig));
-});
-
-test('a line cut while its voice is still streaming is still handed to the ear, with the audio so far', async () => {
-  const ear = voicedEar(args => `heard ${args.heardMs} ms`);
-  const { rig, voice } = await earRig(ear);
-  rig.engine.typed('So the first thing we did was move every job onto one queue.');
-  await flush();
-  const line = voice.lines[0];
-  line.audioCb(Buffer.alloc(48000 * 2)); // half the line so far; the voice has not finished
-  line.wordsCb(timed(line.text));
-  await flush();
-  rig.h.playback(line.utteranceId, 'started');
-  await flush();
-  assert.equal(ear.calls.prepared.length, 0, 'not yet: the voice is still streaming');
-  rig.h.playback(line.utteranceId, 'cancelled', 1000);
-  await flush();
-  assert.equal(ear.calls.prepared.length, 1, 'prepared at the end from the audio received');
-  assert.equal(ear.calls.prepared[0].pcm.length, 48000 * 2);
-  assert.equal(ear.calls.noted.length, 1);
-  line.finish();
-  await flush();
-  assert.equal(ear.calls.prepared.length, 1, 'never twice');
-});
-
-test('an ear without the AI voice functions changes nothing', async () => {
-  const { rig, voice } = await earRig({ endOfTurn: async () => 0.8 });
-  rig.engine.typed('Plain line.');
-  await flush();
-  await playLine(rig, voice.lines[0]);
-  rig.h.playback(voice.lines[0].utteranceId, 'finished', 900);
-  await flush();
-  assert(lastMain(rig).includes("Candidate: 'Plain line.'") && !lastMain(rig).includes('[voice:'));
-});
-
-test('a line that ends during a pause is answered when the call resumes; hanging up stops the voice', async () => {
-  const { rig, voice } = await voicedRig();
-  rig.engine.typed('Happy to walk through it.');
-  await flush();
-  const line = voice.lines[0];
-  await playLine(rig, line);
-  const before = rig.sessions.main.calls.length;
-  rig.engine.setPaused(true);
-  rig.h.playback(line.utteranceId, 'finished', 1200);
-  await flush();
-  assert.equal(rig.sessions.main.calls.length, before, 'nobody answers during the pause');
-  rig.engine.setPaused(false);
-  await flush();
-  assert.equal(rig.sessions.main.calls.length, before + 1);
-  rig.engine.typed('One more thing.');
-  await flush();
-  rig.engine.hangUp();
-  assert.equal(voice.lines[1].cancelled, true);
-  assert(voice.lines[1].signal.aborted);
-});
+/** The line as it would be spoken after `reply`, or null when no tag landed. */
+const applyTags = async (line, reply) => {
+  const result = await tagCandidateLine({ text: line, tagText: async () => reply });
+  return result.tagged ? result.text : null;
+};
 
 test('tags are inserted by code before the named sentences: the words never change, a slow or useless reply is not waited for', async () => {
   const line = 'I led the team.  We shipped in May! Did that help? Yes';
@@ -364,15 +91,15 @@ test('tags are inserted by code before the named sentences: the words never chan
   assert.equal(splitSentences(line).length, 4);
   const numbers = 'I ran about 2.9 amps at 3.5 kg. Then it held.';
   assert.deepEqual(splitSentences(numbers), ['I ran about 2.9 amps at 3.5 kg. ', 'Then it held.'], 'a decimal point is not a sentence end');
-  assert.equal(applyTags(numbers, '2: [warmly]'), 'I ran about 2.9 amps at 3.5 kg. [warmly] Then it held.', 'no tag lands inside a number');
-  assert.equal(applyTags(line, '1: [confident]\n3: [warmly]'), '[confident] I led the team.  We shipped in May! [warmly] Did that help? Yes');
-  assert.equal(applyTags('I led the team.', '1: [confident]'), '[confident] I led the team.');
-  assert.equal(applyTags('One. Two.', '2) [brightening]\n2: [earnest]'), 'One. [brightening] Two.', 'lenient separator; the first tag for a sentence wins');
-  assert.equal(applyTags('One. Two.', 'none'), null);
-  assert.equal(applyTags('One. Two.', '9: [warmly]\n0: [warmly]\nsentence 1: warmly\n1: warmly\n1: [' + 'x'.repeat(90) + ']'), null, 'out of range or malformed rows are ignored');
-  assert.equal(applyTags('One. Two.', '[confident] One. Two.'), null, 'a re-typed line is not a tag list');
+  assert.equal(await applyTags(numbers, '2: [warmly]'), 'I ran about 2.9 amps at 3.5 kg. [warmly] Then it held.', 'no tag lands inside a number');
+  assert.equal(await applyTags(line, '1: [confident]\n3: [warmly]'), '[confident] I led the team.  We shipped in May! [warmly] Did that help? Yes');
+  assert.equal(await applyTags('I led the team.', '1: [confident]'), '[confident] I led the team.');
+  assert.equal(await applyTags('One. Two.', '2) [brightening]\n2: [earnest]'), 'One. [brightening] Two.', 'lenient separator; the first tag for a sentence wins');
+  assert.equal(await applyTags('One. Two.', 'none'), null);
+  assert.equal(await applyTags('One. Two.', '9: [warmly]\n0: [warmly]\nsentence 1: warmly\n1: warmly\n1: [' + 'x'.repeat(90) + ']'), null, 'out of range or malformed rows are ignored');
+  assert.equal(await applyTags('One. Two.', '[confident] One. Two.'), null, 'a re-typed line is not a tag list');
   for (const reply of ['1: [warmly]', '2: [light laugh]\n1: [engaged]', 'Sure!\n1: [a]\n2: [b]']) {
-    assert.equal(applyTags(line, reply).replace(/\[[^\]]*\] ?/gu, ''), line, 'removing the tags gives the original back');
+    assert.equal((await applyTags(line, reply)).replace(/\[[^\]]*\] ?/gu, ''), line, 'removing the tags gives the original back');
   }
   assert.equal(wordsOf('[warmly] Hi  there [light laugh] yes'), 'Hi there yes');
   const prompt = candidateTagPrompt({ text: 'Thanks for having me.', transcript: [{ speaker: 'interviewer', text: '[warm] Hi Sam.' }], role: 'Backend Engineer' });
@@ -531,7 +258,7 @@ test('the voice setting is saved, read back and refused when it is not a choice'
   await assert.rejects(() => handlers.get('interview-app:set-practice-voice')({}, { gender: 'male', extra: 1 }));
 });
 
-test('the cut-in sound is one piece of code: fade, mix and first speech, shared with the panel voice', () => {
+test('the cut-in sound is one piece of code: fade and mix, shared with the panel voice', () => {
   assert.equal(panelVoice.CUT_IN_OVERLAP_MS, CUT_IN_OVERLAP_MS);
   assert.equal(panelVoice.CUT_IN_FADE_MS, CUT_IN_FADE_MS);
   const rate = 1000; // 1 sample per ms keeps the arithmetic readable
@@ -553,14 +280,9 @@ test('the cut-in sound is one piece of code: fade, mix and first speech, shared 
   assert.equal(rest.length, 0);
   const short = mixHeadInto(Buffer.alloc(4), head);
   assert.equal(short.rest.length, 4, 'what does not fit waits for the next chunk');
-  const speech = Buffer.alloc(100 * 2);
-  speech.writeInt16LE(500, 63 * 2);
-  for (let i = 64; i < 100; i += 1) speech.writeInt16LE(500, i * 2);
-  assert.equal(firstSpeechSample(speech, rate), 63);
-  assert.equal(firstSpeechSample(Buffer.alloc(100), rate), -1);
 });
 
-// ---- the candidate's voice mixed into the microphone (helper can inject) ------------------------------------------
+// ---- the candidate's voice mixed into the microphone ----------------------------------------------------------------
 
 async function injectRig({ thresholds = {}, random = () => 0, ear = null } = {}) {
   const candidateVoice = fakeCandidateVoice();
@@ -756,7 +478,7 @@ const LONG = 'So the first thing we did was move every job onto one queue';
 const LIVE_LOOK = { cutInFirstMs: 1000, cutInEveryMs: 1000, cutInYieldMs: 2500 };
 
 test('injected: a sent message goes to the helper as an injected line, never played on the interviewer playback', async () => {
-  const { rig, voice } = await injectRig({ thresholds: { cutInFirstMs: 500, cutInMinLeftMs: 0 } });
+  const { rig, voice } = await injectRig({ thresholds: { cutInFirstMs: 500 } });
   const before = rig.sessions.main.calls.length;
   assert.equal(rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' }), true);
   await flush();
@@ -780,9 +502,8 @@ test('injected: a sent message goes to the helper as an injected line, never pla
   assert.equal(done.injected, true);
 });
 
-test('injected: the turn ends by vad and speculation like speech, with the microphone\'s own entry and no AI-voice ear calls', async () => {
-  const ear = voicedEar();
-  const { rig, voice } = await injectRig({ ear });
+test('injected: the turn ends by vad and speculation like speech, with the microphone\'s own entry', async () => {
+  const { rig, voice } = await injectRig();
   const before = rig.sessions.main.calls.length;
   rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' });
   await flush();
@@ -808,7 +529,6 @@ test('injected: the turn ends by vad and speculation like speech, with the micro
   const entry = rig.engine.state().transcript.find(item => item.speaker === 'candidate');
   assert.notEqual(entry.channel, 'chat', 'a microphone entry, not a sent message');
   assert(!entry.voiced && !entry.interrupted);
-  assert.equal(ear.calls.prepared.length + ear.calls.noted.length, 0, 'the ear measures candidate.wav, not the AI voice');
 });
 
 test('injected: the interviewer is told the words that were sent, not the recogniser\'s mishearing of the AI voice', async () => {
@@ -944,7 +664,7 @@ test('muted: a line playing in the AI voice is cut where it stands and nothing m
 });
 
 test('injected: the end of the AI voice line is a sure finish, however the turn model scores it', async () => {
-  const ear = { ...voicedEar(), endOfTurn: async () => 0.05 };
+  const ear = { endOfTurn: async () => 0.05 };
   const { rig, voice } = await injectRig({ ear });
   const before = rig.sessions.main.calls.length;
   rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' });
@@ -967,7 +687,7 @@ test('injected: the end of the AI voice line is a sure finish, however the turn 
 
 test('injected: the turn model is not even asked about a vad end that belongs to the AI voice line', async () => {
   const asked = [];
-  const ear = { ...voicedEar(), endOfTurn: async atMs => { asked.push(atMs); return 0.05; } };
+  const ear = { endOfTurn: async atMs => { asked.push(atMs); return 0.05; } };
   const { rig, voice } = await injectRig({ ear });
   rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' });
   await flush();
@@ -987,7 +707,7 @@ test('injected: the turn model is not even asked about a vad end that belongs to
 });
 
 test('injected: a long pause inside a line still playing is not a turn end: nothing speculates or commits until the line finishes', async () => {
-  const ear = { ...voicedEar(), endOfTurn: async () => 0.9 };
+  const ear = { endOfTurn: async () => 0.9 };
   const { rig, voice } = await injectRig({ ear });
   const before = rig.sessions.main.calls.length;
   rig.engine.typed('I rebuilt the billing service in Go. [slightly slower] Then we cut costs.', { chatId: 'm1' });
@@ -1009,7 +729,7 @@ test('injected: a long pause inside a line still playing is not a turn end: noth
 });
 
 test('injected: a line cut short after a pause inside it still ends the turn on the usual schedule', async () => {
-  const ear = { ...voicedEar(), endOfTurn: async () => 0.9 };
+  const ear = { endOfTurn: async () => 0.9 };
   const { rig, voice } = await injectRig({ ear });
   const before = rig.sessions.main.calls.length;
   rig.engine.typed('I rebuilt the billing service in Go. Then we cut costs.', { chatId: 'm1' });
@@ -1027,7 +747,7 @@ test('injected: a line cut short after a pause inside it still ends the turn on 
 });
 
 test('injected: live speech right after a line is judged as live speech, not as the line\'s end', async () => {
-  const ear = { ...voicedEar(), endOfTurn: async () => 0.05 };
+  const ear = { endOfTurn: async () => 0.05 };
   const { rig, voice } = await injectRig({ ear });
   rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' });
   await flush();
@@ -1055,7 +775,7 @@ test('injected: timers from a live pause just before a sent line do not fire whi
 });
 
 test('live microphone speech with an unsure verdict is still held', async () => {
-  const ear = { ...voicedEar(), endOfTurn: async () => 0.05 };
+  const ear = { endOfTurn: async () => 0.05 };
   const { rig } = await injectRig({ ear });
   await speak(rig, 'I built a scheduler', 'a');
   await flush();
@@ -1289,6 +1009,7 @@ test('injected: a message sent while a line is going is spoken straight after it
   assert.equal(voice.lines[1].text, 'And a second thought. Third bit.', 'queued messages go as one line');
   assert(!rig.of('candidate-voice').some(item => item.state === 'cut'));
   await injectLine(rig, voice.lines[1]);
+  assert.deepEqual(rig.of('candidate-voice').filter(item => item.state === 'started').map(item => item.chatIds), [['m1'], ['m2', 'm3']], 'a line names its messages');
   assert.deepEqual(injectOps(rig, voice.lines[1].utteranceId), ['inject', 'injectAudio', 'injectEnd']);
   const ends = rig.ops.filter(item => item.op === 'inject').map(item => item.id);
   assert.deepEqual(ends, [first.utteranceId, voice.lines[1].utteranceId]);
@@ -1643,96 +1364,21 @@ test('injected: a voice that fails is tried once more, then lost; a voice that s
   assert.equal(rig.sessions.main.calls.length, before, 'a sent message never reaches the interviewer as text');
 });
 
-test('injected: a helper that cannot inject keeps the old app-played path', async () => {
+test('injected: a line the helper will not take is lost, never passed on as text', async () => {
   const candidateVoice = fakeCandidateVoice();
   const rig = makeRig({ autoOpener: true, candidateVoice, inject: false });
   await greet(rig);
+  const calls = rig.sessions.main.calls.length;
   rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' });
   await flush();
-  const line = candidateVoice.lines[0];
-  await playLine(rig, line);
-  assert(rig.opsOf('play').some(item => item.id === line.utteranceId));
-  assert.equal(rig.opsOf('inject').length, 0);
-  rig.h.playback(line.utteranceId, 'finished', 3000);
+  candidateVoice.lines[0].audioCb(Buffer.alloc(48000));
   await flush();
-  rig.sessions.main.answer('Nice. What was the hardest part?');
-  rig.streams.at(-1).audio(3200);
+  candidateVoice.lines[1].audioCb(Buffer.alloc(48000));
   await flush();
-  assert(rig.engine.state().transcript.some(item => item.voiced), 'the AI-voice entry exists on the fallback');
-});
-
-test('muted on the app-played path: the line stops where it stands, the queue is dropped, and nothing is tried again', async () => {
-  const candidateVoice = fakeCandidateVoice();
-  const rig = makeRig({ autoOpener: true, candidateVoice, inject: false });
-  await greet(rig);
-  rig.engine.typed('I rebuilt the billing service in Go.', { chatId: 'm1' });
-  await flush();
-  const line = candidateVoice.lines[0];
-  await playLine(rig, line);
-  rig.engine.typed('And a second line behind it.', { chatId: 'm2' });
-  await flush();
-  rig.engine.setMuted(true);
-  await flush();
-  assert(rig.opsOf('cancel').some(item => item.id === line.utteranceId), 'the playing line is stopped');
-  await rig.clock.advance(20000);
-  assert.equal(candidateVoice.lines.length, 1, 'the queued line is never made, and the stopped one is not retried');
-  assert(rig.of('candidate-voice').some(item => item.state === 'cut' && item.messages?.some(message => message.chatId === 'm2')), 'the queued entry is cut');
-  assert.equal(rig.of('error').filter(item => item.code === 'candidate-voice-failed').length, 0);
-});
-
-test('a line reports when it starts playing, naming its messages, so the window stops waiting only then', async () => {
-  const { rig, voice } = await voicedRig();
-  rig.engine.typed('First answer.', { chatId: 'm1' });
-  await flush();
-  const line = voice.lines[0];
-  line.audioCb(Buffer.alloc(48000 * 4));
-  line.wordsCb(timed(line.text));
-  line.finish();
-  await flush();
-  assert(!rig.of('candidate-voice').some(item => item.state === 'started'), 'audio arriving is not the line being heard');
-  rig.h.playback(line.utteranceId, 'started');
-  rig.h.playback(line.utteranceId, 'started');
-  await flush();
-  assert.deepEqual(rig.of('candidate-voice').filter(item => item.state === 'started').map(item => item.chatIds), [['m1']], 'once, when the helper starts playing it');
-  // Two messages queued behind a line are spoken as one line: it names both.
-  rig.engine.typed('Second.', { chatId: 'm2' });
-  rig.engine.typed('Third.', { chatId: 'm3' });
-  await flush();
-  rig.h.playback(line.utteranceId, 'finished', 900);
-  await flush();
-  await playLine(rig, voice.lines[1]);
-  assert.deepEqual(rig.of('candidate-voice').filter(item => item.state === 'started').at(-1).chatIds, ['m2', 'm3']);
-});
-
-test('a message queued behind a line the interviewer cuts into is let go as unsaid, so nothing waits on it', async () => {
-  const { rig, voice } = await voicedRig({ cutInFirstMs: 1000, cutInEveryMs: 1000, cutInMinLeftMs: 0 });
-  rig.engine.typed('So the first thing we did was move every job onto one queue and then we split the workers by region', { chatId: 'm1' });
-  await flush();
-  const line = voice.lines[0];
-  await playLine(rig, line);
-  rig.engine.typed('And a second thought.', { chatId: 'm2' });
-  await flush();
-  rig.h.playback(line.utteranceId, 'position', 1250);
-  await flush();
-  rig.sessions.main.answer('Sorry to jump in, how many regions?');
-  rig.streams.at(-1).audio(3200);
-  await flush();
-  const cuts = rig.of('candidate-voice').filter(item => item.state === 'cut');
-  assert(cuts.some(item => item.messages.some(message => message.chatId === 'm1')), 'the cut line is cut in the chat');
-  assert(cuts.some(item => item.messages.some(message => message.chatId === 'm2' && message.heard === '')), 'the queued message is marked never said');
-  assert.equal(voice.lines.length, 1, 'it is not spoken after the cut');
-});
-
-test('a line the voice gives up on names its messages in the failure', async () => {
-  const { rig, voice } = await voicedRig();
-  rig.engine.typed('A line that fails.', { chatId: 'm7' });
-  await flush();
-  voice.lines[0].fail();
-  await flush();
-  voice.lines[1].fail();
-  await flush();
-  assert.deepEqual(rig.of('error').filter(item => item.code === 'candidate-voice-failed').map(item => item.chatIds), [['m7']]);
-  assert(!rig.of('candidate-voice').some(item => item.state === 'started'));
+  assert.deepEqual(rig.of('error').filter(item => item.code === 'candidate-voice-failed').map(item => item.chatIds), [['m1']]);
+  assert.equal(rig.opsOf('play').filter(item => item.id === candidateVoice.lines[0].utteranceId).length, 0);
+  await rig.clock.advance(3000);
+  assert.equal(rig.sessions.main.calls.length, calls);
 });
 
 test('injected: a line reports when the helper starts mixing it, naming its messages; a failure names them too', async () => {
@@ -1754,6 +1400,80 @@ test('injected: a line reports when the helper starts mixing it, naming its mess
   voice.lines[2].fail();
   await flush();
   assert.deepEqual(rig.of('error').filter(item => item.code === 'candidate-voice-failed').map(item => item.chatIds), [['m2']]);
+});
+
+test('injected: a reply whose commit a sent line held back is played when that line never sounds', async () => {
+  for (const how of ['voice fails twice', 'muted before its audio']) {
+    const { rig, voice } = await injectRig();
+    await speak(rig, 'I built a scheduler', 'a');
+    await rig.clock.advance(600);
+    const calls = rig.sessions.main.calls.length;
+    rig.engine.typed('One more thing.', { chatId: 'm1' });
+    await flush();
+    if (how === 'voice fails twice') {
+      voice.lines[0].fail();
+      await flush();
+      voice.lines[1].fail();
+      await flush();
+    } else rig.engine.setMuted(true);
+    rig.sessions.main.answer('How did it retry failed jobs?');
+    rig.streams.at(-1).audio(6400);
+    await flush();
+    await rig.clock.advance(2000);
+    assert.equal(rig.sessions.main.calls.length, calls, how);
+    assert(rig.opsOf('play').some(item => item.id === rig.streams.at(-1).utteranceId), `${how}: the reply is played`);
+  }
+});
+
+test('injected: a turn end a sent line disarmed before the look began still happens when the line never sounds', async () => {
+  const { rig } = await injectRig();
+  await speak(rig, 'I built a scheduler', 'a');
+  await rig.clock.advance(100);
+  const calls = rig.sessions.main.calls.length;
+  rig.engine.typed('One more thing.', { chatId: 'm1' });
+  rig.engine.setMuted(true);
+  await rig.clock.advance(3000);
+  assert.equal(rig.sessions.main.calls.length, calls + 1);
+  assert.match(lastMain(rig), /I built a scheduler/u);
+});
+
+test('injected: an interruption verdict whose stop lands after a pause brings no reply during the pause', async () => {
+  const { rig } = await injectRig();
+  const reply = await interviewerSpeaking(rig);
+  rig.streams.at(-1).words(timed('Tell me more about how it retried failed jobs on the queue.'));
+  rig.h.playback(reply, 'position', 500);
+  rig.h.vad(true);
+  rig.h.transcript('sorry', 'b', rig.clock.now(), false, rig.clock.now() + 100);
+  await rig.clock.advance(100);
+  rig.h.vad(false);
+  await flush();
+  await rig.clock.advance(100);
+  rig.sessions.classifier.answer('interruption');
+  await flush();
+  rig.engine.setPaused(true);
+  const calls = rig.sessions.main.calls.length;
+  await rig.clock.advance(5000);
+  assert.equal(rig.sessions.main.calls.length, calls);
+});
+
+test('injected: every message queued behind a stopped line is settled in the chat', async () => {
+  for (const how of ['finished before the cancel landed', 'paused then muted']) {
+    const { rig, voice } = await injectRig();
+    rig.engine.typed('First message here.', { chatId: 'm1' });
+    await flush();
+    voice.lines[0].audioCb(Buffer.alloc(48000));
+    await flush();
+    rig.h.inject(voice.lines[0].utteranceId, 'started');
+    rig.engine.typed('Second message waiting.', { chatId: 'm2' });
+    rig.engine.setPaused(true);
+    if (how === 'paused then muted') {
+      rig.engine.setMuted(true);
+      rig.h.inject(voice.lines[0].utteranceId, 'cancelled', 100);
+    } else rig.h.inject(voice.lines[0].utteranceId, 'finished', 1000);
+    await flush();
+    const settled = rig.of('candidate-voice').filter(event => event.state === 'cut').flatMap(event => event.messages);
+    assert(settled.some(message => message.chatId === 'm2' && message.heard === ''), `${how}: ${JSON.stringify(settled)}`);
+  }
 });
 
 export default cases;

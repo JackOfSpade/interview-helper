@@ -1,6 +1,7 @@
 import { INTERVIEW_PRACTICE_FEEDBACK_SCHEMA, PRACTICE_FEEDBACK_LIMITS as LIMITS } from '../../ipc/interviewQaPractice.js';
 import { prosodyByEntry } from '../audio/callMetrics.js';
 import { activeClock } from './activeTime.js';
+import { topicOfQuestion } from '../planFacts.js';
 
 /** Limits of the chapters and moments lists, shared by the schema, the prompt and the trimming in analyzeCall. */
 export const REVIEW_LIMITS = Object.freeze({ chapters: 40, moments: 40, chapterTitle: 120, momentLabel: 200 });
@@ -8,20 +9,13 @@ export const REVIEW_LIMITS = Object.freeze({ chapters: 40, moments: 40, chapterT
 /** Kinds the reviewer may flag; `filler` marks a counted filler moment. */
 export const REVIEW_MOMENT_KINDS = Object.freeze(['moment', 'filler']);
 
-// Feedback without `session`: the call record already says which session this
-// was, and the call service re-attaches it when the feedback is stored.
-const reviewFeedbackSchema = Object.freeze({
-  ...INTERVIEW_PRACTICE_FEEDBACK_SCHEMA,
-  required: ['overall', 'planned', 'priorities'],
-});
-
 /** The single review response: practice feedback, chapters and flagged moments. */
 export const REVIEW_SCHEMA = Object.freeze({
   type: 'object',
   additionalProperties: false,
   required: ['feedback', 'chapters', 'moments'],
   properties: {
-    feedback: reviewFeedbackSchema,
+    feedback: INTERVIEW_PRACTICE_FEEDBACK_SCHEMA,
     chapters: {
       type: 'array', maxItems: REVIEW_LIMITS.chapters,
       items: {
@@ -89,7 +83,7 @@ export function candidateAnswerKinds(transcript) {
 }
 
 /** Whose voice spoke these candidate turns: 'AI voice', 'own voice' or both; null when none was spoken. */
-export function answerVoice(turns) {
+function answerVoice(turns) {
   const spoken = (Array.isArray(turns) ? turns : []).filter(turn => turn?.speaker === 'candidate' && !turn.acknowledgement && (turn.channel !== 'chat' || turn.voiced === true));
   if (!spoken.length) return null;
   const ai = spoken.some(turn => turn.voiced === true);
@@ -126,7 +120,7 @@ function formatPlan(plan) {
  * the plan prepared one, the exercise it became.
  */
 function shownQuestion(question, callRecord, number) {
-  const topic = /^\[Technical topic, not a fixed question\]\s*(.+?)\.?\s+If you pick this, make up your own/u.exec(question)?.[1];
+  const topic = topicOfQuestion(question);
   if (!topic) return question;
   const problem = (callRecord?.setup?.plan?.problems ?? []).find(item => item?.question === number);
   const titles = (problem?.parts ?? []).map(part => line(part?.title)).filter(Boolean).join(' / ');

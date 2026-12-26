@@ -13,14 +13,11 @@ import electronPkg from 'electron';
 import { handleSafe } from './ipcUtils.js';
 import { loadInterviewHelperCareerSnapshot } from './interviewHelper.js';
 import { INTERVIEW_ANSWER_MIN_CARDS } from './interviewAnswerBank.js';
-import { cardKind } from './interviewCardKinds.js';
 import { applicationFolderJobUrl, createApplicationFolderRegistry, listApplicationFolders } from './interviewApplicationFolders.js';
 import { standaloneClaudeActivity } from './claudeTaskActivity.js';
 import { createInterviewClaudeTransport } from './interviewClaudeTransport.js';
 import { mapInterviewDisclosures } from './interviewQaDisclosures.js';
 import { readSavedListingSummary, saveListingSummary, summarizeListing } from './interviewListingSummary.js';
-import { planInterviewPracticeOrder } from './interviewQaPractice.js';
-import { configureInterviewPracticeRegistry, getInterviewPracticeRegistry } from './interviewPracticeRegistry.js';
 import { generateInterviewApproaches } from './interviewAnswerApproach.js';
 import { generateInterviewGapAnswers } from './interviewAnswerGap.js';
 import {
@@ -42,7 +39,6 @@ import {
   interviewQaSetOf,
   loadInterviewGeneralQa,
   loadInterviewQa,
-  saveInterviewPractice,
   saveInterviewQaCard,
   moveInterviewQaCard,
   undoClearInterviewQaCards,
@@ -101,47 +97,16 @@ import {
   publishInterviewPreparedAnswers,
 } from './interviewPreparedAnswers.js';
 
-export { normalizeInterviewPreparationJobUrl } from './interviewPreparationCommon.js';
-export {
-  captureInterviewPreparationBundle,
-  publishTypedJobBundle,
-  loadInterviewApplicationText,
-  loadInterviewListingText,
-  loadInterviewPreparationBundle,
-} from './interviewPreparationBundle.js';
-export {
-  isPublishedInterviewBrief,
-  interviewPreparedBriefRecordId,
-  loadInterviewPreparedBrief,
-  publishInterviewPreparedBrief,
-} from './interviewPreparedBrief.js';
-export {
-  validateTypedJobArgs,
-  validateInterviewPrepareCancelArgs,
-  validateTypedJobCancelArgs,
-  validateGeneralQaGenerateArgs,
-  validateGeneralQaCancelArgs,
-  validateInterviewPreparationLoadArgs,
-  validateInterviewPreparedBriefLoadArgs,
-  validateInterviewBriefRequestArgs,
-  validateInterviewPrepareArgs,
-} from './interviewPreparationArgs.js';
-export { INTERVIEW_EXACT_COPY_SUFFIX, validateInterviewBriefAssessment, buildInterviewBrief, validateGroundedResearchText } from './interviewBriefResearch.js';
-export {
-  buildInterviewPreparedAnswers,
-  buildInterviewGeneralAnswers,
-  loadInterviewPreparedAnswerBank,
-  publishInterviewPreparedAnswers,
-} from './interviewPreparedAnswers.js';
-
+export { loadInterviewApplicationText, loadInterviewListingText } from './interviewPreparationBundle.js';
+export { loadInterviewPreparedBrief } from './interviewPreparedBrief.js';
+export { validateInterviewPreparedBriefLoadArgs } from './interviewPreparationArgs.js';
 
 const { app } = electronPkg;
 
 // The page reader a typed link or found posting is read with: a plain HTTPS
-// fetch, then a rendered page, then the Parallel page reader. Loaded on first
-// use so the browser and fetch modules stay out of every other code path.
+// fetch, then the Parallel page reader for a page that needs a browser to
+// render. Loaded on first use so the fetch modules stay out of every other code path.
 async function defaultTypedReadPage(typed) {
-  // A plain fetch first, then the Parallel reader for a page that needs a browser to render.
   const [{ fetchOfficialPosting }, { parallelExtract, readParallelKey }] = await Promise.all([
     import('./officialPostingFetch.js'), import('./parallelSearch.js'),
   ]);
@@ -150,12 +115,6 @@ async function defaultTypedReadPage(typed) {
     readerPage: async (url, { signal } = {}) => ({ text: await parallelExtract({ url, key: await readParallelKey(), signal }) }),
   });
 }
-async function defaultPreparePractice({ userDataPath, nodeId, questions, opening, company, callText, signal }) {
-  const ordered = await planInterviewPracticeOrder({ questions, opening, company, callText, signal });
-  throwIfAborted(signal);
-  if (!ordered.length) return null;
-  return saveInterviewPractice({ userDataPath, nodeId, practice: { order: ordered } });
-}
 const interviewActivityKey = runId => `interview:${runId}`;
 // A failure code is a fixed upper-case identifier (CLAUDE_SAFEGUARD_BLOCKED, PARALLEL_SEARCH_EXHAUSTED, ...), never text.
 const PREPARE_FAILURE_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/u;
@@ -163,7 +122,6 @@ const PREPARE_FAILURE_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/u;
 export function registerInterviewPreparationHandlers({ appInstance = app, registerHandler = handleSafe, captureBundle = captureInterviewPreparationBundle, loadBundle = loadInterviewPreparationBundle, buildBrief = buildInterviewBrief, publishBrief = publishInterviewPreparedBrief,
   buildAnswers = buildInterviewPreparedAnswers, publishAnswers = publishInterviewPreparedAnswers, loadAnswers = loadInterviewPreparedAnswerBank,
   aiTransport = createInterviewClaudeTransport(), mapDisclosures = mapInterviewDisclosures, fillQa = fillInterviewQaFromPreparation,
-  preparePractice = defaultPreparePractice,
   // Reads the saved General and posting cards (files only).
   loadStoredQa = loadInterviewQa,
   fillApproaches = fillInterviewQaApproaches,
@@ -179,7 +137,6 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
   emptyQaScopes = emptyInterviewQaScopes,
   // Told after a Prepare wrote Q&A, so a window showing another interview reloads the shared sets.
   onQaChanged = null,
-  practiceRegistry = null,
   resolveAppliedJobsRoot = null,
   typedJob = null,
   readTypedPage = null,
@@ -336,27 +293,29 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
         topics: (qa.company.topics || []).map(topic => ({ ...topic, practiced: count(own, topic.id) })) },
     };
   };
+  // Every reply that replaces a set on screen carries the counts, or the panel would drop them.
+  const countedCompany = async (nodeId, section) => (await withPracticeCounts(nodeId, { foundation: { cards: [] }, company: section })).company;
+  const countedSet = (nodeId, scope, section) => (scope === 'foundation' ? countedGeneral(section) : countedCompany(nodeId, section));
   registerHandler('load-interview-qa', async (_event, args) => {
     validateQaLoadArgs(args);
     await bindPosting(args);
     return withPracticeCounts(args.nodeId, await loadInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
   }, { validateArgs: validateQaLoadArgs });
-  const topicsReply = async (nodeId, section) => ({ ...section, topics: (await withPracticeCounts(nodeId, { foundation: { cards: [] }, company: { ...section, cards: [] } })).company.topics });
   registerHandler('add-interview-qa-topic', async (_event, args) => {
     validateQaTopicAddArgs(args);
-    return topicsReply(args.nodeId, await addInterviewQaTopic({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, text: args.text }));
+    return countedCompany(args.nodeId, await addInterviewQaTopic({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, text: args.text }));
   }, { validateArgs: validateQaTopicAddArgs });
   registerHandler('delete-interview-qa-topic', async (_event, args) => {
     validateQaTopicDeleteArgs(args);
-    return topicsReply(args.nodeId, await deleteInterviewQaTopic({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, topicId: args.topicId }));
+    return countedCompany(args.nodeId, await deleteInterviewQaTopic({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, topicId: args.topicId }));
   }, { validateArgs: validateQaTopicDeleteArgs });
   registerHandler('save-interview-qa-card', async (_event, args) => {
     validateQaCardArgs(args, true);
-    return saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card });
+    return countedSet(args.nodeId, args.scope, await saveInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card }));
   }, { validateArgs: args => validateQaCardArgs(args, true) });
   // One answer written again: one AI call, from the career data and, for a job's card, its listing.
   let rewriteRuns = 0;
-  const rewriteAnswer = async ({ nodeId, scope, cardId, snapshotId, bundleArtifactId = null }) => {
+  const rewriteAnswer = async ({ nodeId, scope, cardId, snapshotId, bundleArtifactId = null }, signal) => {
     const userDataPath = appInstance.getPath('userData');
     const activityKey = `interview-answer-rewrite:${Date.now().toString(36)}-${(rewriteRuns += 1)}`;
     const snapshot = await loadCareer({ snapshotId, userDataPath });
@@ -364,51 +323,46 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     const bundle = bundleArtifactId ? await loadListing({ artifactId: bundleArtifactId, userDataPath }).catch(() => null) : null;
     try {
       const { callText } = aiTransport.withActivity?.(activityKey, nodeId) || aiTransport;
-      return await rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId,
-        generate: ({ question, answer, company, passedOn, siblings }) => generateInterviewAnswerRewrite({ question, answer, snapshot, callText, passedOn, siblings,
+      return await rewriteInterviewQaAnswer({ userDataPath, nodeId, scope, cardId, signal,
+        generate: ({ question, answer, company, passedOn, siblings }) => generateInterviewAnswerRewrite({ question, answer, snapshot, callText, signal, passedOn, siblings,
           company: scope === 'company' ? company : '', listingText: scope === 'company' ? bundle?.listingText || '' : '' }) });
     } finally { standaloneClaudeActivity.remove(activityKey); }
   };
-  registerHandler('rewrite-interview-qa-answer', async (_event, args) => {
+  registerHandler('rewrite-interview-qa-answer', async (_event, args, signal) => {
     validateQaRewriteArgs(args);
-    return rewriteAnswer(args);
+    return countedSet(args.nodeId, args.scope, await rewriteAnswer(args, signal));
   }, { validateArgs: validateQaRewriteArgs });
   registerHandler('add-interview-qa-card', async (_event, args) => {
     validateQaCardArgs(args, false);
-    return addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card });
+    return countedSet(args.nodeId, args.scope, await addInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, card: args.card }));
   }, { validateArgs: args => validateQaCardArgs(args, false) });
-  // ---------------------------------------------------------- practice --
-  // The registry backs the in-app practice call (electron/practiceCall/**).
-  // electron/interviewApp/main.js reads it back through
-  // getInterviewPracticeRegistry().
-  if (!practiceRegistry && !getInterviewPracticeRegistry()) configureInterviewPracticeRegistry({ userDataPath: appInstance.getPath('userData') });
   registerHandler('delete-interview-qa-card', async (_event, args) => {
     validateQaDeleteArgs(args);
-    return deleteInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, cardId: args.cardId });
+    return countedSet(args.nodeId, args.scope, await deleteInterviewQaCard({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope, cardId: args.cardId }));
   }, { validateArgs: validateQaDeleteArgs });
   registerHandler('clear-interview-qa-cards', async (_event, args) => {
     validateQaClearCardsArgs(args);
-    return clearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+    return countedSet(args.nodeId, args.scope, await clearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope }));
   }, { validateArgs: validateQaClearCardsArgs });
   registerHandler('clear-interview-qa-topics', async (_event, args) => {
     validateQaClearTopicsArgs(args);
-    return topicsReply(args.nodeId, await clearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
+    return countedCompany(args.nodeId, await clearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
   }, { validateArgs: validateQaClearTopicsArgs });
   registerHandler('undo-clear-interview-qa-cards', async (_event, args) => {
     validateQaClearCardsArgs(args);
-    return undoClearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+    return countedSet(args.nodeId, args.scope, await undoClearInterviewQaCards({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope }));
   }, { validateArgs: validateQaClearCardsArgs });
   registerHandler('undo-interview-qa', async (_event, args) => {
     validateQaClearCardsArgs(args);
-    return undoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+    return countedSet(args.nodeId, args.scope, await undoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope }));
   }, { validateArgs: validateQaClearCardsArgs });
   registerHandler('redo-interview-qa', async (_event, args) => {
     validateQaClearCardsArgs(args);
-    return redoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope });
+    return countedSet(args.nodeId, args.scope, await redoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId, scope: args.scope }));
   }, { validateArgs: validateQaClearCardsArgs });
   registerHandler('undo-clear-interview-qa-topics', async (_event, args) => {
     validateQaClearTopicsArgs(args);
-    return topicsReply(args.nodeId, await undoClearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
+    return countedCompany(args.nodeId, await undoClearInterviewQaTopics({ userDataPath: appInstance.getPath('userData'), nodeId: args.nodeId }));
   }, { validateArgs: validateQaClearTopicsArgs });
   // ------------------------------------------------------- General Q&A --
   // One set shared by every interview, written from career data alone (no listing, no research).
@@ -454,9 +408,9 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
     validateGeneralQaEmptyArgs(args);
     return countedGeneral(await redoInterviewQa({ userDataPath: appInstance.getPath('userData'), nodeId: null, scope: 'foundation' }));
   }, { validateArgs: validateGeneralQaEmptyArgs });
-  registerHandler('rewrite-general-qa-answer', async (_event, args) => {
+  registerHandler('rewrite-general-qa-answer', async (_event, args, signal) => {
     validateGeneralQaRewriteArgs(args);
-    return countedGeneral(await rewriteAnswer({ nodeId: null, scope: 'foundation', cardId: args.cardId, snapshotId: args.snapshotId }));
+    return countedGeneral(await rewriteAnswer({ nodeId: null, scope: 'foundation', cardId: args.cardId, snapshotId: args.snapshotId }, signal));
   }, { validateArgs: validateGeneralQaRewriteArgs });
   const generalRuns = new Map();
   registerHandler('generate-general-qa', async (_event, args, outer) => {
@@ -674,7 +628,7 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
           companyQuestions: bankCards.filter(card => interviewQaSetOf(card) === 'company').map(card => card.question) });
       });
       const checkedBank = answers?.bank || null;
-      // With no empty tab this writes nothing (there is no bank) and only returns the saved Q&A for the practice step.
+      // Called with no empty tab too: it writes no cards then, but the set still takes the company name.
       const qa = await fillQa({ userDataPath, nodeId: args.nodeId, bank: checkedBank, company, disclosureMapping, scopes });
       throwIfAborted(signal);
       if (qa && scopes.length) {
@@ -703,15 +657,6 @@ export function registerInterviewPreparationHandlers({ appInstance = app, regist
                 role: needRole ? { themes: published.brief.roleThemes, listingText: bundle?.listingText || '', existing } : null });
             } });
         });
-      }
-      if (qa) {
-        // Practice mode: an AI-planned interview order over every Foundation and
-        // company question, each recorded once with an on-device voice.
-        await optionalStep('practice preparation', 'Practice recordings could not be prepared this time.', () => preparePractice({
-          userDataPath, nodeId: args.nodeId, signal, callText, company,
-          questions: [...qa.foundation.cards, ...qa.company.cards].map(card => card.question),
-          // The questions the writer marked as the introduction (an earlier one is read by its wording).
-          opening: [...qa.foundation.cards, ...qa.company.cards].filter(card => cardKind(card) === 'intro').map(card => card.question) }));
       }
       // A posting's set is shared by its interviews: whichever one is on screen must show what this Prepare wrote.
       if (qa && writesPosting) { try { onQaChanged?.({ nodeId: args.nodeId }); } catch { /* a listener cannot fail a finished Prepare */ } }

@@ -161,17 +161,14 @@ function interviewsSection({ state, renderer }) {
 
 function claudeSection({ status, activity, now }) {
   const lines = ['## Claude worker'];
-  lines.push(`- ${status?.paused ? `Paused: ${code(status.pauseCode) || 'unknown reason'}` : 'Not paused'}`
-    + `${status?.providerNotice ? ` · notice: ${reportLine(status.providerNotice)}` : ''}`
-    + `${status?.searchNotice ? ` · search notice: ${reportLine(status.searchNotice)}` : ''}`);
+  lines.push(status?.searchNotice ? `- Search notice: ${reportLine(status.searchNotice)}` : '- No search notice');
   const tasks = Object.values(activity?.tasks || {});
   lines.push(`- Running ${count(activity?.running)} · waiting ${count(activity?.waiting)} · held keys ${Array.isArray(activity?.held) ? activity.held.length : 0} · accounts ${Array.isArray(activity?.claudeAccounts) ? activity.claudeAccounts.length : 'unknown'}`);
   for (const task of tasks) {
     lines.push(`- ${code(task?.task) || 'task'} · ${code(task?.state) || 'unknown'} / ${code(task?.phase) || 'unknown'}`
       + ` · model ${code(task?.model) || 'default'}${code(task?.effort) ? ` (${task.effort})` : ''}`
-      + ` · round ${count(task?.round)} · rejected ${count(task?.rejections)} · tool turns ${count(task?.toolTurns)}`
-      + ` · started ${seconds(now - task?.firstStartedAt)} ago · in this phase ${seconds(now - task?.phaseStartedAt)}`
-      + `${task?.failure?.code ? ` · last failure ${code(task.failure.code) || 'unknown'} (attempt ${count(task.failure.attempts)})` : ''}`);
+      + ` · round ${count(task?.round)} · tool turns ${count(task?.toolTurns)}`
+      + ` · started ${seconds(now - task?.firstStartedAt)} ago · in this phase ${seconds(now - task?.phaseStartedAt)}`);
     for (const step of (Array.isArray(task?.steps) ? task.steps : [])) {
       lines.push(`    - ${isoTime(step?.at)} ${reportLine(step?.label)}`);
     }

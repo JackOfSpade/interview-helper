@@ -5,8 +5,8 @@
 import { extractWhisperFeatures, N_MELS, N_FRAMES } from './whisperFeatures.js';
 import { createSessionHandle, firstOutput, makeTensor } from './onnxRuntime.js';
 
-export const SMART_TURN_INPUT = 'input_features';
-export const SMART_TURN_OUTPUT = 'logits';
+const SMART_TURN_INPUT = 'input_features';
+const SMART_TURN_OUTPUT = 'logits';
 
 export function createSmartTurn({ modelPath, ort } = {}) {
   const handle = createSessionHandle({ modelPath, ort });

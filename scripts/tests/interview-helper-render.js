@@ -564,7 +564,7 @@ const QA_SETUP_TESTS = [
             if (failNextSave) { failNextSave = false; throw new Error('Disk full'); }
             return { status: 'ready', cards: [fixture.company.cards[0], { ...args.card, author: 'user' }] };
           },
-          addInterviewQaCard: async args => { adds.push(args); return { status: 'ready', cards: [...fixture.company.cards, { ...args.card, id: 'c3', author: 'user', origin: 'user' }] }; },
+          addInterviewQaCard: async args => { adds.push(args); return { status: 'ready', cards: [...fixture.company.cards, { ...args.card, id: 'c3', author: 'user', origin: 'user', practiced: 3 }] }; },
           deleteInterviewQaCard: async args => { deletes.push(args); return { status: 'ready', cards: [fixture.company.cards[1]] }; },
         };
         const root = await mount(bundle, window, { nodes: sourceNodes() });
@@ -610,6 +610,7 @@ const QA_SETUP_TESTS = [
           await settle(bundle);
           assert(adds.length === 1 && adds[0].scope === 'company' && adds[0].nodeId === 'interview-helper' && adds[0].card.question === 'What would you change about Discord?' && !adds[0].card.id, 'Add must call addInterviewQaCard without an id');
           assert(article(window, 'What would you change about Discord?'), 'the added card must render from the returned section');
+          assert(article(window, 'What would you change about Discord?').querySelector('[data-practised]')?.getAttribute('data-practised') === '3', 'a card that comes back keeps the practised count the reply sends for it');
 
           const c1 = article(window, 'How would you grow Nitro?');
           await bundle.module.act(async () => { c1.querySelector('button[aria-expanded]').click(); await flush(); });
@@ -1092,6 +1093,40 @@ export default [
           await bundle.module.act(async () => { button(window, 'Prepare interview').click(); await flush(); });
           assert(preparationArgs?.nodeId === nodeId && preparationArgs.manualAiRunId.length <= 160, 'preparation must reach IPC with a bounded run id even for a 160-character node id');
         } finally { await bundle.module.act(async () => preparationRoot.unmount()); }
+      });
+    },
+  },
+  {
+    name: 'interview helper render: while dropped career files are converted Prepare is not offered and another drag is not invited',
+    async run() {
+      await withDomBundledProbe(async (bundle, window) => {
+        const conversion = deferred(); const prepares = []; const parses = [];
+        window.electronAPI = {
+          getPathForFile: file => `/orig/${file.name}`,
+          loadInterviewHelperCareerSnapshot: async () => ({ snapshot: snapshot() }),
+          loadInterviewApplicationBundle: async () => publicBundle(),
+          prepareInterviewBrief: async args => { prepares.push(args); return new Promise(() => {}); },
+          parseCareerData: async args => { parses.push(args); return { success: false, error: 'stop' }; },
+        };
+        window.interviewAppAPI = { convertCareerFiles: () => conversion.promise };
+        const root = await mount(bundle, window, { initialData: { ...CAREER_READY, interviewHelperJobUrl: JOB_URL, interviewHelperApplicationBundle: { artifactId: BUNDLE_ID, label: 'Acme application', digest: BUNDLE_DIGEST } } });
+        try {
+          await settle(bundle);
+          assert(button(window, 'Prepare interview'), 'the fixture can prepare before the drop');
+          const fire = async (type, names = []) => {
+            const event = new window.Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: names.map(name => ({ name })) } });
+            await bundle.module.act(async () => { window.document.querySelector('[data-career-drop]').dispatchEvent(event); await flush(); });
+            return event;
+          };
+          await fire('drop', ['new-cv.pdf']);
+          assert(text(window).includes('Converting files to text'), 'the conversion is running');
+          assert(!button(window, 'Prepare interview'), 'Prepare would use the old career data and drop the new files');
+          const over = await fire('dragover');
+          assert(over.defaultPrevented && !text(window).includes('Drop to replace'), 'a drop that would be ignored is not invited, and the file is still not opened');
+          await bundle.module.act(async () => { conversion.resolve({ success: true, files: [{ name: 'new-cv.pdf', status: 'converted', filePath: '/conv/new-cv.pdf.txt', method: 'ai', token: 't' }] }); await flush(); await flush(); });
+          assert(parses.length === 1 && !prepares.length, 'the converted files are imported');
+        } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },
   },
@@ -1775,25 +1810,6 @@ export default [
           Object.defineProperty(other, 'dataTransfer', { value: { files: [{ name: 'resume.md' }, { name: 'different.md' }] } });
           await bundle.module.act(async () => { target.dispatchEvent(other); await flush(); await flush(); });
           assert(parseCalls.length === 1, 'a genuinely different file set must still be refused');
-        } finally { await bundle.module.act(async () => root.unmount()); }
-      });
-    },
-  },
-  {
-    name: 'interview helper render: Retry on a failed career import is disabled while the node is locked',
-    async run() {
-      await withDomBundledProbe(async (bundle, window) => {
-        window.electronAPI = { getPathForFile: file => `/private/candidate/${file.name}`, parseCareerData: async () => ({ success: false }) };
-        const root = await mount(bundle, window, {
-          initialData: {
-            locked: true, interviewHelperCareerMode: 'import', interviewHelperCareerGeneration: 'interview-helper:interview-helper:locked',
-            interviewHelperCareerCompilation: { version: 1, status: 'failed', generation: 'interview-helper:interview-helper:locked', manualAiRunId: 'interview-helper:compile:interview-helper:locked' },
-            interviewHelperCareerFilenames: ['resume.md'],
-          },
-        });
-        try {
-          const retry = button(window, 'Retry');
-          assert(retry && retry.disabled, 'a locked node must not offer a Retry that silently does nothing');
         } finally { await bundle.module.act(async () => root.unmount()); }
       });
     },

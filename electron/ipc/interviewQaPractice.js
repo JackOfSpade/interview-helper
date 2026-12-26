@@ -2,20 +2,12 @@
  * Practice mode for the Interview Helper: the app runs the call in its own
  * practice window and the feedback arrives over the in-app transport.
  *
- * At setup an AI call plans a realistic interview order over every Foundation
- * and company question. A practice run is armed with a one-shot session code,
- * which binds the recorded call (and its feedback) to that run. This module
- * holds the codes, the order planning and the feedback validation the call
- * and the registry share.
+ * This module holds the questions a call draws from and the feedback schema and
+ * validation that the call's review and the practice history share.
  */
-import crypto from 'node:crypto';
-import { normalizeQuestion } from './interviewQaStore.js';
+import { normalizeQuestion } from './interviewQaCardText.js';
 
 const PRACTICE_MAX_QUESTIONS = 40;
-const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-const CODE_LENGTH = 20;
-export const PRACTICE_CODE_RE = new RegExp(`^PRACTICE-[${CODE_ALPHABET}]{${CODE_LENGTH}}$`, 'u');
-
 // `question` bounds a planned question the host copies from the plan itself (it is never the model's own text), so it is generous.
 const LIMITS = Object.freeze({
   text: 600, long: 1500, short: 300, question: 4000, transcriptText: 4000, transcript: 200, planned: PRACTICE_MAX_QUESTIONS, moments: 30, priorities: 5,
@@ -24,72 +16,13 @@ const LIMITS = Object.freeze({
 export const PRACTICE_FEEDBACK_LIMITS = LIMITS;
 const PRACTICE_MOMENT_KINDS = Object.freeze(['small-talk', 'curveball', 'off-topic', 'follow-up', 'questions-for-interviewer', 'closing', 'other']);
 
-export function newPracticeCode(randomBytes = crypto.randomBytes) {
-  const bytes = randomBytes(CODE_LENGTH);
-  let out = '';
-  for (let index = 0; index < CODE_LENGTH; index += 1) out += CODE_ALPHABET[bytes[index] % CODE_ALPHABET.length];
-  return `PRACTICE-${out}`;
-}
-export const practiceCodeHash = code => crypto.createHash('sha256').update(String(code)).digest('hex');
+// -------------------------------------------------------------- questions --
 
-// ------------------------------------------------------------------ order --
-
-const INTERVIEW_PRACTICE_ORDER_SCHEMA = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['order'],
-  properties: { order: { type: 'array', maxItems: PRACTICE_MAX_QUESTIONS, items: { type: 'integer', minimum: 0, maximum: PRACTICE_MAX_QUESTIONS - 1 } } },
-});
-
-// The questions that are the introduction: those named in `opening`, none when `opening` is not given.
-function introductionIndices(questions, opening) {
-  if (!Array.isArray(opening)) return [];
-  const marked = new Set(opening.map(normalizeQuestion));
-  return questions.flatMap((question, index) => (marked.has(normalizeQuestion(question)) ? [index] : []));
-}
-
-/**
- * `opening` lists the questions that are the introduction (the cards the
- * answer writer marked as kind intro). The interviewer starts with it.
- */
-function interviewPracticeOrderPrompt({ questions, company, opening }) {
-  const openers = introductionIndices(questions, opening);
-  return `Plan the order an interviewer at ${JSON.stringify(company || 'this company')} would most plausibly ask these questions in one practice interview. Use every question exactly once. Follow a natural interview arc: an introduction first, motivation (why this role/company) early, experience, projects and behavioral questions in the middle, technical or role-specific questions after rapport is built, and closing or reflective questions last. Within each phase, vary the order the way a real interviewer would rather than listing questions in their given order. ${openers.length ? `The introduction is index ${openers[0]}: it must come first. ` : ''}Return {"order":[index,...]} using the indices below.\nQUESTIONS:\n${JSON.stringify(questions.map((question, index) => ({ index, question })))}`;
-}
-
-/**
- * The order must use every index once and never leave the introduction late.
- * `opening` names the introduction questions; without it none is held first.
- */
-export function validatePracticeOrder(value, questions, { opening } = {}) {
-  const order = Array.isArray(value?.order) ? value.order : null;
-  if (!order) throw new Error('order-shape: return {"order":[...]} with every index once.');
-  const indices = new Set(order);
-  if (order.length !== questions.length || indices.size !== questions.length || order.some(index => !Number.isInteger(index) || index < 0 || index >= questions.length)) {
-    throw new Error(`order-permutation: use each index 0..${questions.length - 1} exactly once.`);
-  }
-  const intro = introductionIndices(questions, opening)[0] ?? -1;
-  if (intro >= 0 && order[0] !== intro) throw new Error(`order-intro: the introduction (index ${intro}) must be asked first.`);
-  return order;
-}
-
-export async function planInterviewPracticeOrder({ questions, opening, company, callText, signal }) {
-  const byKey = new Map();
-  for (const item of questions) if (typeof item === 'string' && item.trim() && !byKey.has(normalizeQuestion(item))) byKey.set(normalizeQuestion(item), item.trim());
-  const unique = [...byKey.values()].slice(0, PRACTICE_MAX_QUESTIONS);
-  if (unique.length < 2) return unique;
-  const reply = await callText(interviewPracticeOrderPrompt({ questions: unique, company, opening }), {
-    signal, task: 'interview-qa-practice', claudeStage: 'qa-practice-order', responseSchema: INTERVIEW_PRACTICE_ORDER_SCHEMA,
-    responseValidator: value => validatePracticeOrder(value, unique, { opening }),
-  });
-  return validatePracticeOrder(reply, unique, { opening }).map(index => unique[index]);
-}
-
-/** Put saved order first, then any card the plan does not know yet. */
-export function orderPracticeQuestions(cards, savedOrder = []) {
+/** The cards a practice call draws from: one per question, at most as many as a call can plan. */
+export function orderPracticeQuestions(cards) {
   const byKey = new Map();
   for (const card of cards || []) if (typeof card?.question === 'string' && card.question.trim() && !byKey.has(normalizeQuestion(card.question))) byKey.set(normalizeQuestion(card.question), card);
-  const ordered = [];
-  for (const question of savedOrder || []) { const card = byKey.get(normalizeQuestion(question)); if (card) { ordered.push(card); byKey.delete(normalizeQuestion(question)); } }
-  return [...ordered, ...byKey.values()].slice(0, PRACTICE_MAX_QUESTIONS);
+  return [...byKey.values()].slice(0, PRACTICE_MAX_QUESTIONS);
 }
 
 // --------------------------------------------------------------- feedback --
@@ -111,9 +44,8 @@ const INTERVIEW_PRACTICE_DELIVERY_SCHEMA = Object.freeze({
   },
 });
 export const INTERVIEW_PRACTICE_FEEDBACK_SCHEMA = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['session', 'overall', 'planned', 'priorities'],
+  type: 'object', additionalProperties: false, required: ['overall', 'planned', 'priorities'],
   properties: {
-    session: { type: 'string', description: 'The practice session code from the starter message.' },
     overall: { type: 'object', additionalProperties: false, required: ['score', 'summary'], properties: { score: scoreSchema, summary: str(LIMITS.long) }, description: 'The whole call, not only the planned questions.' },
     planned: { type: 'array', maxItems: LIMITS.planned, items: { type: 'object', additionalProperties: false, required: ['question', 'asked'], properties: {
       question: str(LIMITS.question), asked: { type: 'boolean' }, askedAs: str(LIMITS.short), score: { ...scoreSchema, description: 'Only for questions you asked; omit it for unasked ones.' },

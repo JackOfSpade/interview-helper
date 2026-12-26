@@ -49,7 +49,7 @@ async function harness({ phase = 'ringing', deps = {} } = {}) {
     BrowserWindow: FakeWindow, ipcMain, isAuthorizedOwner: () => true, userDataPath: tmp,
     store: { readRecord: async callId => ({ callId, nodeId: 'n1' }) }, service, ...deps,
   });
-  return { windows, invoke, calls, service, controller };
+  return { windows, invoke, calls, service, controller, channels: () => [...ipc.keys()] };
 }
 
 test('a replay opens on the service replay phase for that call in a fresh window', async () => {
@@ -173,9 +173,17 @@ test('a refused start brings the running call window forward', async () => {
 test('declining without feedback closes the window with the call', async () => {
   const { windows, invoke, calls } = await harness({ phase: 'ringing' });
   await invoke('practice-call:start', { nodeId: 'n1' });
-  await invoke('practice-call-window:hang-up', { feedback: false });
-  assert.deepEqual(calls.hangUp, [{ feedback: false }]);
+  await invoke('practice-call-window:leave');
+  await invoke('practice-call-window:choose-feedback', false);
+  assert.deepEqual(calls.hangUp, [{ feedback: 'ask' }]);
   assert.equal(windows[0].destroyed, true);
+});
+
+test('dispose takes every registered channel away again', async () => {
+  const { controller, channels } = await harness();
+  assert(channels().includes('practice-call:interview-running'));
+  controller.dispose();
+  assert.deepEqual(channels(), []);
 });
 
 test('declining keeps the window on the missed call, which can be returned or cancelled', async () => {

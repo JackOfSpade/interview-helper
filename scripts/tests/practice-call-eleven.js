@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readElevenLabsKey, KEYCHAIN_SERVICE, SECURITY_BIN } from '../../electron/practiceCall/eleven/elevenKey.js';
 import {
-  createDialogueVoiceFactory, fetchSubscriptionTier, rateForTier, wordsFromAlignment, VOICE_STABILITY, KEEP_ALIVE_MS, PAID_RATE, FREE_RATE,
+  createDialogueVoiceFactory, fetchSubscriptionTier, rateForTier, wordsFromAlignment, VOICE_STABILITY, KEEP_ALIVE_MS, VOICE_STALL_MS, PAID_RATE, FREE_RATE,
 } from '../../electron/practiceCall/eleven/dialogueVoice.js';
 import {
-  listConversationalVoices, pickPersonaVoice, isEnglishVoice, isStandardPrice, normalizeGender, voiceCharacterOf,
+  pickPersonaVoice, isEnglishVoice, isStandardPrice, normalizeGender, voiceCharacterOf,
 } from '../../electron/practiceCall/eleven/voiceCatalog.js';
 import { createVoicePoolStore, drawVoice } from '../../electron/practiceCall/eleven/voiceLibrary.js';
 import { transcribeVerbatim } from '../../electron/practiceCall/eleven/scribe.js';
@@ -43,6 +43,7 @@ function fakeClock() {
     setTimeout(fn, ms) { seq += 1; timers.set(seq, { fn, ms }); return seq; },
     clearTimeout(id) { timers.delete(id); },
     delays: () => [...timers.values()].map(timer => timer.ms),
+    ids: ms => [...timers].filter(([, timer]) => timer.ms === ms).map(([id]) => id),
     fire() {
       const due = [...timers.values()];
       timers.clear();
@@ -340,6 +341,50 @@ export default [
     },
   },
   {
+    name: 'practice call eleven: a voice that stops answering fails the line instead of leaving it pending',
+    async run() {
+      // Never opens, opens and says nothing, and goes quiet after some audio.
+      for (const stage of ['never-opens', 'silent', 'after-audio']) {
+        const { factory, clock } = paidFactory();
+        const stream = factory.open({ utteranceId: `stall-${stage}` });
+        const socket = latest();
+        const errors = [];
+        stream.onError(error => errors.push(error.code));
+        stream.sendText('Hello there.');
+        if (stage !== 'never-opens') socket.open();
+        const outcome = stream.finish().then(() => 'ok', error => error.code);
+        if (stage === 'after-audio') socket.message({ audio: pcm(441) });
+        assert.ok(clock.delays().includes(VOICE_STALL_MS), `${stage}: a stall limit is running`);
+        clock.fire();
+        assert.equal(await outcome, 'voice-network', stage);
+        assert.deepEqual(errors, ['voice-network'], stage);
+        assert.equal(socket.closed, true, stage);
+        assert.equal(clock.delays().length, 0, stage);
+      }
+    },
+  },
+  {
+    name: 'practice call eleven: every frame restarts the stall limit, so a long slow line is not cut',
+    async run() {
+      const { factory, clock } = paidFactory();
+      const stream = factory.open({ utteranceId: 'stall-slow' });
+      const socket = latest();
+      socket.open();
+      stream.sendText('A long line.');
+      const outcome = stream.finish();
+      for (let chunk = 0; chunk < 3; chunk += 1) {
+        const before = clock.ids(VOICE_STALL_MS);
+        socket.message({ audio: pcm(441) });
+        const after = clock.ids(VOICE_STALL_MS);
+        assert.equal(after.length, 1);
+        assert.notDeepEqual(after, before);
+      }
+      socket.message({ is_final: true });
+      assert.deepEqual(await outcome, { ok: true });
+      assert.equal(clock.delays().length, 0);
+    },
+  },
+  {
     name: 'practice call eleven: cancel closes the socket and silences every callback',
     async run() {
       const { factory, clock } = paidFactory();
@@ -414,46 +459,6 @@ export default [
         assert.equal(String(error.message).includes(KEY), false);
         assert.equal(String(error.stack).includes(KEY), false);
       }
-    },
-  },
-  {
-    name: 'practice call eleven: the voice catalogue pages and keeps conversational gendered voices',
-    async run() {
-      const calls = [];
-      const pages = [
-        {
-          voices: [
-            { voice_id: 'v-roger', name: 'Roger', labels: { gender: 'male', use_case: 'conversational', accent: 'american', age: 'middle_aged' } },
-            { voice_id: 'v-narrator', name: 'Narrator', labels: { gender: 'male', use_case: 'narrative', accent: 'british' } },
-          ],
-          has_more: true,
-          next_page_token: 'page-2',
-        },
-        {
-          voices: [
-            { voice_id: 'v-river', name: 'River', labels: { gender: 'neutral', use_case: 'Conversational, Social media', accent: 'american', age: 'young' } },
-            { voice_id: 'v-unlabeled', name: 'Unlabeled', labels: { use_case: 'conversational' } },
-          ],
-          has_more: false,
-          next_page_token: null,
-        },
-      ];
-      const voices = await listConversationalVoices({
-        key: KEY,
-        fetch: async (url, options) => {
-          calls.push({ url: new URL(url), options });
-          return responses(pages[calls.length - 1]);
-        },
-      });
-      assert.deepEqual(voices.map(voice => voice.voiceId), ['v-roger', 'v-river']);
-      assert.equal(calls.length, 2);
-      assert.equal(calls[0].url.pathname, '/v2/voices');
-      assert.equal(calls[0].url.searchParams.get('page_size'), '100');
-      assert.equal(calls[0].url.searchParams.has('next_page_token'), false);
-      assert.equal(calls[1].url.searchParams.get('next_page_token'), 'page-2');
-      assert.equal(calls[0].options.headers['xi-api-key'], KEY);
-      assert.equal(voices[1].gender, 'neutral');
-      assert.equal(voices[1].accent, 'american');
     },
   },
   {
@@ -543,7 +548,7 @@ export default [
   {
     name: 'practice call eleven: Scribe maps failures and never echoes the key',
     async run() {
-      const fs = { readFileSync: () => Buffer.from('data') };
+      const fs = { promises: { readFile: async () => Buffer.from('data') } };
       await assert.rejects(
         transcribeVerbatim({
           path: '/tmp/take-2.wav',
@@ -718,33 +723,8 @@ export default [
     },
   },
   {
-    name: 'practice call eleven: the catalogue drops non-English and premium-priced voices',
-    async run() {
-      const page = {
-        voices: [
-          {
-            voice_id: 'v-xin', name: 'Xin', category: 'professional',
-            labels: { use_case: 'conversational', gender: 'male', language: 'zh', accent: 'beijing mandarin' },
-            verified_languages: [{ language: 'zh', accent: 'mandarin' }],
-          },
-          {
-            voice_id: 'v-premium', name: 'Premium', category: 'professional',
-            labels: { use_case: 'conversational', gender: 'female', accent: 'american' },
-            sharing: { rate: 2 },
-          },
-          {
-            voice_id: 'v-roger', name: 'Roger', category: 'premade',
-            labels: { use_case: 'conversational', gender: 'male', accent: 'american', age: 'middle_aged' },
-            verified_languages: [],
-          },
-        ],
-        has_more: false,
-      };
-      const voices = await listConversationalVoices({ key: KEY, fetch: async () => responses(page) });
-      assert.deepEqual(voices.map(voice => voice.voiceId), ['v-roger']);
-      assert.equal(voices[0].language, '');
-      assert.equal(voices[0].rate, null);
-      assert.deepEqual(voices[0].verifiedLanguages, []);
+    name: 'practice call eleven: the voice filters keep English voices at the standard price',
+    run() {
       assert.equal(isEnglishVoice({ labels: { language: 'zh' } }), false);
       assert.equal(isEnglishVoice({ verified_languages: [{ language: 'zh' }] }), false);
       assert.equal(isEnglishVoice({ fine_tuning: { language: 'zh' } }), false);
@@ -756,11 +736,6 @@ export default [
       assert.equal(isStandardPrice({ sharing: { rate: 1.5 } }), false);
       assert.equal(isStandardPrice({}), true);
       assert.equal(isStandardPrice({ rate: null }), true);
-    },
-  },
-  {
-    name: 'practice call eleven: mandarin, cantonese and taiwanese accents use the chinese pool',
-    async run() {
     },
   },
   {

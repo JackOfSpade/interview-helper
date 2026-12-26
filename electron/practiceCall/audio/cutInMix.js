@@ -1,7 +1,7 @@
 // How one voice cuts into another on the call, as sound: the interrupted voice keeps going for a moment
 // under the interrupter and fades out, so the two are heard together the way real overlaps are.
-// Shared by the panel voice (one interviewer cutting into another, electron/practiceCall/eleven/panelVoice.js)
-// and the engine (an interviewer cutting into the candidate's voice). Pure: 16-bit little-endian mono PCM in, out.
+// Used by the panel voice (one interviewer cutting into another, electron/practiceCall/eleven/panelVoice.js).
+// Pure: 16-bit little-endian mono PCM in, out.
 
 /**
  * A cut-in starts this long before the interrupted voice's SPEECH ends (not its buffer: a synthesised
@@ -47,18 +47,4 @@ export function mixHeadInto(data, head, offset = 0) {
     mixed.writeInt16LE(Math.max(-32768, Math.min(32767, sum)), offset + i * 2);
   }
   return { mixed, rest: head.subarray(count * 2) };
-}
-
-/** The first sample of speech in `buffer` (first 20 ms window at speech level, refined to its first loud sample), or -1. */
-export function firstSpeechSample(buffer, rate) {
-  const win = Math.max(1, msSamples(rate, CUT_IN_LEVEL_WINDOW_MS));
-  const total = buffer.length >> 1;
-  for (let lo = 0; lo < total; lo += win) {
-    const hi = Math.min(total, lo + win);
-    if (windowRms(buffer, lo, hi) < CUT_IN_SPEECH_FLOOR) continue;
-    let at = lo;
-    while (at < hi && Math.abs(buffer.readInt16LE(at * 2)) < CUT_IN_SPEECH_FLOOR) at += 1;
-    return at;
-  }
-  return -1;
 }

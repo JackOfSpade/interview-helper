@@ -17,7 +17,7 @@ import { buildInterviewerInstructions, formatTurnMessage } from '../../electron/
 import { connectedMarker } from '../../electron/interviewPracticeCallEngine.js';
 
 // Plausible listener reactions of 4 to 9 words, used in turn; the real ones come from the opener session.
-const REACTIONS = [
+export const REACTIONS = [
   'Mm-hm, okay, I follow that.', 'Yeah, sure, happy to.', 'Ah, okay, I hear you.', 'Gotcha, okay, thanks for that.',
   'Fair enough, yeah, that\'s alright.', 'Right, yeah, got it.', 'No worries, that\'s totally fine.', 'I see. Okay, thanks for walking me through that.',
   'Yeah, good question.', 'Oh, nice, glad to hear that.',
@@ -57,6 +57,17 @@ export function callPlanFrom(call) {
   };
 }
 
+/** The interviewer instructions' options for a replay of a saved call. */
+export function standInOptions(call) {
+  return {
+    persona: { name: call.persona?.name, role: call.persona?.role, team: call.persona?.team, temperament: call.persona?.temperament, voice: call.persona?.voice },
+    brief: { company: 'Nexon Korea', role: 'Client Programmer, action RPG' }, // stand-in: the real brief is not kept in the call record
+    plan: [], targetMinutes: [25, 30],
+    panel: (call.panel || []).map(e => ({ id: e.id, name: e.name, role: e.role, focus: e.focus, joins: e.joins, voice: e.voice })),
+    callPlan: callPlanFrom(call),
+  };
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -65,13 +76,7 @@ async function main() {
   if (!positionals[0]) throw new Error('Usage: main-first-sentence.mjs <call.json> [--model opus] [--effort low] [--limit 26] [--json OUT]');
   const call = JSON.parse(await fs.readFile(positionals[0], 'utf8'));
   const lines = (call.transcript || []).filter(e => e.speaker === 'candidate' && String(e.text ?? '').trim()).slice(0, Math.max(1, Number.parseInt(values.limit, 10) || 26));
-  const options = {
-    persona: { name: call.persona?.name, role: call.persona?.role, team: call.persona?.team, temperament: call.persona?.temperament, voice: call.persona?.voice },
-    brief: { company: 'Nexon Korea', role: 'Client Programmer, action RPG' }, // stand-in: the real brief is not kept in the call record
-    plan: [], targetMinutes: [25, 30],
-    panel: (call.panel || []).map(e => ({ id: e.id, name: e.name, role: e.role, focus: e.focus, joins: e.joins, voice: e.voice })),
-    callPlan: callPlanFrom(call),
-  };
+  const options = standInOptions(call);
   const session = await createInterviewerSession({ model: values.model, effort: values.effort, ...(values.claude ? { claudeBin: values.claude } : {}) });
   const rows = [];
   try {

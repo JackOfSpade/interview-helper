@@ -73,30 +73,6 @@ function findPauses(flags, frameMs, startMs) {
   return pauses;
 }
 
-function tokenise(words) {
-  const tokens = [];
-  for (const word of words ?? []) {
-    for (const piece of String(word?.text ?? '').toLowerCase().split(/\s+/)) {
-      const token = piece.replace(/[^\p{L}\p{N}]/gu, '');
-      if (token) tokens.push(token);
-    }
-  }
-  return tokens;
-}
-
-// Immediately repeated tokens or adjacent token pairs; no vocabulary lists.
-function countRestarts(tokens) {
-  let restarts = 0;
-  for (let i = 1; i < tokens.length; i += 1) {
-    if (tokens[i] === tokens[i - 1]) { restarts += 1; continue; }
-    if (i + 1 < tokens.length && tokens[i] === tokens[i - 2] && tokens[i + 1] === tokens[i - 1]) {
-      restarts += 1;
-      i += 1;
-    }
-  }
-  return restarts;
-}
-
 function pitchSummaryOf({ f0 }) {
   const voiced = [];
   for (const hz of f0) if (hz > 0) voiced.push(hz);
@@ -108,14 +84,7 @@ function pitchSummaryOf({ f0 }) {
   return { pitchMedianHz: round(median(voiced), 1), pitchRangeSt: round(rangeSt, 2) };
 }
 
-function wordsInsideTurn(words, startMs, endMs) {
-  return (words ?? []).filter(word => {
-    const midpoint = ((word?.startMs ?? 0) + (word?.endMs ?? 0)) / 2;
-    return midpoint >= startMs && midpoint < endMs;
-  });
-}
-
-function measureTurn({ samples, sampleRate, startMs = 0, words = [] }) {
+function measureTurn({ samples, sampleRate, startMs = 0 }) {
   const pcm = samples instanceof Float32Array ? samples : Float32Array.from(samples ?? []);
   if (!(sampleRate > 0)) throw new Error('turnProsody: sampleRate must be positive');
   const { db, frameMs } = frameDb(pcm, sampleRate);
@@ -130,24 +99,18 @@ function measureTurn({ samples, sampleRate, startMs = 0, words = [] }) {
     speechDb.push(db[i]);
   }
   const speechMs = Math.round(speechFrames * frameMs);
-  const durationMs = Math.round((pcm.length * 1000) / sampleRate);
-  const turnWords = wordsInsideTurn(words, startMs, startMs + durationMs);
-  const wordsPerMinute = speechMs > 0 ? round((turnWords.length / speechMs) * 60000, 1) : 0;
   speechDb.sort((a, b) => a - b);
 
   return {
     pcm,
     withPitch: ({ pitchMedianHz, pitchRangeSt }) => ({
       speechMs,
-      wordsPerMinute,
       pauses,
       pauseCount: pauses.length,
       longestPauseMs: pauses.reduce((longest, pause) => Math.max(longest, pause.endMs - pause.startMs), 0),
       pitchMedianHz,
       pitchRangeSt,
       loudnessDb: speechDb.length ? round(median(speechDb), 1) : SILENCE_DB,
-      restarts: countRestarts(tokenise(turnWords)),
-      wordCount: turnWords.length,
     }),
   };
 }

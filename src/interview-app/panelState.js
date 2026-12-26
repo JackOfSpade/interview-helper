@@ -1,8 +1,8 @@
 // What the interview setup panel reads from and writes to a saved interview: pure checks and patches, no React.
 import { preparationFailureMessageFor } from '../utils/preparationFailureMessages';
+import { SHA_256_HEX_RE } from '../utils/sha256Hex';
 import { canonicalInterviewJobUrl, interviewPreparationInputDigest, validInterviewPreparationBrief } from '../utils/interviewHelper';
 
-export const SHA_256_HEX_RE = /^[a-f0-9]{64}$/u;
 export const snapshotId = value => typeof value === 'string' && SHA_256_HEX_RE.test(value) ? value : null;
 // File names and labels are retained in the saved interview. Do not
 // silently remove invisible characters: doing so can make the displayed value

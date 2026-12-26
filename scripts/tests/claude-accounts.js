@@ -80,15 +80,13 @@ export default [
         id: 'default', isDefault: true, active: true, loggedIn: null, email: null,
         subscriptionType: null, limitedUntil: null, limitType: null,
       });
-      assert.equal(f.accounts.activeClaudeAccountId(), 'default');
-      assert.deepEqual(f.accounts.removeClaudeAccount('default'), { ok: false, reason: 'default' });
       assert.equal(f.cli.calls.length, 0, 'a missing CLI answers unknown rather than spawning');
     },
   },
   {
     name: 'claude accounts: add signs in, shares projects with the default account and persists',
     async run() {
-      const f = fixture({ statusFor: (dir) => (dir.startsWith(path.join(f.userDataDir, 'claude-accounts')) ? { loggedIn: true, email: 'second@example.com', subscriptionType: 'pro' } : { loggedIn: true, email: 'first@example.com', subscriptionType: 'max' }) });
+      const f = fixture({ statusFor: (dir) => (dir?.startsWith(path.join(f.userDataDir, 'claude-accounts')) ? { loggedIn: true, email: 'second@example.com', subscriptionType: 'pro' } : { loggedIn: true, email: 'first@example.com', subscriptionType: 'max' }) });
       fs.mkdirSync(path.join(f.defaultDir, 'projects'), { recursive: true });
       fs.writeFileSync(path.join(f.defaultDir, 'projects', 'session.jsonl'), '{}\n');
       const added = await f.accounts.addClaudeAccount();
@@ -104,28 +102,6 @@ export default [
       const login = f.cli.calls.find(call => call.args[1] === 'login');
       assert.equal(login.args[2], '--claudeai');
       assert.equal(login.options.env.CLAUDE_CONFIG_DIR, dir);
-      // Removing the added account drops its folder but never the default history.
-      assert.deepEqual(f.accounts.removeClaudeAccount(added.account.id), { ok: true });
-      assert.equal(fs.existsSync(dir), false);
-      assert.equal(fs.existsSync(path.join(f.defaultDir, 'projects', 'session.jsonl')), true);
-      const list = await f.accounts.listClaudeAccounts();
-      assert.deepEqual(list.map(item => item.id), ['default']);
-    },
-  },
-  {
-    name: 'claude accounts: a status check that ends after its account was removed changes nothing',
-    async run() {
-      const g = fixture({ statusFor: dir => (dir.includes('acct-') ? { loggedIn: true, email: 'second@example.com' } : { loggedIn: true, email: 'first@example.com' }), login: () => ({ code: 0 }) });
-      const second = await g.accounts.addClaudeAccount();
-      assert.equal(second.ok, true);
-      g.advance(120_000);
-      let pushes = 0;
-      g.accounts.subscribeClaudeAccounts(() => { pushes += 1; });
-      const pending = g.accounts.refreshClaudeAccountStatus(second.account.id);
-      assert.deepEqual(g.accounts.removeClaudeAccount(second.account.id), { ok: true });
-      const afterRemove = pushes;
-      await pending;
-      assert.equal(pushes, afterRemove, 'a removed account does not announce its late status');
     },
   },
   {
@@ -174,7 +150,7 @@ export default [
       const resetsAt = 1_700_000_000_000 + 5 * 60_000;
       const marked = f.accounts.markClaudeAccountLimited('default', { resetsAt, limitType: 'five_hour' });
       assert.deepEqual(marked, { nextAccountId: id, accountId: 'default', limitedUntil: resetsAt + 60_000, limitType: 'five_hour' });
-      assert.equal(f.accounts.activeClaudeAccountId(), id);
+      assert.equal(f.accounts.applyClaudeAccountEnv({}).accountId, id);
       assert.equal(registryOf(f.userDataDir).activeId, id);
       const after = f.accounts.listClaudeAccountsCached();
       assert.equal(after[0].limitedUntil, resetsAt + 60_000);
@@ -185,7 +161,7 @@ export default [
       assert.equal(f.accounts.listClaudeAccountsCached()[1].limitType, null);
       assert.equal(f.accounts.listClaudeAccountsCached()[1].limitedUntil, 1_700_000_000_000 + 10 * 60_000);
       f.accounts.clearClaudeAccountLimits();
-      assert.equal(f.accounts.activeClaudeAccountId(), id, 'the persisted switch survives a cleared limit');
+      assert.equal(f.accounts.applyClaudeAccountEnv({}).accountId, id, 'the persisted switch survives a cleared limit');
       assert.deepEqual(f.accounts.listClaudeAccountsCached().map(item => item.limitedUntil), [null, null]);
     },
   },
@@ -212,6 +188,18 @@ export default [
       assert.equal(bound.accountId, id);
       assert.equal(bound.env.CLAUDE_CONFIG_DIR, dir);
       assert.equal(bound.env.KEEP, 'yes');
+    },
+  },
+  {
+    name: 'claude accounts: status and sign-in see the environment a call would',
+    async run() {
+      const inherited = { HOME: '/h', ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'desktop' };
+      const f = fixture({ env: inherited, statusFor: loggedIn('a@example.com') });
+      await f.accounts.listClaudeAccounts();
+      assert.deepEqual(f.cli.calls[0].options.env, { HOME: '/h' }, 'the default account leaves CLAUDE_CONFIG_DIR unset');
+      const custom = fixture({ env: { ...inherited, CLAUDE_CONFIG_DIR: '/custom/config' }, statusFor: loggedIn('b@example.com') });
+      await custom.accounts.listClaudeAccounts();
+      assert.deepEqual(custom.cli.calls[0].options.env, { HOME: '/h', CLAUDE_CONFIG_DIR: '/custom/config' });
     },
   },
   {

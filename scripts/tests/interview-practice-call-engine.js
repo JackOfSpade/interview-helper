@@ -90,7 +90,7 @@ export function makeRig({ autoOpener = false, thresholds, restartFails = false, 
     mute: muted => ops.push({ op: 'mute', muted }),
     // The helper can mix a line into the microphone signal (status ready with inject:true) only when the test says so.
     canInject: () => inject === true,
-    inject: (id, rate) => { ops.push({ op: 'inject', id, rate }); },
+    inject: (id, rate) => { ops.push({ op: 'inject', id, rate }); return inject === true; }, // as the wrapper: false when it cannot
     injectAudio: (id, buffer) => { ops.push({ op: 'injectAudio', id, size: buffer.length }); },
     injectEnd: id => { ops.push({ op: 'injectEnd', id }); },
     injectCancel: (id, fadeMs) => { ops.push({ op: 'injectCancel', id, fadeMs }); },
@@ -210,7 +210,7 @@ test('exports the default thresholds and does no direct timing or I/O', () => {
     smartTurnSureAbove: 0.85, unsureCommitMs: 1800, quietRelookMs: 3000, quietRelookMinGapMs: 1000, listenCheckInMs: 10000,
     floorBidAfterMs: 250, resumeDelayMs: 250, maxResumePauseMs: 1200, maxPausedMs: 2500, voiceNoteTimeoutMs: 150, openerGraceMs: 400, openerDeadlineMs: 1500,
     joinFlushLeadMs: 900, joinGapMinLeadMs: 900, handoverQuietMinMs: 1200, handoverQuietMaxMs: 1800,
-    cutInFirstMs: 12000, cutInEveryMs: 10000, cutInMinLeftMs: 2500, candidateVoiceStartMs: 15000, cutInYieldMs: 2500, watchEveryMs: 2500, watchTimeoutMs: 2500, cutInHoldMs: 1500, cutInStaleWords: 12, cutInStaleMs: 5000, cutInStaleHardWords: 30, watchVetoBackoffMs: 10000, watchVetoWords: 40, cutInSentenceMaxMs: 5000, injectFinalWaitMs: 1200, voicedNoteWaitMs: 300,
+    cutInFirstMs: 12000, cutInEveryMs: 10000, candidateVoiceStartMs: 15000, cutInYieldMs: 2500, watchEveryMs: 2500, watchTimeoutMs: 2500, cutInHoldMs: 1500, cutInStaleWords: 12, cutInStaleMs: 5000, cutInStaleHardWords: 30, watchVetoBackoffMs: 10000, watchVetoWords: 40, cutInSentenceMaxMs: 5000, injectFinalWaitMs: 1200,
     candidateYieldMinMs: 300, candidateYieldMaxMs: 900, candidateYieldFadeMs: 60, wandIdleMs: 5000, reactionGuard: 3,
   });
   assert(Object.isFrozen(DEFAULT_CALL_THRESHOLDS));
@@ -8466,4 +8466,49 @@ test('call-mwttebvu: a look at an injected line still playing gives the sent wor
   const heard = watchSent(rig, 0).answerText;
   assert.equal(heard, 'Use a queue and', heard);
   assert(!/cue|jerb/u.test(heard), 'the mishearing is not shown');
+});
+
+test('a pause that stops an unheard line leaves the reply it held up to go out on the resume', async () => {
+  const lines = [];
+  const candidateVoice = { open() {
+    const line = { done: new Promise(() => {}) };
+    lines.push(line);
+    return { sampleRate: 24000, onAudio: callback => { line.audioCb = callback; }, onWords: () => {}, cancel() {}, done: line.done };
+  } };
+  const rig = makeRig({ autoOpener: true, candidateVoice, inject: true });
+  await greet(rig);
+  await speculate(rig, 'I built a scheduler for the whole team', 'own');
+  rig.sessions.main.answer('What did you do next?');
+  rig.streams.at(-1).audio(48000);
+  await flush();
+  const replies = rig.opsOf('play').length;
+  rig.engine.typed('It cut the queue time in half.');
+  await flush();
+  lines[0].audioCb(Buffer.alloc(4800));
+  await flush();
+  rig.engine.setPaused(true);
+  await flush();
+  rig.h.inject(rig.opsOf('inject').at(-1).id, 'cancelled', 0);
+  await rig.clock.advance(3000);
+  assert.equal(rig.opsOf('play').length, replies, 'nothing is said during the pause');
+  rig.engine.setPaused(false);
+  await flush();
+  assert.equal(rig.opsOf('play').length, replies + 1, 'the reply goes out on the resume');
+});
+
+test('a check-in still being written when the pause starts is said on the resume, not during the pause', async () => {
+  const rig = makeRig({ autoOpener: true });
+  await greet(rig);
+  const calls = rig.sessions.main.calls.length;
+  await rig.clock.advance(20000);
+  assert.equal(rig.sessions.main.calls.length, calls + 1, 'a check-in is being written');
+  const replies = rig.opsOf('play').length;
+  rig.engine.setPaused(true);
+  rig.sessions.main.answer('Still there?');
+  rig.streams.at(-1).audio(4800);
+  await rig.clock.advance(30000);
+  assert.equal(rig.opsOf('play').length, replies, 'nothing is said during the pause');
+  rig.engine.setPaused(false);
+  await flush();
+  assert.equal(rig.opsOf('play').length, replies + 1, 'it is said on the resume');
 });

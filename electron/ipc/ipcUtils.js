@@ -105,15 +105,12 @@ function unregisterSenderTask(sender, ac) {
 }
 
 /**
- * The cancellation sentinel every node-scoped abort carries. The MESSAGE is
- * load-bearing — `jobs.js` keys its "intentional abandonment, drop this run's
- * recovery sidecars" branch on `reason.message === 'Node deleted'`, and the IPC
- * layer forwards it verbatim as the caller-visible error — so it must not
- * change. The NAME is what identifies this as a cancellation to generic
- * abort-aware code (`fetch` rejects with this exact object, and a bare `Error`
- * made a user's Stop read as a network failure in `safeApiFetch`).
+ * The cancellation error every node-scoped abort carries. The MESSAGE is what
+ * callers see and key on, so it must not change. The NAME identifies it as a
+ * cancellation to generic abort-aware code (`fetch` rejects with this exact
+ * object, and a bare `Error` would read as a network failure).
  */
-export function cancellationError(message, cause = null) {
+function cancellationError(message, cause = null) {
   const error = Object.assign(new Error(message), { name: 'AbortError' });
   // A bounded, renderer-supplied label for WHY this was cancelled. The message
   // cannot carry it (control flow and IPC contracts key on the message), so
@@ -249,26 +246,18 @@ function subscribeSenderLifecycle(sender, ac) {
 /**
  * Creates an AbortController tied to the IPC event sender's lifecycle.
  * If the sender window is destroyed (e.g., closed by the user), the signal aborts.
- * Optionally aborts after a timeout.
  *
  * @param {Electron.IpcMainInvokeEvent} event - The IPC event
- * @param {number} timeoutMs - Optional timeout in milliseconds
  * @returns {{ ac: AbortController, signal: AbortSignal, cleanup: Function }}
  */
-function createSenderAbortController(event, timeoutMs = 0) {
+function createSenderAbortController(event) {
   const ac = new AbortController();
   const subscription = subscribeSenderLifecycle(event.sender, ac);
-
-  let timeoutId = null;
-  if (timeoutMs > 0) {
-    timeoutId = setTimeout(() => ac.abort(Object.assign(new Error('Timeout'), { code: 'IPC_REQUEST_TIMEOUT' })), timeoutMs);
-  }
 
   return {
     ac,
     signal: ac.signal,
     cleanup: () => {
-      if (timeoutId) clearTimeout(timeoutId);
       subscription.controllers.delete(ac);
       if (subscription.controllers.size === 0) {
         subscription.detach();
@@ -299,21 +288,11 @@ function ipcErrorCode(error) {
   return normalized ? normalized.slice(0, 128) : undefined;
 }
 
-/** Preserve a compact capability identifier when an IPC route is unsupported. */
-function ipcErrorCapability(error) {
-  const value = error?.capability;
-  if (typeof value !== 'string') return undefined;
-  const normalized = value.trim();
-  return normalized ? normalized.slice(0, 128) : undefined;
-}
-
 /**
- * Report-safe top frames of a thrown error. A bare `error.message` such as
- * "Cannot read properties of undefined (reading 'length')" names no code, so a
- * bug report could not locate the throw. Bug-report redaction blanks everything
- * from an absolute path to the end of its line, which would erase the
- * file:line:col, so reduce each frame to its basename here. Frames are joined
- * on one line because the report renders each log entry as a single line.
+ * The top frames of a thrown error. A bare `error.message` such as "Cannot read
+ * properties of undefined (reading 'length')" names no code, so a bug report
+ * could not locate the throw. Each frame is reduced to its file name, and the
+ * frames are joined on one line because the report gives each log entry one line.
  */
 function compactErrorStack(error, maxFrames = 6) {
   const stack = typeof error?.stack === 'string' ? error.stack : '';
@@ -322,9 +301,7 @@ function compactErrorStack(error, maxFrames = 6) {
     .filter(line => line.startsWith('at '))
     .slice(0, maxFrames)
     // The directory part may contain spaces ("My Apps", "Application Support"),
-    // so it cannot be matched as a non-space run: that left a stray path prefix
-    // that the report's path redactor then swallowed together with the whole
-    // rest of the line, reducing every frame to `at <local-path>`.
+    // so it cannot be matched as a non-space run.
     .map(frame => frame.replace(/(^at (?:async )?|\()(?:file:\/\/)?[^()]*[\\/]([^\\/():]+:\d+(?::\d+)?)(?=\)?$)/, '$1$2'));
   return frames.join(' ← ');
 }
@@ -335,20 +312,15 @@ function compactErrorStack(error, maxFrames = 6) {
  *
  * @param {string} channel - The IPC channel name
  * @param {Function} handler - Async function taking (event, args, signal)
- * @param {number|object} timeoutOrOptions - Optional timeout, or lifecycle hooks.
- * Set `validateArgs(args, event)` for a synchronous route-specific boundary
+ * @param {object} [options] - Lifecycle hooks. Set `validateArgs(args, event)` for a synchronous route-specific boundary
  * check. It runs before `args.nodeId` is read, registered, or logged, making
  * it safe for routes whose node ID grammar is stricter than the generic task
  * registry. Throws use the normal IPC error payload and cleanup path. Do not
  * return a Promise: registration must not begin until validation has settled.
  */
-export function handleSafe(channel, handler, timeoutOrOptions = 0) {
-  const options = timeoutOrOptions && typeof timeoutOrOptions === 'object'
-    ? timeoutOrOptions
-    : {};
-  const timeoutMs = Number.isFinite(timeoutOrOptions) ? timeoutOrOptions : 0;
+export function handleSafe(channel, handler, options = {}) {
   ipcMain.handle(channel, async (event, args) => {
-    const { ac, signal, cleanup } = createSenderAbortController(event, timeoutMs);
+    const { ac, signal, cleanup } = createSenderAbortController(event);
     let nodeId = null;
     let senderTaskRegistered = false;
 
@@ -388,10 +360,7 @@ export function handleSafe(channel, handler, timeoutOrOptions = 0) {
       return {
         success: false,
         error: e?.message || String(e),
-        errorCode: ipcErrorCode(e),
-        capability: ipcErrorCapability(e),
-        isRateLimit: e?.isRateLimit,
-        provider: e?.provider
+        errorCode: ipcErrorCode(e)
       };
     } finally {
       if (nodeId) unregisterNodeTask(event.sender, nodeId, ac);

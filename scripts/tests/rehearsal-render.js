@@ -43,7 +43,7 @@ const page = document => [...document.querySelectorAll('main > div > div')].find
 const box = (document, text) => [...page(document).querySelectorAll('label')].find(item => item.textContent.includes(text))?.querySelector('input[type="checkbox"]');
 const pickFor = (id, text) => ({ id, question: text, answerKey: `key-${id}` });
 const heading = (document, text) => [...page(document).querySelectorAll('button[aria-expanded]')].find(item => item.textContent.includes(text));
-const rehearsalName = document => document.querySelector('[aria-label="Rehearsals"] [role="option"]').textContent;
+const rehearsalName = document => document.querySelector('[aria-label="Rehearsals"] li button').textContent;
 const typeIn = async ({ window, act, settle }, input, value) => {
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
@@ -72,8 +72,8 @@ export default [
         await click(button(document, 'New rehearsal'));
         const session = saved.at(-1).sessions.at(-1);
         assert.deepEqual([session.kind, saved.at(-1).selectedId], ['rehearsal', session.id]);
-        assert.equal(document.querySelectorAll('[aria-label="Interviews"][role="listbox"] [role="option"]').length, 1, 'it is not listed with the interviews');
-        assert.equal(document.querySelector('[aria-label="Rehearsals"] [role="option"]').textContent, 'New rehearsal');
+        assert.equal(document.querySelectorAll('ul[aria-label="Interviews"] li').length, 1, 'it is not listed with the interviews');
+        assert.equal(rehearsalName(document), 'New rehearsal');
         assert.ok(!button(document, 'Start rehearsal'), 'nothing to start before a question is picked');
         assert.ok(page(document).textContent.includes('2 more have no answer to learn yet'));
         assert.ok(!box(document, 'Why Acme?'), 'an interview is closed until opened');
@@ -85,7 +85,7 @@ export default [
           rehearsalPicks: [pickFor('g2', 'Describe a hard project.'), pickFor('a1', 'Why Acme?')],
           rehearsalSources: [{ id: 'general', nodeIds: [], company: '' }, { id: 'c-acme', nodeIds: ['s1'], company: 'Acme' }],
         });
-        assert.equal(document.querySelector('[aria-label="Rehearsals"] [role="option"]').textContent, 'General Q&A + Acme loop');
+        assert.equal(rehearsalName(document), 'General Q&A + Acme loop');
         await click(button(document, 'Start rehearsal'));
         const dialog = () => document.querySelector('[role="alertdialog"][aria-label="Start rehearsal"]');
         assert.equal(dialog().querySelector('[role="alert"]').textContent, 'An answer could not be made ready.');

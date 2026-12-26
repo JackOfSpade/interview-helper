@@ -4,26 +4,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import strict from 'node:assert/strict';
 import { assert } from './testHelpers.js';
-import {
-  INTERVIEW_EXACT_COPY_SUFFIX,
-  buildInterviewBrief,
-  buildInterviewPreparedAnswers,
-  captureInterviewPreparationBundle,
-  interviewPreparedBriefRecordId,
-  isPublishedInterviewBrief,
-  loadInterviewPreparationBundle,
-  loadInterviewPreparedBrief,
-  normalizeInterviewPreparationJobUrl,
-  registerInterviewPreparationHandlers,
-  publishInterviewPreparedBrief,
-  publishTypedJobBundle,
-  validateTypedJobArgs,
-  validateTypedJobCancelArgs,
-  validateInterviewPrepareCancelArgs,
-  validateInterviewBriefAssessment,
-  validateInterviewBriefRequestArgs,
-  validateInterviewPreparationLoadArgs,
-} from '../../electron/ipc/interviewPreparation.js';
+import { registerInterviewPreparationHandlers } from '../../electron/ipc/interviewPreparation.js';
+import { INTERVIEW_EXACT_COPY_SUFFIX, buildInterviewBrief, validateInterviewBriefAssessment } from '../../electron/ipc/interviewBriefResearch.js';
+import { buildInterviewPreparedAnswers } from '../../electron/ipc/interviewPreparedAnswers.js';
+import { captureInterviewPreparationBundle, loadInterviewPreparationBundle, publishTypedJobBundle } from '../../electron/ipc/interviewPreparationBundle.js';
+import { interviewPreparedBriefRecordId, isPublishedInterviewBrief, loadInterviewPreparedBrief, publishInterviewPreparedBrief } from '../../electron/ipc/interviewPreparedBrief.js';
+import { normalizeInterviewPreparationJobUrl } from '../../electron/ipc/interviewPreparationCommon.js';
+import { validateTypedJobArgs, validateTypedJobCancelArgs, validateInterviewPrepareCancelArgs, validateInterviewBriefRequestArgs, validateInterviewPreparationLoadArgs } from '../../electron/ipc/interviewPreparationArgs.js';
 import { standaloneClaudeActivity } from '../../electron/ipc/claudeTaskActivity.js';
 
 // No model is reachable from this suite: later pipeline steps degrade to their warnings.

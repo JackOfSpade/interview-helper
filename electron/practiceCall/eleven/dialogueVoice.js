@@ -3,25 +3,27 @@
  * One WebSocket per utterance, one registered voice, PCM audio at the account's rate.
  * Every dependency (WebSocket class, clock, key) is injected; nothing is logged.
  */
-import { VOICE_ERROR_CODES, voiceError, isAuthText, isQuotaText, classifyFailure, redact } from './voiceErrors.js';
-
-export { VOICE_ERROR_CODES, voiceError, isAuthText, isQuotaText, classifyFailure, redact };
+import { voiceError, isAuthText, isQuotaText, classifyFailure, redact } from './voiceErrors.js';
 
 export const MODEL_ID = 'eleven_v4_turbo';
 // Stability runs 0 to 1 and defaults to 0.5 when nothing is sent; lower values give the voice a
 // broader emotional range, which is what makes delivery tags audible. 0.3 leans expressive
 // without the wandering of the lowest settings.
 export const VOICE_STABILITY = 0.3;
-export const VOICE_CLONE_STRENGTH = 0;
-export const SOCKET_URL = 'wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input';
-export const SUBSCRIPTION_URL = 'https://api.elevenlabs.io/v1/user/subscription';
+const VOICE_CLONE_STRENGTH = 0;
+const SOCKET_URL = 'wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input';
+const SUBSCRIPTION_URL = 'https://api.elevenlabs.io/v1/user/subscription';
 export const PAID_RATE = 44100;
 export const FREE_RATE = 24000;
-export const FALLBACK_RATE = 24000;
+const FALLBACK_RATE = 24000;
 // The server drops a connection after 20 s of silence; stay well below it.
 export const KEEP_ALIVE_MS = 15000;
+// How long a finishing line may hear nothing from the service before it counts as dead: a socket that never opens, or a
+// lost network, sends no close event. Counted between frames, not over the whole line, so a long line is never cut; the
+// slowest wait seen is about 4.5 s for the first sound of a voice the account has not saved.
+export const VOICE_STALL_MS = 15000;
 
-export const outputFormat = rate => `pcm_${rate}`;
+const outputFormat = rate => `pcm_${rate}`;
 
 // ElevenLabs refuses pcm_44100 below Pro with 403 subscription_required "only available on
 // the Pro tier and above" (verified live on Starter, 2026-11-08). Asking anyway costs the
@@ -55,7 +57,7 @@ export async function fetchSubscriptionTier({ fetch = globalThis.fetch, key, url
 
 const RATE_WORDS = /output.?format|pcm|sample.?(rate|frequency)|44\.?1|44100|48.?k|unsupported.?format/i;
 
-export const isRateRejection = ({ code, reason, message } = {}) => {
+const isRateRejection = ({ code, reason, message } = {}) => {
   const text = `${reason ?? ''} ${message ?? ''}`;
   if (isAuthText(text) || isQuotaText(text)) return false;
   if (code === 1003) return true;
@@ -130,7 +132,7 @@ function parseFrame(data) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-export function socketUrl(rate, base = SOCKET_URL, modelId = MODEL_ID) {
+function socketUrl(rate, base = SOCKET_URL, modelId = MODEL_ID) {
   const url = new URL(base);
   url.searchParams.set('model_id', modelId);
   url.searchParams.set('output_format', outputFormat(rate));
@@ -206,6 +208,7 @@ export function createDialogueVoiceFactory({
     let attemptedFallback = false;
     let audioMs = 0;
     let keepAliveTimer = null;
+    let stallTimer = null;
     let socketError = '';
     let finishPromise = null;
     let resolveFinish = null;
@@ -221,6 +224,20 @@ export function createDialogueVoiceFactory({
       if (keepAliveTimer !== null) clock.clearTimeout(keepAliveTimer);
       keepAliveTimer = null;
     };
+    const clearStall = () => {
+      if (stallTimer !== null) clock.clearTimeout(stallTimer);
+      stallTimer = null;
+    };
+    /** Called whenever the line makes progress while the rest of it is awaited. */
+    const armStall = () => {
+      clearStall();
+      if (!finishing || settled || cancelled) return;
+      stallTimer = clock.setTimeout(() => {
+        stallTimer = null;
+        fail('voice-network', 'the voice stopped answering');
+      }, VOICE_STALL_MS);
+    };
+    const clearTimers = () => { clearKeepAlive(); clearStall(); };
     const send = frame => {
       if (cancelled || status !== 'ready') return false;
       try { socket.send(JSON.stringify(frame)); return true; } catch { return false; }
@@ -260,7 +277,7 @@ export function createDialogueVoiceFactory({
       flushHeldWord();
       settled = true;
       status = 'closed';
-      clearKeepAlive();
+      clearTimers();
       signal?.removeEventListener?.('abort', cancel);
       if (resolveFinish) resolveFinish(result);
     };
@@ -276,7 +293,7 @@ export function createDialogueVoiceFactory({
       }
       failure = error;
       settled = true;
-      clearKeepAlive();
+      clearTimers();
       status = 'closed';
       signal?.removeEventListener?.('abort', cancel);
       try { socket?.close(); } catch { /* already gone */ }
@@ -285,9 +302,10 @@ export function createDialogueVoiceFactory({
     };
     const scheduleKeepAlive = () => {
       clearKeepAlive();
+      if (finishing) return; // nothing more is sent, and the stall limit watches the socket
       keepAliveTimer = clock.setTimeout(() => {
         keepAliveTimer = null;
-        if (cancelled || settled || status !== 'ready' || finishing) return;
+        if (cancelled || settled || status !== 'ready') return;
         send({ keep_alive: true });
         scheduleKeepAlive();
       }, keepAliveMs);
@@ -324,6 +342,7 @@ export function createDialogueVoiceFactory({
       heldWord = null;
       delivered = 0;
       closedSent = false;
+      armStall();
       connect();
     };
     function connect() {
@@ -341,6 +360,7 @@ export function createDialogueVoiceFactory({
         open: () => {
           if (socket !== next || cancelled || settled) return;
           status = 'ready';
+          armStall();
           // voice_settings is only accepted on this first message.
           // clone_strength 0 is ElevenLabs' recommended value and is always sent. The other
           // settings (similarity_boost, style, use_speaker_boost, speed) stay at the service defaults.
@@ -348,7 +368,11 @@ export function createDialogueVoiceFactory({
           drain();
           scheduleKeepAlive();
         },
-        message: event => { if (socket === next) onMessage(event?.data ?? event); },
+        message: event => {
+          if (socket !== next) return;
+          armStall();
+          onMessage(event?.data ?? event);
+        },
         error: event => { if (socket === next) socketError = String(event?.message ?? event?.error?.message ?? ''); },
         close: event => { if (socket === next) onClose(event); },
       });
@@ -405,7 +429,7 @@ export function createDialogueVoiceFactory({
     function cancel() {
       if (cancelled) return;
       cancelled = true;
-      clearKeepAlive();
+      clearTimers();
       status = 'closed';
       signal?.removeEventListener?.('abort', cancel);
       try { socket?.close(); } catch { /* already gone */ }
@@ -438,6 +462,8 @@ export function createDialogueVoiceFactory({
         return finishPromise;
       }
       finishing = true;
+      clearKeepAlive();
+      armStall();
       drain();
       return finishPromise;
     }

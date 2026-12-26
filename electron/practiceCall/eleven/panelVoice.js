@@ -6,18 +6,10 @@
  * order so the caller still sees ONE utterance with one running timeline.
  */
 import { pcmDurationMs } from './dialogueVoice.js';
+import { createRemarkMixer } from './remarkMixer.js';
 import { CUT_IN_FADE_MS, CUT_IN_LEVEL_WINDOW_MS, CUT_IN_OVERLAP_MS, CUT_IN_SPEECH_FLOOR, fadeOutTail, mixHeadInto, msSamples, windowRms } from '../audio/cutInMix.js';
 
 const noop = () => {};
-
-// A remark spoken over a colleague plays a little under the main voice.
-export const OVERLAY_GAIN = 0.85;
-// The main speech never waits longer than this for a remark that is not ready yet.
-export const OVERLAY_HOLD_MS = 250;
-/** Never wait for a remark longer than this, however much speech is buffered ahead. */
-export const OVERLAY_HOLD_MAX_MS = 3000;
-/** Audio that must stay queued for playback while waiting, so the speaker never runs dry. */
-export const OVERLAY_PLAY_MARGIN_MS = 200;
 
 // The cut-in sound (overlap, fade, speech level) is shared with the engine's cut into the candidate's voice.
 export { CUT_IN_FADE_MS, CUT_IN_LEVEL_WINDOW_MS, CUT_IN_OVERLAP_MS, CUT_IN_SPEECH_FLOOR };
@@ -27,20 +19,35 @@ export const CUT_IN_TRAILING_ALLOWANCE_MS = 1200;
 export const CUT_IN_SPEECH_RATIO = 0.05;
 /** gap() is clamped to this; the silence is emitted in chunks of at most SILENCE_CHUNK_MS. */
 export const GAP_MAX_MS = 20000;
-export const SILENCE_CHUNK_MS = 100;
+const SILENCE_CHUNK_MS = 100;
 
 const nonSpaceCount = text => String(text ?? '').replace(/\s/g, '').length;
-const evenUp = value => value + (value & 1);
-
-/**
- * Adds `count` samples of `remark` (from byte `from`, at OVERLAY_GAIN) into the 16-bit LE `target`
- * (from byte `at`). Both offsets are even. The one place the mixing arithmetic lives.
- */
-function mixSamples(target, at, remark, from, count) {
-  for (let i = 0; i < count; i += 1) {
-    const sum = target.readInt16LE(at + i * 2) + Math.round(remark.readInt16LE(from + i * 2) * OVERLAY_GAIN);
-    target.writeInt16LE(Math.max(-32768, Math.min(32767, sum)), at + i * 2);
-  }
+/** Feeds 16-bit LE mono PCM into 20 ms windows: `onWindow(rms, samples)` per window, and for the part one on `flush`. */
+function windowMeter(rate, onWindow) {
+  const size = Math.max(1, msSamples(rate, CUT_IN_LEVEL_WINDOW_MS));
+  let sum = 0;
+  let n = 0;
+  let odd = null; // half a sample split between two chunks
+  const flush = () => {
+    if (!n) return;
+    onWindow(Math.sqrt(sum / n), n);
+    sum = 0;
+    n = 0;
+  };
+  return {
+    flush,
+    push(buffer) {
+      let data = odd ? Buffer.concat([odd, buffer]) : buffer;
+      odd = null;
+      if (data.length & 1) { odd = Buffer.from(data.subarray(data.length - 1)); data = data.subarray(0, data.length - 1); }
+      for (let i = 0; i < data.length; i += 2) {
+        const v = data.readInt16LE(i);
+        sum += v * v;
+        n += 1;
+        if (n === size) flush();
+      }
+    },
+  };
 }
 
 // Bytes (always even) withheld from a segment that a cut-in follows: the overlap plus the trailing-silence allowance.
@@ -68,16 +75,14 @@ export function createPanelVoiceFactory({
     let finished = false;
     let firstError = null;
     let finishPromise = null;
-    // Remarks spoken over the current speaker (see overlay()), in the order they were asked for. Any number
-    // of them may overlap the main voice and each other: each is summed in from its own anchor.
-    const ovs = [];
-    let outBytes = 0; // bytes handed to listeners, the part of the timeline that can no longer change
-    let inBytes = 0; // bytes the segments have released, including any held back for a remark
-    let carry = null; // odd trailing byte held while a remark may mix so a sample is never split
-    let heldMain = null; // main audio waiting at a remark's start point
-    let holdTimer = null;
+    let inBytes = 0; // bytes the segments have released, including any the mixer still holds back
     let tailTimer = null; // how long a cut-in may wait for its first audio before the old voice's tail plays alone
-    let firstOutAt = null; // when the first audio left, to know how much is still waiting to be played
+    const remarks = []; // { remark, host, before }: the segment a remark was asked over, and how far into its text
+    const mixer = createRemarkMixer({
+      clock,
+      write: buffer => emit(audioListeners, buffer),
+      onOverlay: event => emit(overlayListeners, event),
+    });
 
     const emit = (list, value) => {
       for (const listener of [...list]) {
@@ -98,137 +103,31 @@ export function createPanelVoiceFactory({
       emit(errorListeners, firstError);
     };
 
-    const writeOut = buffer => {
-      if (!buffer.length) return;
-      if (firstOutAt === null && typeof clock.now === 'function') firstOutAt = clock.now();
-      outBytes += buffer.length;
-      emit(audioListeners, buffer);
-    };
-    const live = o => Boolean(o && !o.failed && !cancelled);
-    const ovLive = () => ovs.some(live);
-    const ovRate = () => ovs[0]?.rate;
-    const maybeReport = (o, at) => {
-      if (!o || o.reported) return;
-      o.reported = true;
-      emit(overlayListeners, { speakerId: o.speakerId, text: o.text, offsetMs: Math.round(pcmDurationMs(at, o.rate) * 10) / 10 });
-    };
-    // A remark whose start point has been reached but which is not all here yet and has not begun to play: the main
-    // audio waits for the WHOLE of it (see holdBudgetMs), so it is never split around audio already buffered ahead.
-    const waiting = o => live(o) && o.anchor != null && o.anchor <= outBytes && !o.started && !o.gaveUp && !o.done;
-    // A remark ended or failed: the held speech goes on only once no remark it waits for is still coming.
-    const settleHold = () => { if (heldMain && !ovs.some(waiting)) releaseHold(); };
-    const releaseHold = () => {
-      if (holdTimer !== null) clock.clearTimeout(holdTimer);
-      holdTimer = null;
-      if (!heldMain) return;
-      const data = Buffer.concat(heldMain);
-      heldMain = null;
-      processMain(data);
-    };
-    // Speech is synthesised faster than it is played, so by the time the main audio reaches the
-    // remark's start point there are usually seconds of it still waiting to be heard. The main
-    // audio can wait that long for the WHOLE remark, which is then mixed in one piece where it
-    // belongs. Released on its first sample instead, the remark's first chunk landed at the point
-    // and the rest of it seconds later, after everything that had been buffered. With nothing
-    // buffered ahead (or no clock to tell) the wait is the short fixed one.
-    const holdBudgetMs = () => {
-      const rate = ovRate();
-      if (firstOutAt === null || typeof clock.now !== 'function' || !rate) return OVERLAY_HOLD_MS;
-      const ahead = pcmDurationMs(outBytes, rate) - (clock.now() - firstOutAt);
-      return Math.max(OVERLAY_HOLD_MS, Math.min(ahead - OVERLAY_PLAY_MARGIN_MS, OVERLAY_HOLD_MAX_MS));
-    };
-    const hold = data => {
-      heldMain = [data];
-      holdTimer = clock.setTimeout(() => {
-        holdTimer = null;
-        if (!heldMain) return;
-        // Every remark still waiting at this point plays late rather than holding the speech again.
-        for (const o of ovs) if (waiting(o)) o.gaveUp = true;
-        releaseHold();
-      }, holdBudgetMs());
-    };
-
-    // The one place main speech leaves. Each remark is a queue (o.queue) consumed in order and
-    // summed into whatever main samples go out from its anchor on; with no remark this is a pass-through.
-    // Main audio is cut at every anchor still ahead, so a remark always starts exactly at its own point.
-    function processMain(buffer) {
-      if (heldMain) { heldMain.push(buffer); return; }
-      let data = carry ? Buffer.concat([carry, buffer]) : buffer;
-      carry = null;
-      if (!ovLive()) { writeOut(data); return; }
-      // An overlay asked for mid-stream can find the output on half a sample.
-      if (outBytes & 1 && data.length) { writeOut(data.subarray(0, 1)); data = data.subarray(1); }
-      if (data.length & 1) {
-        carry = Buffer.from(data.subarray(data.length - 1));
-        data = data.subarray(0, data.length - 1);
-      }
-      while (data.length) {
-        // Wait for a remark whose point has come but whose first audio has not, never longer than the hold budget.
-        if (ovs.some(waiting)) {
-          if (carry) { data = Buffer.concat([data, carry]); carry = null; }
-          hold(data);
-          return;
-        }
-        // The next anchor still ahead bounds this piece; the remarks already under way mix into all of it.
-        let piece = data.length;
-        for (const o of ovs) {
-          if (live(o) && o.anchor != null && o.anchor > outBytes) piece = Math.min(piece, o.anchor - outBytes);
-        }
-        const chunk = data.subarray(0, piece);
-        data = data.subarray(piece);
-        const mixing = ovs.filter(o => live(o) && o.anchor != null && o.anchor <= outBytes && o.queue.length >> 1);
-        if (!mixing.length) { writeOut(chunk); continue; }
-        const mixed = Buffer.from(chunk);
-        for (const o of mixing) {
-          const count = Math.min(o.queue.length >> 1, chunk.length >> 1);
-          mixSamples(mixed, 0, o.queue, 0, count);
-          o.queue = o.queue.subarray(count * 2);
-          o.started = true;
-          maybeReport(o, outBytes);
-          o.mixEnd = outBytes + count * 2;
-        }
-        writeOut(mixed);
-      }
-    }
-
     // The loudest 20 ms window of a segment's own audio, the reference for "is this still speech".
     function trackLevel(segment, buffer) {
       const lv = segment.level;
-      lv.win ||= Math.max(1, msSamples(segment.stream.sampleRate, CUT_IN_LEVEL_WINDOW_MS));
-      let data = lv.odd ? Buffer.concat([lv.odd, buffer]) : buffer;
-      lv.odd = null;
-      if (data.length & 1) { lv.odd = Buffer.from(data.subarray(data.length - 1)); data = data.subarray(0, data.length - 1); }
-      for (let i = 0; i < data.length; i += 2) {
-        const v = data.readInt16LE(i);
-        lv.sum += v * v;
-        lv.n += 1;
-        if (lv.n === lv.win) { lv.peak = Math.max(lv.peak, Math.sqrt(lv.sum / lv.n)); lv.sum = 0; lv.n = 0; }
-      }
+      lv.meter ||= windowMeter(segment.stream.sampleRate, rms => { lv.peak = Math.max(lv.peak, rms); });
+      lv.meter.push(buffer);
     }
     // How much quiet has been released since the last speech of the utterance, measured on the same 20 ms windows and
     // floor as the cut-in logic (a window at or above CUT_IN_SPEECH_FLOOR is speech and resets it). It grows with the
     // quiet windows of released segment audio and with every emitSilence (a gap, a screen-share wait, a hand-over pause),
     // so a colleague's wanted quiet (setSpeaker afterQuietMs) is only topped up by what is already there.
-    const qt = { sum: 0, n: 0, win: 0, rate: 0, odd: null };
+    let quietMeter = null;
+    let quietRate = 0;
     let quietMs = 0;
     let spokeAny = false; // some released window of this utterance was speech
     let lastVoiced = null; // the interviewer whose segment last began (had text), so a silent one never makes a pause
-    function closeQuietWindow() {
-      if (!qt.n) return;
-      if (Math.sqrt(qt.sum / qt.n) >= CUT_IN_SPEECH_FLOOR) { quietMs = 0; spokeAny = true; } else quietMs += (qt.n / qt.rate) * 1000;
-      qt.sum = 0; qt.n = 0;
-    }
+    const closeQuietWindow = () => quietMeter?.flush();
     function trackQuiet(rate, buffer) {
-      if (qt.rate !== rate) { closeQuietWindow(); qt.rate = rate; qt.win = Math.max(1, msSamples(rate, CUT_IN_LEVEL_WINDOW_MS)); qt.odd = null; }
-      let data = qt.odd ? Buffer.concat([qt.odd, buffer]) : buffer;
-      qt.odd = null;
-      if (data.length & 1) { qt.odd = Buffer.from(data.subarray(data.length - 1)); data = data.subarray(0, data.length - 1); }
-      for (let i = 0; i < data.length; i += 2) {
-        const v = data.readInt16LE(i);
-        qt.sum += v * v;
-        qt.n += 1;
-        if (qt.n === qt.win) closeQuietWindow();
+      if (quietRate !== rate) {
+        closeQuietWindow();
+        quietRate = rate;
+        quietMeter = windowMeter(rate, (rms, samples) => {
+          if (rms >= CUT_IN_SPEECH_FLOOR) { quietMs = 0; spokeAny = true; } else quietMs += (samples / rate) * 1000;
+        });
       }
+      quietMeter.push(buffer);
     }
     const commitAudio = (segment, buffer) => {
       trackQuiet(segment.stream.sampleRate, buffer);
@@ -280,11 +179,11 @@ export function createPanelVoiceFactory({
     // pass-through, byte for byte. Involved segments work on whole samples (segment.odd holds a split one).
     const involved = segment => segment.holdTail || (segment.mixHead && segment.mixHead.length > 0);
     function forward(segment, data) {
-      if (!segment.holdTail) { processMain(data); return; }
+      if (!segment.holdTail) { mixer.push(data); return; }
       segment.pending = Buffer.concat([segment.pending, data]);
       const releasable = segment.pending.length - holdBytes(segment.stream.sampleRate);
       if (releasable > 0) {
-        processMain(segment.pending.subarray(0, releasable));
+        mixer.push(segment.pending.subarray(0, releasable));
         segment.pending = segment.pending.subarray(releasable);
       }
     }
@@ -293,13 +192,13 @@ export function createPanelVoiceFactory({
         // A split sample kept while the segment was involved is part of this audio: dropping it would shift every later sample.
         if (segment.odd) { buffer = Buffer.concat([segment.odd, buffer]); segment.odd = null; }
         segment.rawBytes += buffer.length;
-        processMain(buffer);
+        mixer.push(buffer);
         return;
       }
       let data = segment.odd ? Buffer.concat([segment.odd, buffer]) : buffer;
       segment.odd = null;
       // Raw bytes sent before this segment became involved can end on half a sample: finish it as it is.
-      if (segment.rawBytes & 1 && data.length) { processMain(data.subarray(0, 1)); data = data.subarray(1); segment.rawBytes = 0; }
+      if (segment.rawBytes & 1 && data.length) { mixer.push(data.subarray(0, 1)); data = data.subarray(1); segment.rawBytes = 0; }
       if (data.length & 1) { segment.odd = Buffer.from(data.subarray(data.length - 1)); data = data.subarray(0, data.length - 1); }
       if (!data.length) return;
       if (segment.mixHead && segment.mixHead.length) {
@@ -348,20 +247,16 @@ export function createPanelVoiceFactory({
         const pending = segment.pending;
         segment.pending = Buffer.alloc(0);
         const lv = segment.level;
-        if (lv.n > 0) { lv.peak = Math.max(lv.peak, Math.sqrt(lv.sum / lv.n)); lv.sum = 0; lv.n = 0; }
+        lv.meter?.flush();
         // A segment with no speech in it has nothing to cut into: the plain switch, nothing dropped.
         if (!segment.stream || lv.peak < CUT_IN_SPEECH_FLOOR) {
-          processMain(pending);
+          mixer.push(pending);
         } else if (pending.length) {
           segment.overlapTail = planTail(segment, pending);
           segment.tailRate = segment.stream.sampleRate;
         }
       }
     }
-    const anchorAt = (o, bytes) => {
-      if (!o || o.anchor != null) return;
-      o.anchor = evenUp(Math.max(bytes, outBytes));
-    };
     const releaseWords = (segment, words) => {
       const list = [].concat(words ?? []).filter(Boolean);
       if (!list.length) return;
@@ -375,9 +270,9 @@ export function createPanelVoiceFactory({
       for (const word of mapped) {
         segment.wordLog.push({ before: segment.spoken, startMs: word.startMs });
         segment.spoken += nonSpaceCount(word.word);
-        for (const o of ovs) {
-          if (o.anchor == null && o.host === segment && segment.spoken - nonSpaceCount(word.word) >= o.before) {
-            anchorAt(o, Math.round((word.startMs / 1000) * o.rate) * 2);
+        for (const { remark, host, before } of remarks) {
+          if (host === segment && segment.spoken - nonSpaceCount(word.word) >= before) {
+            mixer.anchor(remark, Math.round((word.startMs / 1000) * remark.rate) * 2);
           }
         }
       }
@@ -389,11 +284,6 @@ export function createPanelVoiceFactory({
     // so the wait is bounded by that queue: past it the listener would hear the first voice stop and
     // then a gap, so the tail plays alone and the interrupter simply follows.
     const tailRateMismatch = (segment, before) => Boolean(segment.stream) && Number(segment.stream.sampleRate) !== before.tailRate;
-    const tailBudgetMs = rate => {
-      if (firstOutAt === null || typeof clock.now !== 'function') return OVERLAY_HOLD_MS; // nothing heard yet, so no gap to cause
-      const ahead = pcmDurationMs(outBytes, rate) - (clock.now() - firstOutAt);
-      return Math.max(0, Math.min(ahead - OVERLAY_PLAY_MARGIN_MS, OVERLAY_HOLD_MAX_MS));
-    };
     const clearTailTimer = () => {
       if (tailTimer !== null) clock.clearTimeout(tailTimer);
       tailTimer = null;
@@ -406,7 +296,7 @@ export function createPanelVoiceFactory({
       before.overlapTail = null;
       // The rate is compared here, once the stream is known to exist, not when the speaker was chosen.
       if (mix && segment.stream && Number(segment.stream.sampleRate) === plan.rate) {
-        if (plan.head.length) processMain(plan.head);
+        if (plan.head.length) mixer.push(plan.head);
         // The trailing silence is dropped and the new voice starts under the end of the old speech: the timeline moves back.
         const removed = plan.dropped + plan.tail.length;
         emittedMs -= pcmDurationMs(removed, plan.rate);
@@ -415,11 +305,11 @@ export function createPanelVoiceFactory({
         segment.tailRate = plan.rate;
         segment.lead = { buf: Buffer.alloc(0), scanned: 0, words: [] };
       } else {
-        processMain(plan.full);
+        mixer.push(plan.full);
       }
     }
     function startTailWait(segment, before) {
-      const budget = tailBudgetMs(before.overlapTail.rate);
+      const budget = mixer.waitBudgetMs(before.overlapTail.rate);
       if (!(budget > 0)) return;
       segment.waiting = true;
       tailTimer = clock.setTimeout(() => {
@@ -431,7 +321,7 @@ export function createPanelVoiceFactory({
     }
 
     // Real silence between two separately synthesised segments: zero samples in the normal audio flow
-    // (through processMain, so a remark can still mix into it), in small chunks, never one big buffer.
+    // (through the mixer, so a remark can still mix into it), in small chunks, never one big buffer.
     function emitSilence(rate, ms) {
       closeQuietWindow();
       let left = msSamples(rate, ms);
@@ -442,7 +332,7 @@ export function createPanelVoiceFactory({
         emittedMs += pcmDurationMs(count * 2, rate);
         inBytes += count * 2;
         quietMs += pcmDurationMs(count * 2, rate);
-        processMain(Buffer.alloc(count * 2));
+        mixer.push(Buffer.alloc(count * 2));
       }
     }
     const silenceRate = () => [...segments.slice(0, active)].reverse().find(item => item.stream)?.stream.sampleRate ?? segments[0].stream?.sampleRate;
@@ -463,7 +353,7 @@ export function createPanelVoiceFactory({
       // played out (a quick reaction by one interviewer, then the reply for another a second or two later): that real
       // silence was heard too, so it counts, or the wait would be heard twice.
       const rate = silenceRate();
-      const playedOutMs = firstOutAt === null || typeof clock.now !== 'function' || !rate ? 0 : Math.max(0, (clock.now() - firstOutAt) - pcmDurationMs(outBytes, rate));
+      const playedOutMs = Math.max(0, -(mixer.aheadMs(rate) ?? 0));
       const need = segment.afterQuietMs - quietMs - playedOutMs;
       if (!(need > 0)) return false;
       // Nobody is speaking through the wait: the tile of the one who stopped goes dark (speakerId null) until the next voice starts.
@@ -507,7 +397,7 @@ export function createPanelVoiceFactory({
         }
         // A remark placed after the last word of a segment starts where that segment ends.
         segment.endBytes = inBytes;
-        for (const o of ovs) if (o.anchor == null && o.host === segment) anchorAt(o, inBytes);
+        for (const { remark, host } of remarks) if (host === segment) mixer.anchor(remark, inBytes);
         active += 1;
       }
     };
@@ -523,7 +413,7 @@ export function createPanelVoiceFactory({
       const segment = {
         cutIn, afterQuietMs, began: false, holdTail: false, pending: Buffer.alloc(0), overlapTail: null, mixHead: null, odd: null,
         rawBytes: 0, tailRate: undefined, waiting: false, lead: null, skipMs: 0,
-        level: { sum: 0, n: 0, peak: 0, odd: null, win: 0 },
+        level: { peak: 0, meter: null },
         speakerId: id, stream: null, hasText: false, done: false, activated: false, spoke: false,
         offsetMs: 0, gapMs: 0, heldAudio: [], heldWords: [], settle: noop, promise: null,
         sent: '', wordLog: [], spoken: 0, endBytes: null,
@@ -633,7 +523,7 @@ export function createPanelVoiceFactory({
       if (cancelled || finished || !value || !factories[id] || id === current.speakerId) return false;
       const reference = current.stream ?? segments[0]?.stream;
       let stream;
-      try { stream = factories[id].open({ utteranceId: `${utteranceId}-o${ovs.length ? ovs.length + 1 : ''}`, signal }); } catch { return false; }
+      try { stream = factories[id].open({ utteranceId: `${utteranceId}-o${remarks.length ? remarks.length + 1 : ''}`, signal }); } catch { return false; }
       const rate = Number(stream?.sampleRate);
       if (!(rate > 0) || rate !== Number(reference?.sampleRate)) {
         try { stream?.cancel(); } catch { /* already gone */ }
@@ -642,74 +532,13 @@ export function createPanelVoiceFactory({
       // Non-space characters into the host's sent text; matched against word timings, never sliced.
       const before = Math.max(0, Math.floor(Number(afterChars)) || 0);
       const host = current;
-      const state = {
-        speakerId: id, text: value, host, stream, rate, anchor: null, started: false, reported: false,
-        done: false, failed: false, gaveUp: false, pad: 0, mixEnd: 0,
-        queue: Buffer.alloc(0), settle: noop, promise: null, before,
-      };
-      state.promise = new Promise(resolve => { state.settle = resolve; });
-      ovs.push(state);
-      const lose = () => {
-        if (state.failed) return;
-        state.failed = true;
-        state.queue = Buffer.alloc(0);
-        state.settle();
-        settleHold();
-      };
-      stream.onAudio?.(buffer => {
-        if (cancelled || state.failed || state.done || !buffer?.length) return;
-        state.queue = Buffer.concat([state.queue, buffer]);
-        // A held start waits for the whole remark (released when it ends, fails, or the wait runs out).
-      });
-      stream.onError?.(lose);
-      try {
-        stream.sendText(value);
-        Promise.resolve(stream.finish()).then(() => {
-          state.done = true;
-          // A last half sample is read with a zero high byte so it is mixed where it belongs.
-          if (state.queue.length & 1) { state.queue = Buffer.concat([state.queue, Buffer.alloc(1)]); state.pad = 1; }
-          state.settle();
-          if (!cancelled && !state.failed) settleHold();
-        }, lose);
-      } catch { lose(); }
+      const remark = mixer.addRemark({ speakerId: id, text: value, stream, rate });
+      remarks.push({ remark, host, before });
       // The point may already have been spoken, or the host may already be over.
-      const seen = host.wordLog.find(word => word.before >= state.before);
-      if (seen) anchorAt(state, Math.round((seen.startMs / 1000) * rate) * 2);
-      else if (host.endBytes != null) anchorAt(state, host.endBytes);
+      const seen = host.wordLog.find(word => word.before >= before);
+      if (seen) mixer.anchor(remark, Math.round((seen.startMs / 1000) * rate) * 2);
+      else if (host.endBytes != null) mixer.anchor(remark, host.endBytes);
       return true;
-    }
-
-    // When every segment is over: free a held start, then emit the rest of the main speech and
-    // the rest of every remark together, so the total is max(main, each remark's start + its length).
-    function finalizeOverlay() {
-      if (!ovs.length || cancelled) return;
-      releaseHold();
-      const tailCarry = carry;
-      carry = null;
-      const parts = [];
-      for (const o of ovs) {
-        let left = live(o) ? o.queue : Buffer.alloc(0);
-        // A lone half sample that only became whole after its place had passed is dropped, not moved.
-        if (o.started && left.length === 2 && o.pad && outBytes > o.mixEnd) left = Buffer.alloc(0);
-        if (!left.length) continue;
-        parts.push({ o, left, start: o.started ? outBytes : Math.max(o.anchor ?? outBytes, outBytes) });
-      }
-      if (!parts.length) {
-        if (tailCarry) writeOut(tailCarry);
-        return;
-      }
-      const mainEnd = outBytes + (tailCarry ? 1 : 0);
-      const end = Math.max(mainEnd, ...parts.map(({ o, left, start }) => start + left.length - o.pad));
-      const tail = Buffer.alloc(evenUp(end - outBytes));
-      if (tailCarry) tailCarry.copy(tail);
-      for (const { o, left, start } of parts) {
-        mixSamples(tail, start - outBytes, left, 0, left.length >> 1);
-        o.queue = Buffer.alloc(0);
-        o.started = true;
-        maybeReport(o, start);
-      }
-      emittedMs += pcmDurationMs(Math.max(0, end - mainEnd), parts[0].o.rate);
-      writeOut(tail.subarray(0, end - outBytes));
     }
 
     /** Ask the current speaker's stream to speak what it has now (a short acknowledgement). */
@@ -728,9 +557,9 @@ export function createPanelVoiceFactory({
         finished = true;
         closeSegment(current);
       }
-      finishPromise = Promise.all([...segments.map(segment => segment.promise), ...ovs.map(o => o.promise)]).then(() => {
+      finishPromise = Promise.all([...segments.map(segment => segment.promise), mixer.settled()]).then(() => {
         clearTailTimer();
-        try { finalizeOverlay(); } catch { /* a remark must never break the speech */ }
+        try { mixer.finalize(); } catch { /* a remark must never break the speech */ }
         forget();
         if (firstError) throw firstError;
         return cancelled ? { cancelled: true } : { ok: true };
@@ -741,17 +570,8 @@ export function createPanelVoiceFactory({
     function cancel() {
       if (cancelled) return;
       cancelled = true;
-      if (holdTimer !== null) clock.clearTimeout(holdTimer);
-      holdTimer = null;
       clearTailTimer();
-      heldMain = null;
-      carry = null;
-      for (const o of ovs) {
-        try { o.stream.cancel(); } catch { /* already gone */ }
-        o.failed = true;
-        o.queue = Buffer.alloc(0);
-        o.settle();
-      }
+      mixer.cancel();
       for (const segment of segments) {
         try { segment.stream?.cancel(); } catch { /* already gone */ }
         segment.heldAudio.length = 0;

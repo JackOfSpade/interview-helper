@@ -36,14 +36,6 @@ function normalizeMacOSSystemPathAlias(value) {
   return value;
 }
 
-// Flush a directory entry to disk after a rename or unlink. A directory that
-// cannot be opened is skipped; a failed sync is thrown to the caller.
-export async function fsyncDirectory(directoryPath) {
-  const handle = await fs.promises.open(directoryPath, 'r').catch(() => null);
-  if (!handle) return;
-  try { await handle.sync(); } finally { await handle.close(); }
-}
-
 // Sensitive system/config roots and credential-store files. The renderer names
 // files by path (a drop, a picker, a saved interview), and a legitimate one can
 // live anywhere on the disk, so this is a blocklist rather than an allowlist. It

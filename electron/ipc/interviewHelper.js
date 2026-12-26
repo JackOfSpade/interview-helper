@@ -171,6 +171,8 @@ export function projectInterviewHelperCareerSnapshot(snapshot) {
         label: string(item.label),
         text: string(item.text),
         evidenceSegmentIds: evidenceSegmentIds(item.evidenceSegmentIds),
+        // Answer writing leaves these out (latestJobSnapshot).
+        ...(item?.earlierJob === true ? { earlierJob: true } : {}),
       })),
     },
   };

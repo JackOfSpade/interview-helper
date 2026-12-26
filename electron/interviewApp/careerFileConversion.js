@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  CAREER_CONVERSION_DIR, CAREER_FILE_TO_TEXT_STAGE, buildCareerFileToTextPrompt, convertCareerFiles,
+  CAREER_FILE_TO_TEXT_STAGE, buildCareerFileToTextPrompt, convertCareerFiles, privateConversionRoot,
 } from '../ipc/careerFileToText.js';
 import { isRendererSensitivePath, isWithinDirectory } from '../utils/pathSafety.js';
 
@@ -47,22 +47,6 @@ export function validateConvertArgs(args) {
   return { nodeId: args.nodeId, filePaths: [...paths] };
 }
 
-/** The private folder of converted text files under the shared data root (same checks as the other private stores). */
-async function privateConversionsRoot(dataRoot) {
-  if (typeof dataRoot !== 'string' || !path.isAbsolute(dataRoot)) throw new Error('Career conversion folder unavailable');
-  const userData = path.resolve(dataRoot);
-  const stat = await fs.promises.lstat(userData);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('unsafe career conversion folder');
-  const realData = await fs.promises.realpath(userData);
-  const requested = path.join(realData, CAREER_CONVERSION_DIR);
-  try { await fs.promises.mkdir(requested, { mode: 0o700 }); } catch (error) { if (error?.code !== 'EEXIST') throw error; }
-  const dirStat = await fs.promises.lstat(requested);
-  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw new Error('unsafe career conversion folder');
-  const real = await fs.promises.realpath(requested);
-  if (real !== requested) throw new Error('unsafe career conversion folder');
-  return real;
-}
-
 function unsupportedKind(reason) {
   const error = new Error(reason);
   error.code = 'UNSUPPORTED_KIND';
@@ -71,15 +55,14 @@ function unsupportedKind(reason) {
 
 /**
  * The Claude reader handed to the converter: reads ONE image and returns its text verbatim.
- * The converter calls readWithAi({ filePath, name, kind, mediaType, signal }). The image goes as
+ * The converter calls readWithAi({ filePath, name, mediaType, signal }). The image goes as
  * a base64 image block of a tool-less call; Claude never gets a path, a tool or any other file.
- * A kind that cannot go this way (a PDF, tiff, heic, no transport) throws code UNSUPPORTED_KIND, which
- * the converter answers by falling back (PDF text layer) or refusing that one file. Any other error is
- * reported for that file with its message.
+ * A type that cannot go this way (tiff, heic, no transport) throws code UNSUPPORTED_KIND, which
+ * the converter answers by refusing that one file. Any other error is reported for that file
+ * with its message.
  */
 export function createCareerFileReader({ transport, stage = CAREER_FILE_TO_TEXT_STAGE } = {}) {
-  return async function readWithAi({ filePath, name = 'file', kind = '', mediaType = '', signal } = {}) {
-    if (kind !== 'image') throw unsupportedKind('Only images can be sent to Claude from this app.');
+  return async function readWithAi({ filePath, name = 'file', mediaType = '', signal } = {}) {
     if (!transport || typeof transport.callRaw !== 'function') throw unsupportedKind('Claude is not available to read this file.');
     const type = String(mediaType || '').toLowerCase();
     if (!Object.hasOwn(AI_IMAGE_TYPES, type)) throw unsupportedKind(`Claude cannot read ${type || 'this'} images.`);
@@ -88,7 +71,7 @@ export function createCareerFileReader({ transport, stage = CAREER_FILE_TO_TEXT_
     if (stat.size === 0) throw new Error('The image is empty.');
     if (stat.size > MAX_AI_IMAGE_BYTES) throw new Error('The image is larger than 5 MB. Save a smaller copy or type its text into a .txt file.');
     const buffer = await fs.promises.readFile(filePath);
-    const reply = await transport.callRaw(buildCareerFileToTextPrompt({ name, kind: 'image' }), {
+    const reply = await transport.callRaw(buildCareerFileToTextPrompt({ name }), {
       signal, task: stage, claudeStage: stage,
       pageImages: [{ label: 'Career document image', mimeType: type, data: buffer.toString('base64') }],
     });
@@ -118,7 +101,7 @@ export function createCareerFileConversionService({
   let rootPromise = null;
   const conversionsRoot = () => {
     if (!rootPromise) {
-      rootPromise = privateConversionsRoot(dataRoot).then(root => { registerInputRoot(root); return root; }, error => { rootPromise = null; throw error; });
+      rootPromise = privateConversionRoot(dataRoot).then(root => { registerInputRoot(root); return root; }, error => { rootPromise = null; throw error; });
     }
     return rootPromise;
   };

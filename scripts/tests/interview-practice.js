@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { bundleComponent, withDom } from './fixtures/practice-connector/mountComponent.js';
 import { BUNDLE_TIMEOUT_MS, withTimeout } from './fixtures/practice-connector/harness.js';
-import { INTERVIEW_PRACTICE_FEEDBACK_SCHEMA, PRACTICE_CALL_ID_RE, PRACTICE_CODE_RE, PRACTICE_FEEDBACK_LIMITS, newPracticeCode, orderPracticeQuestions, practiceCodeHash, trimPracticeFeedback, trimPracticeText, validatePracticeFeedback } from '../../electron/ipc/interviewQaPractice.js';
-import { listInterviewPracticeSessions, loadInterviewPractice, recordInterviewPracticeFeedback, saveInterviewPractice, saveInterviewPracticeSession, updateInterviewPracticeSession } from '../../electron/ipc/interviewQaStore.js';
-import { createInterviewPracticeRegistry } from '../../electron/ipc/interviewPracticeRegistry.js';
+import { INTERVIEW_PRACTICE_FEEDBACK_SCHEMA, PRACTICE_CALL_ID_RE, PRACTICE_FEEDBACK_LIMITS, orderPracticeQuestions, trimPracticeFeedback, trimPracticeText, validatePracticeFeedback } from '../../electron/ipc/interviewQaPractice.js';
+import { recordPracticeFeedback } from '../../electron/ipc/interviewQaPracticeStore.js';
+import { readStore, writeStore } from '../../electron/ipc/interviewQaStorage.js';
 
 async function userData(run) {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ic-practice-'));
@@ -21,22 +21,6 @@ const feedbackPayload = code => ({
 });
 
 export default [
-  { name: 'practice registry: a code armed while the first index read is still running stays findable', async run() {
-    await userData(async dir => {
-      let release; let reads = 0;
-      const gate = new Promise(resolve => { release = resolve; });
-      // Only the first read is slow, so a second one could finish before it.
-      const slowStore = { listInterviewPracticeSessions: async options => { reads += 1; const sessions = await listInterviewPracticeSessions(options); if (reads === 1) await gate; return sessions; },
-        loadInterviewPractice, recordInterviewPracticeFeedback, saveInterviewPracticeSession, updateInterviewPracticeSession };
-      const registry = createInterviewPracticeRegistry({ userDataPath: dir, store: slowStore });
-      const early = registry.finish('PRACTICE-23456789ABCDEFGHJKLM', {});
-      setTimeout(release, 250);
-      const code = await registry.arm({ nodeId: 'node-race', company: 'Acme', role: 'Engineer', questionCount: 2 });
-      await early;
-      // 'rejected' (an empty payload) means the code was found; a lost one would be 'unknown_session'.
-      assert.equal((await registry.finish(code, {})).status, 'rejected', 'the shared index holds the code armed during the first read');
-    });
-  } },
   { name: 'practice feedback: bounded, typed, and rejected with a reason the chat can fix', async run() {
     const ok = validatePracticeFeedback(feedbackPayload('PRACTICE-X'));
     assert.equal(ok.overall.score, 7); assert.equal(ok.planned.length, 2); assert.equal(ok.planned[1].askedAs, ''); assert.equal(ok.moments[0].kind, 'curveball');
@@ -72,64 +56,30 @@ export default [
     assert.throws(() => validatePracticeFeedback({ ...feedbackPayload('c'), delivery: { summary: 's', pace: 'x'.repeat(5000) } }), /delivery\.pace/u);
     assert.throws(() => validatePracticeFeedback({ ...feedbackPayload('c'), delivery: 'fine' }), /delivery must be an object/u);
   } },
-  { name: 'practice store: planned order, armed session found by code hash, feedback with history', async run() {
+  { name: 'practice history: each review is validated and stored under its interview, newest first, at most ten earlier ones', async run() {
     await userData(async dir => {
-      await saveInterviewPractice({ userDataPath: dir, nodeId: 'h', practice: { order: ['Tell me about yourself.', 'Why Discord?', 'bad\u0001'] } });
-      let saved = await loadInterviewPractice({ userDataPath: dir, nodeId: 'h' });
-      assert.deepEqual(saved.order, ['Tell me about yourself.', 'Why Discord?']); assert.equal(saved.session, null);
-      assert.equal(await loadInterviewPractice({ userDataPath: dir, nodeId: 'nobody' }), null);
-      const hash = practiceCodeHash('PRACTICE-A');
-      await saveInterviewPracticeSession({ userDataPath: dir, nodeId: 'h', session: { codeHash: hash, status: 'armed', armedAt: new Date().toISOString(), company: 'Discord' } });
-      const found = (await listInterviewPracticeSessions({ userDataPath: dir })).find(item => item.session.codeHash === hash);
-      assert.equal(found.nodeId, 'h'); assert.equal(found.session.status, 'armed');
-      assert.equal((await listInterviewPracticeSessions({ userDataPath: dir })).find(item => item.session.codeHash === practiceCodeHash('PRACTICE-B')), undefined);
-      await recordInterviewPracticeFeedback({ userDataPath: dir, nodeId: 'h', feedback: validatePracticeFeedback(feedbackPayload('x')), receivedAt: '2026-10-30T01:00:00.000Z' });
-      await recordInterviewPracticeFeedback({ userDataPath: dir, nodeId: 'h', feedback: { ...validatePracticeFeedback(feedbackPayload('x')), overall: { score: 9, summary: 'Better.' } }, receivedAt: '2026-10-30T02:00:00.000Z' });
-      saved = await loadInterviewPractice({ userDataPath: dir, nodeId: 'h' });
-      assert.equal(saved.feedback.overall.score, 9); assert.equal(saved.history.length, 1); assert.equal(saved.history[0].overall.score, 7);
-      assert.equal(saved.session.status, 'finished'); assert.deepEqual(saved.order, ['Tell me about yourself.', 'Why Discord?'], 'the plan survives feedback');
-      assert.equal(saved.feedback.session.company, 'Discord');
-      assert.equal(await recordInterviewPracticeFeedback({ userDataPath: dir, nodeId: 'h', feedback: validatePracticeFeedback(feedbackPayload('x')), codeHash: hash }), null, 'a finished session refuses a second write for its code');
-      assert.equal((await listInterviewPracticeSessions({ userDataPath: dir })).length, 1);
+      const stored = async () => (await readStore(dir, 'company', 'h')).practice;
+      const record = score => recordPracticeFeedback({ userDataPath: dir, nodeId: 'h', company: '  Discord  ', role: 'Platform\n Engineer', feedback: { ...feedbackPayload('x'), overall: { score, summary: 'Better.' } } });
+      await assert.rejects(recordPracticeFeedback({ userDataPath: dir, nodeId: 'h', feedback: { overall: {} } }), /overall/u);
+      await assert.rejects(recordPracticeFeedback({ userDataPath: dir, nodeId: null, feedback: feedbackPayload('x') }), /needs its interview/u);
+      assert.equal(await stored(), undefined, 'nothing refused is stored');
+      await Promise.all([record(1), record(2)]);
+      const two = await stored();
+      assert.deepEqual([two.feedback.overall.score, two.history.map(item => item.overall.score)], [2, [1]], 'two reviews filed at once are both kept');
+      assert.deepEqual(two.feedback.session, { armedAt: two.feedback.receivedAt, company: 'Discord', role: 'Platform Engineer' });
+      for (let index = 0; index < 11; index += 1) await record(3);
+      assert.equal((await stored()).history.length, 10);
     });
   } },
-  { name: 'practice registry: arm once, accept feedback once, refuse unknown, duplicate and expired codes', async run() {
+  { name: 'practice history: a file that still holds a session and a planned order keeps its earlier reviews', async run() {
     await userData(async dir => {
-      let clock = Date.parse('2026-10-30T10:00:00Z');
-      let scans = 0;
-      const counted = { listInterviewPracticeSessions: async args => { scans += 1; return listInterviewPracticeSessions(args); }, loadInterviewPractice, recordInterviewPracticeFeedback, saveInterviewPracticeSession, updateInterviewPracticeSession: (await import('../../electron/ipc/interviewQaStore.js')).updateInterviewPracticeSession };
-      const registry = createInterviewPracticeRegistry({ userDataPath: dir, now: () => clock, store: counted });
-      const stored = () => loadInterviewPractice({ userDataPath: dir, nodeId: 'h' });
-      const code = await registry.arm({ nodeId: 'h', company: 'Discord', role: 'PE', questionCount: 2 });
-      assert.match(code, PRACTICE_CODE_RE);
-      for (let index = 0; index < 20; index += 1) await registry.finish(`PRACTICE-${'Q'.repeat(19)}${'ABCDEFGHJKLMNPQRSTUV'[index]}`, {});
-      assert.equal(scans, 1, 'unknown codes never make the store rescan the disk');
-      await assert.rejects(registry.arm({ nodeId: 'h' }), /already in progress/u);
-      assert.equal((await stored()).session.status, 'armed');
-      const rejected = await registry.finish(code, { overall: {} });
-      assert.equal(rejected.status, 'rejected'); assert.match(rejected.note, /overall/u);
-      assert.equal((await registry.finish('PRACTICE-ZZZZZZZZZZZZZZZZZZZZ', { overall: {} })).status, 'unknown_session', 'an unknown code is reported before the payload is judged');
-      const race = await Promise.all([registry.finish(code, feedbackPayload(code)), registry.finish(code, feedbackPayload(code))]);
-      assert.deepEqual(race.map(item => item.status).sort(), ['accepted', 'duplicate'], 'two racing finishes store exactly once');
-      assert.equal((await registry.finish(code, feedbackPayload(code))).status, 'duplicate');
-      const view = await stored();
-      assert.equal(view.history.length, 0);
-      assert.equal(view.session.status, 'finished'); assert.equal(view.feedback.overall.score, 7);
-      // A second registry (app restart) still resolves a persisted session from disk.
-      const other = createInterviewPracticeRegistry({ userDataPath: dir, now: () => clock });
-      const code2 = await registry.arm({ nodeId: 'h', company: 'Discord' });
-      assert.equal((await other.finish(code2, {})).status, 'rejected', 'the restarted registry finds the code armed');
-      clock += 4 * 60 * 60_000;
-      assert.equal((await other.finish(code2, feedbackPayload(code2))).status, 'expired');
-      const code3 = await registry.arm({ nodeId: 'h' });
-      await registry.cancel('h');
-      assert.equal((await registry.finish(code3, feedbackPayload(code3))).status, 'cancelled');
-      // A late cancel (stale UI) never overwrites a finished session.
-      const code4 = await registry.arm({ nodeId: 'h' });
-      assert.equal((await registry.finish(code4, feedbackPayload(code4))).status, 'accepted');
-      await registry.cancel('h');
-      assert.equal((await stored()).session.status, 'finished', 'cancel after finish keeps the finished session');
-      assert.equal((await registry.finish(code4, feedbackPayload(code4))).status, 'duplicate');
+      const earlier = { overall: { score: 4, summary: 'Old.' }, receivedAt: '2026-10-30T01:00:00.000Z', session: { armedAt: null, company: 'Discord', role: '' } };
+      const store = await readStore(dir, 'company', 'h');
+      await writeStore(dir, 'company', 'h', { ...store, practice: { order: ['Why Discord?'], plannedAt: earlier.receivedAt, session: { codeHash: 'a'.repeat(64), status: 'armed' }, feedback: earlier, history: [{ ...earlier, receivedAt: '2026-10-29T01:00:00.000Z' }] } });
+      await recordPracticeFeedback({ userDataPath: dir, nodeId: 'h', feedback: feedbackPayload('x') });
+      const { practice } = await readStore(dir, 'company', 'h');
+      assert.deepEqual(practice.history.map(item => item.receivedAt), [earlier.receivedAt, '2026-10-29T01:00:00.000Z']);
+      assert.deepEqual(practice.history[0], earlier);
     });
   } },
   { name: 'practice feedback view: memorized answer first, optional extension second and only when present', async run() {
@@ -139,7 +89,7 @@ export default [
       const controller = new AbortController();
       let bundle;
       try {
-        await fs.promises.writeFile(entry, `import React from 'react';\nimport { FeedbackView } from ${JSON.stringify(path.resolve('src/components/InterviewPracticePanel.jsx'))};\nexport function PracticeProbe({ feedback }) { return <FeedbackView feedback={feedback} />; }\n`);
+        await fs.promises.writeFile(entry, `import React from 'react';\nimport { FeedbackView } from ${JSON.stringify(path.resolve('src/practice-call/FeedbackView.jsx'))};\nexport function PracticeProbe({ feedback }) { return <FeedbackView feedback={feedback} />; }\n`);
         bundle = await withTimeout(bundleComponent(entry, { signal: controller.signal }), BUNDLE_TIMEOUT_MS);
         const root = bundle.module.createRoot(window.document.getElementById('root'));
         await bundle.module.act(async () => { root.render(bundle.module.React.createElement(bundle.module.PracticeProbe, { feedback: validatePracticeFeedback(feedbackPayload('x')) })); await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -154,12 +104,11 @@ export default [
         assert.ok(extensions[0].textContent.includes('Say this only if you can back it with a real example.'));
         assert.ok(memorized[0].compareDocumentPosition(extensions[0]) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the memorized section comes before the optional extension');
         assert.ok(extensions[0].closest('li') === memorized[0].closest('li'), 'both sections belong to the same question');
-        assert.ok(view.textContent.indexOf('Work on first') < view.textContent.indexOf('Memorized answer'), 'priorities lead the report');
         await bundle.module.act(async () => { root.unmount(); });
       } finally { controller.abort(); await bundle?.dispose(); await fs.promises.rm(directory, { recursive: true, force: true }); }
     });
   } },
-  { name: 'practice panel source: the Claude-chat practice UI and its IPC are gone, the in-app call and feedback view stay', async run() {
+  { name: 'practice panel source: the Claude-chat practice UI and its IPC are gone, the in-app call stays', async run() {
     const source = await fs.promises.readFile(path.resolve('src/components/InterviewPracticePanel.jsx'), 'utf8');
     assert.equal(source.includes('Practice in Claude chat'), false, 'no Claude-chat practice heading');
     assert.equal(source.includes('Start practice interview'), false, 'no Claude-chat start button');
@@ -169,7 +118,6 @@ export default [
     assert.equal(/import \{[^}]*\bCopy\b[^}]*\} from 'lucide-react'/u.test(source), false, 'the unused Copy icon import is gone');
     assert(source.includes('Start practice call'), 'the in-app call button stays');
     assert(source.includes('Past calls'), 'past calls stay');
-    assert.match(source, /export function FeedbackView/u, 'FeedbackView keeps its named export');
     assert.match(source, /export default InterviewPracticePanel/u);
   } },
   { name: 'practice panel render: the call starts with no connector, no Claude-chat API and no session', async run() {
@@ -286,21 +234,13 @@ export default [
       } finally { controller.abort(); await bundle?.dispose(); await fs.promises.rm(directory, { recursive: true, force: true }); }
     });
   } },
-  { name: 'practice codes: one-shot, well formed and stored only as a hash', async run() {
-    const code = newPracticeCode();
-    assert.match(code, PRACTICE_CODE_RE);
-    assert.notEqual(newPracticeCode(), code, 'every run arms a fresh one-shot code');
-    assert.notEqual(practiceCodeHash(code), code, 'the code is never stored in the clear');
-    assert.notEqual(practiceCodeHash(code), practiceCodeHash(newPracticeCode()), 'a hash names exactly one code');
-  } },
-  { name: 'practice code pattern is built from the alphabet and length, and the schema reuses the call id pattern', async run() {
-    assert.equal(PRACTICE_CODE_RE.source, '^PRACTICE-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{20}$');
-    assert.equal(PRACTICE_CODE_RE.flags, 'u');
+  { name: 'practice feedback: the schema reuses the call id pattern', async run() {
     assert.equal(INTERVIEW_PRACTICE_FEEDBACK_SCHEMA.properties.callId.pattern, PRACTICE_CALL_ID_RE.source);
   } },
-  { name: 'practice plan order: saved order first, then any card the plan does not know yet', async run() {
-    const ordered = orderPracticeQuestions([{ question: 'B?' }, { question: 'A?' }, { question: 'a?' }, { question: 'C?' }], ['A?', 'Missing?', 'C?']);
-    assert.deepEqual(ordered.map(card => card.question), ['A?', 'C?', 'B?']);
+  { name: 'practice questions: one card per question, at most as many as a call can plan', async run() {
+    const ordered = orderPracticeQuestions([{ question: 'B?' }, { question: 'A?' }, { question: 'a?' }, { question: ' ' }, { question: 'C?' }]);
+    assert.deepEqual(ordered.map(card => card.question), ['B?', 'A?', 'C?']);
+    assert.equal(orderPracticeQuestions(Array.from({ length: 50 }, (_, index) => ({ question: `Question ${index}?` }))).length, 40);
   } },
   { name: 'practice feedback: a planned question is the plan\'s own text and may be longer than a model-written field', async run() {
     const question = `${'Why do you want this role? '.repeat(12)}`.trim();

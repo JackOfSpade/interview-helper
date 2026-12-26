@@ -13,9 +13,9 @@
  *    extension only a tie-breaker between text formats, never trusted alone.
  *  - Text formats (rtf, html, csv, json, ...) are decoded locally.
  *  - .docx and .odt are read locally (zlib + a small zip reader).
- *  - PDFs and images are read by Claude through the injected `readWithAi`
- *    seam; a PDF falls back to the pdfjs text layer (marked machine-extracted)
- *    when no AI reader is available; images are refused with a reason.
+ *  - PDFs are read from their pdfjs text layer (marked machine-extracted).
+ *  - Images are read by Claude through the injected `readWithAi` seam, and
+ *    refused with a reason when it cannot read them.
  *  - One bad file never refuses the others: every file gets its own result.
  *
  * Converted text is cached by the original's content hash, so converting an
@@ -60,7 +60,6 @@ const READER_REASON_SENTENCES = {
   hidden_chars: 'It contains hidden or invisible characters that could change what is read.',
   hidden_markdown: 'It contains hidden Markdown (HTML, comments, link definitions or entities). Remove them or save the file as plain text.',
   code_block: 'It contains a fenced code block, which is not career text.',
-  markdown: 'It contains Markdown that cannot be read reliably. Save the file as plain text.',
   empty: 'No text was found in it.',
 };
 
@@ -72,15 +71,13 @@ function careerConversionReasonSentence(reason) {
 // Transcription prompt for stage career-file-to-text
 
 /**
- * The prompt for the AI read of a PDF or an image. The file itself is handed to
- * Claude by the caller (attachment or restricted Read); this text only says
- * what to do with it.
+ * The prompt for Claude's read of an image. The image itself is attached by the
+ * caller; this text only says what to do with it.
  */
-export function buildCareerFileToTextPrompt({ name = '', kind = 'pdf' } = {}) {
+export function buildCareerFileToTextPrompt({ name = '' } = {}) {
   const label = String(name || 'the file').replace(/\p{C}/gu, ' ').replace(/["\\]/g, "'").slice(0, 180);
-  const what = kind === 'image' ? 'image' : 'document';
   return [
-    `You are transcribing the ${what} "${label}" to plain text.`,
+    `You are transcribing the image "${label}" to plain text.`,
     'Copy out all of its text exactly as written, in reading order, as plain text.',
     'Add nothing: no summary, no commentary, no headings of your own, no markdown formatting, no code fences, no introduction and no closing remark.',
     'Omit nothing: keep every word, number, date, name and line, including headers, footers and side columns, in the order a person would read them.',
@@ -529,14 +526,14 @@ function looksLikeHtml(text, extension) {
 }
 
 // ---------------------------------------------------------------------------
-// PDF text layer (fallback)
+// PDF text layer
 
 const PDFJS_LEGACY_MODULE = 'pdfjs-dist/legacy/build/pdf.mjs';
 let pdfjsModulePromise = null;
 
 async function loadPdfjs() {
   // A variable specifier keeps Vite from bundling pdfjs's browser build into
-  // the CJS main bundle (see applicationPdfReconcile.js).
+  // the CJS main bundle.
   if (!pdfjsModulePromise) pdfjsModulePromise = import(/* @vite-ignore */ PDFJS_LEGACY_MODULE);
   try {
     return await pdfjsModulePromise;
@@ -605,7 +602,8 @@ async function pdfTextLayerText(bytes, loadModule = loadPdfjs) {
 // ---------------------------------------------------------------------------
 // App-private folder
 
-async function privateConversionRoot(userDataPath) {
+/** The private folder of converted text files under the data root, created if missing and never a link. */
+export async function privateConversionRoot(userDataPath) {
   if (typeof userDataPath !== 'string' || !path.isAbsolute(userDataPath)) throw new Error('The app data folder is not available.');
   const own = await fs.lstat(userDataPath);
   if (own.isSymbolicLink() || !own.isDirectory()) throw new Error('The app data folder is not safe to use.');
@@ -692,15 +690,15 @@ function zipDocumentText(bytes) {
   throw refuse('It is a zip archive, not a Word (.docx) or OpenDocument (.odt) text document.');
 }
 
-async function readWithAiOrNull({ readWithAi, filePath, name, kind, mediaType, signal }) {
+async function readWithAiOrNull({ readWithAi, filePath, name, mediaType, signal }) {
   if (typeof readWithAi !== 'function') return { unavailable: true };
   try {
-    const text = await readWithAi({ filePath, name, kind, mediaType, signal });
+    const text = await readWithAi({ filePath, name, mediaType, signal });
     if (typeof text !== 'string') return { unavailable: true };
     return { text };
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (error?.code === 'UNSUPPORTED_KIND' || error?.code === 'CAREER_FILE_UNSUPPORTED') return { unavailable: true };
+    if (error?.code === 'UNSUPPORTED_KIND') return { unavailable: true };
     return { failed: error };
   }
 }
@@ -710,20 +708,15 @@ async function convertBytes({ bytes, filePath, name, extension, signature, readW
   if (signature?.kind === 'binary') throw refuse('It is a file type that cannot be read as career text.');
   if (signature?.kind === 'zip') return zipDocumentText(bytes);
   if (signature?.kind === 'image') {
-    const ai = await readWithAiOrNull({ readWithAi, filePath, name, kind: 'image', mediaType: signature.mediaType, signal });
+    const ai = await readWithAiOrNull({ readWithAi, filePath, name, mediaType: signature.mediaType, signal });
     if (ai.text !== undefined) return { text: ai.text, method: 'ai' };
     if (ai.failed) throw refuse(`Claude could not read this image: ${boundedMessage(ai.failed)}`);
     throw refuse('Images cannot be read here, because no safe way to read them is available. Type the text into a .txt file or save it as a PDF with selectable text.');
   }
   if (signature?.kind === 'pdf') {
-    const ai = await readWithAiOrNull({ readWithAi, filePath, name, kind: 'pdf', mediaType: signature.mediaType, signal });
-    if (ai.text !== undefined) return { text: ai.text, method: 'ai' };
-    const note = ai.failed
-      ? `Claude could not read this PDF (${boundedMessage(ai.failed)}), so its text layer was extracted by machine instead. Check the converted text.`
-      : 'This PDF was extracted from its text layer by machine, not read by Claude. Check the converted text.';
     try {
       const text = await pdfTextLayerText(bytes, loadPdfModule);
-      return { text, method: 'pdf-text-layer', note };
+      return { text, method: 'pdf-text-layer', note: 'This PDF was extracted from its text layer by machine, not read by Claude. Check the converted text.' };
     } catch (error) {
       if (error?.name === 'PasswordException') throw refuse('The PDF is password-protected or encrypted. Remove the password and drop it again.');
       if (error?.pdfTooManyPages) throw refuse(`The PDF has more than ${PDF_MAX_PAGES} pages, which is too long for career data.`);

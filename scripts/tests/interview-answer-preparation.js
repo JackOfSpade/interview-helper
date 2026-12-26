@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assert } from './testHelpers.js';
-import {
-  buildInterviewBrief, buildInterviewGeneralAnswers, buildInterviewPreparedAnswers, captureInterviewPreparationBundle,
-  loadInterviewPreparedAnswerBank, publishInterviewPreparedAnswers, publishInterviewPreparedBrief,
-  publishTypedJobBundle, registerInterviewPreparationHandlers, validateInterviewBriefAssessment,
-} from '../../electron/ipc/interviewPreparation.js';
+import { registerInterviewPreparationHandlers } from '../../electron/ipc/interviewPreparation.js';
+import { buildInterviewBrief, validateInterviewBriefAssessment } from '../../electron/ipc/interviewBriefResearch.js';
+import { buildInterviewGeneralAnswers, buildInterviewPreparedAnswers, loadInterviewPreparedAnswerBank, publishInterviewPreparedAnswers } from '../../electron/ipc/interviewPreparedAnswers.js';
+import { captureInterviewPreparationBundle, publishTypedJobBundle } from '../../electron/ipc/interviewPreparationBundle.js';
+import { publishInterviewPreparedBrief } from '../../electron/ipc/interviewPreparedBrief.js';
 import { answerBankRecordId, buildInterviewAnswerEvidence, inspectInterviewAnswerCards, isInterviewAnswerBank } from '../../electron/ipc/interviewAnswerBank.js';
 import { deriveInterviewResumeConsistency, resumeCoverage } from '../../electron/ipc/interviewResumeCoverage.js';
 
@@ -219,7 +219,7 @@ export default [
             'the retained point seals with the whole bound source and all ordinary bank guards');
           assert(rounds.filter(round => ['fallback', 'final'].includes(round.phase)).every(round => {
             const review = round.fallbackExtensionReviews?.find(item => item.cardId === target.id);
-            return review?.submittedCount === 2 && review.rejectedCount === 0 && review.retainedCount === 2 && review.unreviewedDroppedCount === 0;
+            return review?.submittedCount === 2 && review.retainedCount === 2;
           }), 'fallback and final diagnostics count submitted and retained points without silently dropping material');
         }
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
@@ -521,7 +521,7 @@ export default [
           loadAnswers: a => loadInterviewPreparedAnswerBank({ ...a, loadSnapshot }),
           emptyQaScopes: async () => [...empty],
           mapDisclosures: async () => [], fillQa: async a => { filled.push({ scopes: [...a.scopes], cards: a.bank?.cards?.length || 0 }); return { foundation: { cards: [] }, company: { cards: [] } }; },
-          fillApproaches: async () => {}, fillGaps: async () => {}, fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }), preparePractice: async () => {} });
+          fillApproaches: async () => {}, fillGaps: async () => {}, fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }) });
         const run = request => handlers.get('build-interview-brief')({}, request);
         empty = ['company']; await run({ ...args });
         assert(asked.length === 1 && asked[0].join() === 'posting' && /write no general card/u.test(prompts[0]) && !prompts[0].includes('ALWAYS include exactly one intro card'), 'only the posting tab is empty: the writer is asked for posting cards, with no introduction');
@@ -687,7 +687,6 @@ export default [
           mapDisclosures: async () => { order.push('disclosures'); return []; },
           fillQa: async () => { order.push('qa'); return { foundation: { cards: [{ question: 'Tell me about yourself.' }] }, company: { cards: [] } }; },
           fillApproaches: async () => { order.push('approaches'); },
-          preparePractice: async () => { order.push('practice'); },
           fillTopics: async request => { order.push('topics'); if (failTopics) throw new Error('topics down'); topicRequest = request; },
           writeTopics: async () => ({ topics: [], technical: [] }),
           ...overrides });
@@ -698,7 +697,7 @@ export default [
         assert(rejected, 'a non-boolean reuseExisting is refused');
         const none = await run({ ...args, reuseExisting: true });
         assert(!none.reused && aiCalls > 0, 'with no finished preparation, reuseExisting runs a normal Prepare');
-        assert(order.join() === 'disclosures,qa,approaches,topics,practice', `topics run after the Q&A fill and before practice, got ${order.join()}`);
+        assert(order.join() === 'disclosures,qa,approaches,topics', `topics run after the Q&A fill, got ${order.join()}`);
         assert(typeof topicRequest.generate === 'function' && topicRequest.nodeId === args.nodeId, 'the topics step gets a generator for this node');
         const bundleOnDisk = JSON.parse(await fs.promises.readFile(path.join(root, 'interview-helper-artifacts', `${args.bundleArtifactId}.json`), 'utf8'));
         assert(bundleOnDisk && bundle, 'the posting bundle exists for the topics step');
@@ -708,7 +707,7 @@ export default [
         const reused = await run({ ...args, reuseExisting: true });
         assert(reused.reused === true && reused.briefRecordId === none.briefRecordId && reused.answerBankAvailable === true && reused.answerCardCount === 12, `reuse returns the finished preparation, got ${JSON.stringify({ ...reused, brief: undefined })}`);
         // Both tabs are empty here (the stand-in fill writes nothing), so the saved set is what they are written from.
-        assert(aiCalls === callsBefore && order.join() === 'qa,approaches,topics,practice', `reuse makes no AI call and writes the empty tabs from the saved set, got ${order.join()}`);
+        assert(aiCalls === callsBefore && order.join() === 'qa,approaches,topics', `reuse makes no AI call and writes the empty tabs from the saved set, got ${order.join()}`);
         const again = await run({ ...args });
         assert(!again.reused && aiCalls > callsBefore, 'Prepare again (reuseExisting false) always runs');
         for (const changed of [{ snapshotId: 'c'.repeat(64) }, { canonicalJobUrl: 'https://jobs.example.test/other' }]) {
@@ -738,10 +737,9 @@ export default [
           loadAnswers: a => loadInterviewPreparedAnswerBank({ ...a, loadSnapshot }),
           emptyQaScopes: async request => { asked.push(request.company); return [...empty]; },
           mapDisclosures: async () => { order.push('disclosures'); return []; },
-          fillQa: async request => { order.push('qa'); scoped.qa = request.scopes; return { foundation: { cards: [{ question: 'Tell me about yourself.' }] }, company: { cards: [] } }; },
+          fillQa: async request => { order.push('qa'); scoped.qa = request.scopes; scoped.company = request.company; return { foundation: { cards: [{ question: 'Tell me about yourself.' }] }, company: { cards: [] } }; },
           fillApproaches: step('approaches'), fillGaps: step('gaps'),
           fillTopics: async () => { order.push('topics'); }, writeTopics: async () => ({ topics: [], technical: [] }),
-          preparePractice: async () => { order.push('practice'); },
           onQaChanged: () => { changed += 1; } });
         const run = request => handlers.get('build-interview-brief')({}, request);
         // Both tabs have cards and these inputs were never prepared: the research is built, but no answer set
@@ -749,7 +747,8 @@ export default [
         const kept = await run({ ...args });
         assert(!kept.reused && kept.qaKept === true && kept.answerBankAvailable === false && kept.answerCardCount === 0 && aiCalls > 0 && answerCalls === 0,
           `a new preparation with both tabs holding cards is research only and says the tabs were kept, got ${JSON.stringify({ ...kept, brief: undefined, answerCalls })}`);
-        assert(order.join() === 'qa,practice' && scoped.qa.length === 0 && changed === 0, `no Q&A writing step runs when no tab is empty, got ${order.join()}`);
+        assert(order.join() === 'qa' && scoped.qa.length === 0 && changed === 0, `no Q&A writing step runs when no tab is empty, got ${order.join()}`);
+        assert(scoped.company === 'Example Studio', `the set still learns the company name from the brief, got ${scoped.company}`);
         assert(asked.length === 2 && asked[0] === undefined && typeof asked[1] === 'string' && asked[1].length > 0, 'the tabs are checked before the run and again with the company name; with no empty tab there is no answer set to wait for');
         // A research-only preparation is not reused while a tab is empty: that tab needs answers.
         empty = ['company'];
@@ -771,7 +770,7 @@ export default [
         empty = ['company'];
         const posting = await run({ ...args });
         assert(!posting.reused && !Object.hasOwn(posting, 'qaKept') && aiCalls > before && answerCalls > 0 && posting.answerBankAvailable === true, 'an empty tab makes Prepare again run and write the answer set');
-        assert(order.join() === 'disclosures,qa,approaches,topics,gaps,practice' && changed === 1, `the posting tab gets every step, got ${order.join()}`);
+        assert(order.join() === 'disclosures,qa,approaches,topics,gaps' && changed === 1, `the posting tab gets every step, got ${order.join()}`);
         for (const name of ['qa', 'approaches', 'gaps']) assert(scoped[name].join() === 'company', `${name} is limited to the empty tab`);
         // Only General is empty: Prepare no longer writes General, so it is research only and no Q&A step runs.
         empty = ['foundation']; order.length = 0;
@@ -785,19 +784,21 @@ export default [
         empty = ['company']; order.length = 0; duringAnswers = () => { empty = []; };
         const raced = await run({ ...args });
         duringAnswers = null;
-        assert(raced.qaKept === true && order.join() === 'qa,practice' && scoped.qa.length === 0, `the tabs are checked again after the answer set, got ${order.join()}`);
+        assert(raced.qaKept === true && order.join() === 'qa' && scoped.qa.length === 0, `the tabs are checked again after the answer set, got ${order.join()}`);
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
     },
   },
   {
-    name: 'interview answer preparation: disclosed questions are matched with the saved General questions, and the practice order learns which question is the introduction',
+    name: 'interview answer preparation: disclosed questions are matched with the saved General questions, and Prepare asks for no practice question order',
     run: async () => {
       const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'interview-answer-sets-'));
       try {
         const { args, value } = await fixture(root);
         const handlers = new Map(); const loadSnapshot = async () => snapshot;
-        let empty = ['foundation', 'company']; let disclosure = null; let practice = null;
-        registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => handlers.set(channel, handler), aiTransport: syntheticAiTransport,
+        let empty = ['foundation', 'company']; let disclosure = null; const stages = [];
+        registerInterviewPreparationHandlers({ appInstance: { getPath: () => root }, registerHandler: (channel, handler) => handlers.set(channel, handler),
+          // The handler's own AI calls, apart from the faked research and answer writer.
+          aiTransport: { ...syntheticAiTransport, callText: async (_prompt, options) => { stages.push(options?.claudeStage); return { order: [0, 1, 2, 3] }; } },
           buildBrief: a => buildInterviewBrief({ ...a, callRaw: async () => research, callText: async (_prompt, opts) => { opts.responseValidator(assessment); return assessment; } }),
           buildAnswers: a => buildInterviewPreparedAnswers({ ...a, loadSnapshot, callText: async (prompt, opts) => answerReply(value, prompt, opts) }),
           publishAnswers: a => publishInterviewPreparedAnswers({ ...a, loadSnapshot }),
@@ -805,10 +806,8 @@ export default [
           emptyQaScopes: async () => [...empty],
           loadStoredQa: async () => ({ foundation: { cards: [{ question: 'What do you want to be asked about first?' }, { question: 'Tell me about yourself.' }] }, company: { cards: [] } }),
           mapDisclosures: async request => { disclosure = request; return []; },
-          // What the Q&A files hold after the fill: the introduction carries the writer's kind; a hand-typed question has none.
           fillQa: async () => ({ foundation: { cards: [{ question: value.cards[11].question, kind: 'intro' }, { question: value.cards[4].question, kind: 'other' }] }, company: { cards: [{ question: 'Tell me about yourself.' }, { question: value.cards[2].question }] } }),
-          fillApproaches: async () => {}, fillGaps: async () => {}, fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }),
-          preparePractice: async request => { practice = request; } });
+          fillApproaches: async () => {}, fillGaps: async () => {}, fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }) });
         const run = request => handlers.get('build-interview-brief')({}, request);
         const saved = ['What do you want to be asked about first?', 'Tell me about yourself.'];
         await run({ ...args });
@@ -821,8 +820,7 @@ export default [
         await run({ ...args, reuseExisting: false });
         assert(JSON.stringify(disclosure.foundationQuestions) === JSON.stringify(saved) && disclosure.companyQuestions.length === 12,
           'with General already written, a reported question is matched with the saved General cards');
-        assert(practice.opening.length === 1 && practice.opening.includes(value.cards[11].question)
-          && practice.questions.length === 4, 'the practice order is told which questions are the introduction: by kind alone, never by wording');
+        assert(stages.length === 0, `Prepare makes no AI call to order practice questions, got ${stages.join()}`);
       } finally { await fs.promises.rm(root, { recursive: true, force: true }); }
     },
   },
@@ -1032,7 +1030,7 @@ export default [
           mapDisclosures: async request => { disclosures.push(request.foundationQuestions); return []; },
           fillQa: async request => { requests.push({ fillScopes: [...request.scopes] }); return { foundation: { cards: [] }, company: { cards: [] } }; },
           fillApproaches: async request => { requests.push({ approaches: [...request.scopes] }); }, fillGaps: async request => { requests.push({ gaps: [...request.scopes] }); },
-          fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }), preparePractice: async () => {} });
+          fillTopics: async () => {}, writeTopics: async () => ({ topics: [], technical: [] }) });
         await handlers.get('build-interview-brief')({}, { ...args });
         assert(requests[0].sets.join() === 'posting' && JSON.stringify(requests[0].savedGeneral) === JSON.stringify(savedGeneral), 'the writer is asked for the posting set with the saved General questions');
         assert(prompts[0].includes('interview-answer-saved-general-questions') && prompts[0].includes(savedGeneral[0]) && !prompts[0].includes('ALWAYS include exactly one intro card'), 'the prompt lists the General questions to avoid and asks for no introduction');

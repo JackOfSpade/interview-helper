@@ -66,10 +66,10 @@ export function InterviewApplicationPicker({ nodeId, disabled, selectedLabel, ha
       placeholder={selectedLabel || 'Search company, role or location…'}
       onFocus={() => { void show(); }} onClick={() => { void show(); }} onKeyDown={keyDown}
       onChange={event => { setQuery(event.target.value); setActive(-1); void show(); }}
-      className="nodrag nowheel w-full rounded-md border border-white/15 bg-[#0f0e14] px-2 py-2 text-xs text-white placeholder:text-white/50 focus-visible:outline-2 focus-visible:outline-blue-400" />
+      className="w-full rounded-md border border-white/15 bg-[#0f0e14] px-2 py-2 text-xs text-white placeholder:text-white/50 focus-visible:outline-2 focus-visible:outline-blue-400" />
     <p id={`${id}-help`} className="sr-only">Search company, role or location, then choose the application you submitted.</p>
     {selecting && <p role="status" className="mt-1 text-[10px] text-white/60">Selecting application…</p>}
-    {open && <div className="absolute z-50 mt-1 max-h-56 w-full overflow-auto rounded-md border border-white/15 bg-[#1d1a26] p-1 shadow-xl nodrag nowheel">
+    {open && <div className="absolute z-50 mt-1 max-h-56 w-full overflow-auto rounded-md border border-white/15 bg-[#1d1a26] p-1 shadow-xl">
       <ul id={`${id}-list`} role="listbox" aria-label="Application folders" aria-busy={loading || selecting}>
         {!loading && items.map((folder, index) => <li key={folder.token} id={`${id}-option-${index}`} role="option" aria-selected={active === index}
           className={`cursor-pointer rounded p-2 text-xs text-white ${active === index ? 'bg-blue-500/20' : 'hover:bg-blue-500/10'}`}
