@@ -1,5 +1,6 @@
 /**
- * The planning step of a practice call: one careful, high-effort structured Claude call, made after
+ * The planning step of a practice call: one careful structured AI call (stage `practice-call-plan`,
+ * set in ipc/careerWritingCore.js; docs/ai-model-selection.md), made after
  * the voices are drawn and before any interviewer session starts. It decides how long the call runs and when
  * its wrap-up starts, the cast (who is there from the start and who joins late), each
  * person's role, temperament and manner, the questions with their owners and time budgets (the pool questions

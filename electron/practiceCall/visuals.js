@@ -12,8 +12,8 @@
  *   against a short list of safe elements and shown as an image, so nothing in it can run.
  * A visual that cannot be made is simply left out: the screen still has its text.
  *
- * Stages (careerWritingCore.js): practice-call-visual-pick and practice-call-diagram, chosen by analogy
- * and not measured. Both run during setup, before the call rings.
+ * Stages (careerWritingCore.js): practice-call-visual-pick and practice-call-diagram, both measured
+ * 2026-12-21 (docs/ai-model-selection.md). Both run during setup, before the call rings.
  */
 
 import { clipText } from './clipText.js';

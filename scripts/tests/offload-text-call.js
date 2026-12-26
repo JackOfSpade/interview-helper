@@ -266,8 +266,8 @@ export default [
     name: 'aiCallProviders: every entry names route, reasoning, Claude profile, date and rationale',
     async run() {
       const keys = Object.keys(AI_CALL_PROVIDERS);
-      assert.deepEqual(keys, ['qa:qa-brief', 'qa:qa-approach-reminders', 'qa:qa-technical-topics', 'qa:typed-job-intake', 'qa:practice-call-plan']);
-      const reasoning = { 'qa:qa-brief': 'low', 'qa:qa-approach-reminders': 'medium', 'qa:qa-technical-topics': 'low', 'qa:typed-job-intake': 'low', 'qa:practice-call-plan': 'high' };
+      assert.deepEqual(keys, ['qa:qa-brief', 'qa:qa-approach-reminders', 'qa:qa-technical-topics', 'qa:typed-job-intake']);
+      const reasoning = { 'qa:qa-brief': 'low', 'qa:qa-approach-reminders': 'medium', 'qa:qa-technical-topics': 'low', 'qa:typed-job-intake': 'low' };
       const routes = { 'qa:qa-brief': 'deepseek-pro' };
       for (const key of keys) {
         const entry = AI_CALL_PROVIDERS[key];
@@ -280,11 +280,14 @@ export default [
         assert.ok(entry.why.length > 0, key);
         assert.equal(Object.isFrozen(entry), true, key);
       }
-      for (const stage of ['qa-brief', 'qa-approach-reminders', 'qa-technical-topics', 'typed-job-intake', 'practice-call-plan']) {
+      for (const stage of ['qa-brief', 'qa-approach-reminders', 'qa-technical-topics', 'typed-job-intake']) {
         assert.deepEqual(AI_CALL_PROVIDERS[`qa:${stage}`].claude, INTERVIEW_QA_STAGE_PROFILES[stage], stage);
       }
       // Research, image reading and card repair never route (interviewStageMayOffload).
       for (const stage of ['qa-research', 'typed-job-research', 'career-file-to-text', 'qa-card-repair']) assert.equal(Object.hasOwn(AI_CALL_PROVIDERS, `qa:${stage}`), false, stage);
+      // The call planner went back to Claude on 2026-12-26 (docs/ai-model-selection.md).
+      assert.equal(routedCall('qa:practice-call-plan', { env: {} }), null);
+      assert.deepEqual(INTERVIEW_QA_STAGE_PROFILES['practice-call-plan'], { model: 'opus', effort: 'low' });
     },
   },
   {

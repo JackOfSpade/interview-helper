@@ -197,7 +197,8 @@ checks the same.
 ## Checked and not checked (2026-12-23)
 
 The plan, wand, review and interviewer were each run live on real answers with a
-made-up candidate, in text (results in `docs/ai-model-selection.md`). In four
+made-up candidate, in text (results for the plan, wand and review in
+`docs/ai-model-selection.md`; the interviewer's model and effort are not tested yet). In four
 such interviews the interviewer never gave away a part or said it knew the
 answers. The rules without follow-ups were run live on 2026-12-25 in 18 short
 text calls (full, thin, half-given and lost answers, silences, a repeat, a

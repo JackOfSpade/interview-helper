@@ -45,9 +45,7 @@ export const AI_CALL_PROVIDERS = Object.freeze({
     '16 typed inputs (3 real, 13 written: links, company and role forms, same-name companies, unclear text) x 2 runs: 32/32 exactly right, the same as Haiku medium; Flash off 31/32, Sonnet low 28/32; $0.00011 vs $0.00041 per call.',
     { decided: '2026-11-20' }),
   // qa:typed-job-listing was routed here (Flash, reasoning off) from 2026-11-20 to 2026-12-21, when real research inputs showed invented pay and watered-down requirements; it is back on Claude (careerWritingCore.js).
-  'qa:practice-call-plan': qaEntry('practice-call-plan', 'deepseek-flash', 'high',
-    '7 real plan prompts, blind-judged: 8.12 against Opus high 8.50 (reruns differ 0.5-1.5 per case) and production 8.35, first-try valid 7/10 (Opus high 6/7), outputs well under the 32k cap; about $0.013 vs $0.24 per accepted plan. Not live: it runs before the ring.',
-    { decided: '2026-11-20' }),
+  // qa:practice-call-plan was routed here (Flash, reasoning high) from 2026-11-20 to 2026-12-26, when a test on today's prompt found wrong solutions and screens that contradict themselves or give the answer away; it is back on Claude (careerWritingCore.js).
 });
 
 /** True when INFINITE_CANVAS_OFFLOAD_STAGES=off turns every routed call back to Claude. */

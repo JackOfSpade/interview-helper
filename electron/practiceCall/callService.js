@@ -101,13 +101,10 @@ function temperamentFor({ request, brief } = {}) {
   return asked || null;
 }
 
-// The reply's model. Measured live 2026-11-19 (scripts/practice-probes/main-latency-breakdown.mjs, the real
-// instructions of call-mwnvhypn-666sq7, 12 turns in order, low effort): Opus waits p50 2.4 to 2.6 s for its
-// first stream event and reaches its first clause at p75 3.3 to 3.6 s; Sonnet starts at p50 0.65 s and has its
-// first clause at p75 0.76 s, first sentence 0.93 s. The earlier blind-judged benchmark (docs section 10) rated
-// Opus low 83% and Sonnet low 77%. Rechecked 2026-11-19 on the 26 real turns of that call, blind: Opus won 43 turn
-// votes to Sonnet's 22 (13 ties) and both whole-conversation judges preferred it (8.0 and 7.8 against 6.5); Sonnet
-// also numbered the planned questions in its own order instead of the plan's, which breaks question tracking.
+// The reply's model. The app always uses the default; `mainModel` is only passed in by tests and probes. On 2026-12-21
+// (5.6, 6 real call plans played out in full, four runs, blind-judged) Opus low scored 7.56 against 7.15 for Sonnet low and
+// was ahead every run; Sonnet low often ended the call too soon. On a quiet computer the first sentence came at
+// p50 1.24 s and p95 3.0 s on Opus, 1.08 s and 2.2 s on Sonnet (docs/ai-model-selection.md, Main reply).
 export const MAIN_REPLY_MODELS = Object.freeze({
   opus: Object.freeze({ model: 'opus', effort: 'low' }),
   sonnet: Object.freeze({ model: 'sonnet', effort: 'low' }),
